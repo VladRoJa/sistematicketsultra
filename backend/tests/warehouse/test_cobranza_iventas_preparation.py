@@ -195,3 +195,52 @@ def test_branch_template_overrides_fail_closed_for_malformed_or_nonisolated(monk
         monkeypatch.setenv("COBRANZA_IVENTAS_BRANCH_TEMPLATE_OVERRIDES", invalid)
         with pytest.raises(CobranzaCampaignPreparationError, match="inválidas"):
             preparation._template_id_for_branch(18, "INSURGENTES")
+
+
+def test_payment_template_isolated_excludes_conflicts_and_missing_ids(tmp_path):
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["IDSocio", "Telefono"])
+    for row in [
+        ["101", "6861000001"], ["102", "6861000001"],
+        ["101", "6861000001"], ["103", "6861000002"],
+        ["103", "6861000002"], [None, "6861000003"],
+        ["104", "6861000004"], [None, "6861000004"],
+    ]:
+        sheet.append(row)
+    path = tmp_path / "identities.xlsx"
+    book.save(path)
+    artifact = {"path": str(path), "sucursal_raw": "ALFA"}
+    excluded = []
+    payload, count = build_import_bytes(
+        [artifact], include_member_id=True, identity_exclusions=excluded,
+    )
+    assert count == 1
+    assert _rows(payload) == [
+        ("sucursal", "telefono", "id_socio"),
+        ("ALFA", "6861000002", "103"),
+    ]
+    assert excluded == [
+        {"reason": "SHARED_PHONE_MULTIPLE_MEMBER_IDS", "member_ids": ["101", "102"]},
+        {"reason": "MISSING_OR_INCOMPLETE_MEMBER_ID", "member_ids": []},
+        {"reason": "MISSING_OR_INCOMPLETE_MEMBER_ID", "member_ids": ["104"]},
+    ]
+    assert build_import_bytes([artifact])[1] == 4
+    assert build_import_bytes([artifact], include_member_id=True)[1] == 4
+
+
+def test_payment_template_all_ambiguous_fails_closed(tmp_path):
+    from app.warehouse.jobs.cobranza_iventas_preparation import NoUnambiguousMemberIdentity
+    book = Workbook()
+    book.active.append(["IDSocio", "Telefono"])
+    book.active.append(["101", "6861000001"])
+    book.active.append(["102", "6861000001"])
+    path = tmp_path / "identities.xlsx"
+    book.save(path)
+    excluded = []
+    with pytest.raises(NoUnambiguousMemberIdentity) as exc:
+        build_import_bytes(
+            [{"path": str(path), "sucursal_raw": "ALFA"}],
+            include_member_id=True, identity_exclusions=excluded,
+        )
+    assert len(exc.value.exclusions) == 1

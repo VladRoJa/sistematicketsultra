@@ -86,6 +86,11 @@ export class AutomationErrorDetailDialogComponent implements OnInit, OnDestroy {
       PROVIDER_OR_JOB_REVIEW: 'Resultado del proveedor o job requiere revisión',
       REVIEW_REQUIRED: 'Revisión requerida',
       SKIPPED: 'Sucursal omitida',
+      NO_UNAMBIGUOUS_MEMBER_IDENTITY: 'Sin identidades de socio inequívocas',
+      PREPARATION_OR_DISPATCH_BLOCKED: 'Preparación o autorización de envío bloqueada',
+      INVALID_BRANCH_FILE: 'Archivo de cobranza inválido',
+      NOT_IN_REPORT: 'Sucursal ausente del reporte',
+      NO_UNAMBIGUOUS_PHONES: 'Sin teléfonos inequívocos',
       RECIPIENT_LIMIT: 'Límite de destinatarios',
     };
     return labels[errorType] || 'Tipo no reconocido';

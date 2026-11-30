@@ -177,3 +177,16 @@ def test_read_timeout_is_attributed_to_exact_uncertain_batch():
     assert svc._branch_state(audit, jobs, {101: [batch]})["reason_code"] == "PROVIDER_RESULT_REVIEW_REQUIRED"
     batch.error_code = "TRANSPORT_READTIMEOUT"
     assert svc._branch_state(audit, jobs, {101: [batch, batch]})["reason_code"] == "PROVIDER_RESULT_REVIEW_REQUIRED"
+
+def test_identity_exclusions_visible_without_exposing_ids():
+    audit = _audit(9, "ALFA", "QUEUED", 101)
+    audit.details["identity_excluded_count"] = 1
+    result = svc._branch_state(
+        audit, {101: NS(status="COMPLETED", stop_reason_code=None)},
+        {101: [NS(status="SUBMITTED", recipient_count=61)]},
+    )
+    assert result["status"] == "SUBMITTED"
+    assert result["recipients"] == 61
+    assert result["identity_excluded_count"] == 1
+    audit.details["identity_excluded_count"] = "unexpected"
+    assert svc._branch_state(audit, {}, {})["identity_excluded_count"] == 0

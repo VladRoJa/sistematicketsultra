@@ -46,6 +46,12 @@ class CobranzaCampaignPreparationError(ValueError):
     pass
 
 
+class NoUnambiguousMemberIdentity(CobranzaCampaignPreparationError):
+    def __init__(self, exclusions):
+        super().__init__('No hay identidades de socio inequivocas.')
+        self.exclusions = exclusions
+
+
 def _header(value: object) -> str:
     value = unicodedata.normalize("NFKD", str(value or ""))
     value = "".join(char for char in value if not unicodedata.combining(char))
@@ -68,10 +74,12 @@ def _cell_text(value: object) -> str:
 def build_import_bytes(
     artifacts: list[dict[str, Any]], *, allowed_phones: frozenset[str] | None = None,
     include_member_id: bool = False,
+    identity_exclusions: list[dict[str, Any]] | None = None,
 ) -> tuple[bytes, int]:
     """Translate generated XLSX to the exact Excel importer contract."""
     recipients: dict[str, tuple[str, str]] = {}
     ambiguous: set[str] = set()
+    identity_candidates: dict[str, set[str]] = {}
     for artifact in artifacts:
         branch = str(artifact.get("sucursal_raw") or "").strip()
         path = Path(str(artifact.get("path") or ""))
@@ -105,8 +113,10 @@ def build_import_bytes(
                 member_id = ""
                 if member_column is not None and member_column < len(cells):
                     candidate = _cell_text(cells[member_column])
-                    if re.fullmatch(r"[0-9]{1,64}", candidate):
+                    if re.fullmatch(r"[0-9]{1,64}", candidate) and any(c != "0" for c in candidate):
                         member_id = candidate
+                if include_member_id and identity_exclusions is not None:
+                    identity_candidates.setdefault(phone, set()).add(member_id)
                 # A shared or incomplete identity must fail the required variable
                 # check in preflight. Keep it empty even if the phone repeats again.
                 if previous is not None and previous[1] != member_id:
@@ -114,6 +124,17 @@ def build_import_bytes(
                 recipients[phone] = (branch, member_id)
         finally:
             source.close()
+    if include_member_id and identity_exclusions is not None:
+        for phone, ids in sorted(identity_candidates.items()):
+            if phone not in recipients or (len(ids) == 1 and '' not in ids):
+                continue
+            valid_ids = sorted(ids - {''})
+            reason = ('SHARED_PHONE_MULTIPLE_MEMBER_IDS' if len(valid_ids) > 1
+                      else 'MISSING_OR_INCOMPLETE_MEMBER_ID')
+            identity_exclusions.append({'reason': reason, 'member_ids': valid_ids})
+            recipients.pop(phone)
+        if not recipients and identity_exclusions:
+            raise NoUnambiguousMemberIdentity(identity_exclusions)
     count = len(recipients)
     if not count:
         raise CobranzaCampaignPreparationError("Los archivos de cobranza no contienen telefonos validos.")
@@ -200,6 +221,8 @@ def prepare_cobranza_iventas_campaign(
             )
         return {
             "status": "ALREADY_PREPARED", "campaign_id": int(existing.id),
+            **({"identity_excluded_count": metadata.get("identity_excluded_count", 0)}
+               if isolated_branch_key else {}),
             **({"pilot_branch_key": pilot_branch_key} if pilot_branch_key else {}),
             **({"isolated_branch_key": isolated_branch_key} if isolated_branch_key else {}),
         }
@@ -265,8 +288,10 @@ def prepare_cobranza_iventas_campaign(
         raise CobranzaCampaignPreparationError("La sucursal piloto no aparece en el corte diario.")
     if not eligible:
         raise CobranzaCampaignPreparationError("Ninguna sucursal tiene cobranza enviable.")
+    identity_exclusions: list[dict[str, Any]] = []
     payload, rows = build_import_bytes(
         eligible, allowed_phones=allowed_phones, include_member_id=include_member_id,
+        identity_exclusions=identity_exclusions if isolated_branch_key else None,
     )
     filename = f"cobranza_recurrente_{day.isoformat()}.xlsx"
     args = dict(
@@ -282,6 +307,8 @@ def prepare_cobranza_iventas_campaign(
             "automation_job": JOB_KEY,
             "business_date": day.isoformat(),
             "generated_rows_with_phone": rows,
+            "identity_excluded_count": len(identity_exclusions),
+            "identity_exclusions": identity_exclusions,
             "skipped_branches": skipped_branches,
             **({"pilot_branch_key": pilot_branch_key} if pilot_branch_key else {}),
             **({"auto_pilot_date": day.isoformat()} if auto_pilot_date == day else {}),
@@ -293,6 +320,7 @@ def prepare_cobranza_iventas_campaign(
     )
     return {
         "status": "PREPARED",
+        **({"identity_excluded_count": len(identity_exclusions)} if isolated_branch_key else {}),
         "campaign_id": int(result["campaign_id"]),
         "recipient_count": int(result["recipient_count"]),
         "blacklist_excluded_count": int(result["blacklist_excluded_count"]),

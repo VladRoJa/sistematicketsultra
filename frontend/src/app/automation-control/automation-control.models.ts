@@ -2,7 +2,7 @@ export interface Job { key:string; label:string; domain:string; worker_key:strin
 export interface CobranzaBranchObservation {
   branch:string; status:'SUBMITTED'|'PENDING'|'SKIPPED'|'REVIEW_REQUIRED';
   job_status:string|null; provider_status:string|null;
-  recipients:number; reason_code:string|null;
+  recipients:number; reason_code:string|null; identity_excluded_count?:number;
 }
 export interface Run {
   run_id:number; business_date:string|null;
