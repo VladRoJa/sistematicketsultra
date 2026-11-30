@@ -258,32 +258,45 @@ def test_cobranza_payment_template_uses_the_frozen_member_id(
     path = tmp_path / "azahares.xlsx"
     workbook.save(path)
 
-    result = preparation.prepare_cobranza_iventas_campaign(
+    kwargs = dict(
         business_date="2026-11-10",
         artifacts=[{"path": path, "sucursal_raw": "AZAHARES CUL"}],
         isolated_branch_key="AZAHARES_CUL",
         allowed_phones=frozenset({"6861000001", "6861000002"}),
     )
+    if id_header == "Socio":
+        with pytest.raises(preparation.NoUnambiguousMemberIdentity) as exc:
+            preparation.prepare_cobranza_iventas_campaign(**kwargs)
+        assert len(exc.value.exclusions) == 2
+        assert session.query(MarketingCampaignV2ORM).count() == 0
+        return
+
+    result = preparation.prepare_cobranza_iventas_campaign(**kwargs)
     campaign = session.get(MarketingCampaignV2ORM, result["campaign_id"])
     frozen = {row.phone_mx10: row.member_id for row in campaign.recipients}
-    other_member_id = "712305" if id_header != "Socio" else None
-    assert frozen == {"6861000001": expected, "6861000002": other_member_id}
+    expected_frozen = {"6861000002": "712305"}
+    if expected is not None:
+        expected_frozen["6861000001"] = expected
+    assert frozen == expected_frozen
+    assert result["identity_excluded_count"] == (0 if expected else 1)
+    metadata = campaign.audience_definition_json["source_metadata"]
+    assert len(metadata["identity_exclusions"]) == result["identity_excluded_count"]
+    repeat = preparation.prepare_cobranza_iventas_campaign(**kwargs)
+    assert repeat["campaign_id"] == campaign.id
+    assert repeat["identity_excluded_count"] == result["identity_excluded_count"]
 
     plan = build_campaign_v2_preflight(
         campaign_id=campaign.id, template_id=template.id,
         allowed_sucursal_keys=None, session=session,
     )
     variables = {row.phone_mx10: dict(row.variables) for row in plan.batches[0].recipients}
-    assert variables["6861000001"] == ({"1": expected} if expected else {})
-    assert variables["6861000002"] == ({"1": other_member_id} if other_member_id else {})
-    assert plan.ready is (expected is not None)
-    assert bool(plan.blocked_missing_required_variable) is (expected is None)
-    if plan.ready:
-        batch = build_campaign_v2_provider_dispatch_batch(plan=plan, batch=plan.batches[0])
-        assert {lead.phone: lead.variables for lead in batch.leads} == {
-            "5216861000001": (expected,),
-            "5216861000002": ("712305",),
-        }
+    assert variables == {phone: {"1": ident} for phone, ident in expected_frozen.items()}
+    assert plan.ready
+    assert not plan.blocked_missing_required_variable
+    batch = build_campaign_v2_provider_dispatch_batch(plan=plan, batch=plan.batches[0])
+    assert {lead.phone: lead.variables for lead in batch.leads} == {
+        "521" + phone: (ident,) for phone, ident in expected_frozen.items()
+    }
 
 
 def test_cobranza_pilot_only_freezes_villas_and_cannot_expand_on_same_day(

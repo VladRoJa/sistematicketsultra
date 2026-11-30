@@ -221,7 +221,8 @@ def prepare_cobranza_iventas_campaign(
             )
         return {
             "status": "ALREADY_PREPARED", "campaign_id": int(existing.id),
-            "identity_excluded_count": metadata.get("identity_excluded_count", 0),
+            **({"identity_excluded_count": metadata.get("identity_excluded_count", 0)}
+               if isolated_branch_key else {}),
             **({"pilot_branch_key": pilot_branch_key} if pilot_branch_key else {}),
             **({"isolated_branch_key": isolated_branch_key} if isolated_branch_key else {}),
         }
@@ -319,7 +320,7 @@ def prepare_cobranza_iventas_campaign(
     )
     return {
         "status": "PREPARED",
-        "identity_excluded_count": len(identity_exclusions),
+        **({"identity_excluded_count": len(identity_exclusions)} if isolated_branch_key else {}),
         "campaign_id": int(result["campaign_id"]),
         "recipient_count": int(result["recipient_count"]),
         "blacklist_excluded_count": int(result["blacklist_excluded_count"]),
