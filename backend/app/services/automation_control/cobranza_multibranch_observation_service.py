@@ -96,6 +96,7 @@ def _branch_state(audit: Audit, jobs: dict[int, Any],
         if reason is None:
             reason = "PROVIDER_OR_JOB_REVIEW"
 
+    excluded_count = details.get("identity_excluded_count")
     return {
         "branch": branch,
         "status": state,
@@ -106,6 +107,7 @@ def _branch_state(audit: Audit, jobs: dict[int, Any],
         ),
         "recipients": sum(int(row.recipient_count or 0) for row in provider_rows),
         "reason_code": reason,
+        "identity_excluded_count": excluded_count if type(excluded_count) is int and excluded_count >= 0 else 0,
     }
 
 
