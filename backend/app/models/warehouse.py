@@ -1024,6 +1024,7 @@ class SociosVencidosSnapshotRowORM(db.Model):
     row_index = db.Column(db.Integer, nullable=False)
     source_row_number = db.Column(db.Integer, nullable=True)
     pin = db.Column(db.String(64), nullable=False)
+    id_socio = db.Column(db.String(64), nullable=True)
     nombre = db.Column(db.String(255), nullable=True)
     genero = db.Column(db.String(50), nullable=True)
     edad_raw = db.Column(db.Integer, nullable=True)
@@ -1063,6 +1064,7 @@ class SociosVencidosSnapshotRowORM(db.Model):
     )
 
     __table_args__ = (
+        db.Index("ix_socios_vencidos_snapshot_rows_id_socio", "id_socio"),
         db.CheckConstraint(
             "(edad_status = 'VALID' "
             "AND edad_raw BETWEEN 0 AND 120 "
@@ -1123,6 +1125,7 @@ class SociosVencidosCarteraORM(db.Model):
     sucursal_raw = db.Column(db.String(255), nullable=False)
     sucursal_key = db.Column(db.String(255), nullable=False)
     pin = db.Column(db.String(64), nullable=False)
+    id_socio = db.Column(db.String(64), nullable=True)
     nombre = db.Column(db.String(255), nullable=True)
     genero = db.Column(db.String(50), nullable=True)
     edad_raw = db.Column(db.Integer, nullable=True)
@@ -1157,6 +1160,7 @@ class SociosVencidosCarteraORM(db.Model):
     )
 
     __table_args__ = (
+        db.Index("ix_socios_vencidos_cartera_id_socio", "id_socio"),
         db.CheckConstraint(
             "(edad_status = 'VALID' "
             "AND edad_raw BETWEEN 0 AND 120 "

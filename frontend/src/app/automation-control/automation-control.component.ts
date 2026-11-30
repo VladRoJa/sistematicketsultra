@@ -369,6 +369,11 @@ export class AutomationControlComponent implements OnInit,OnDestroy {
     }
     // El audit de reportes solo acredita finalizaciones, no captura fallos.
     if(job.run_history_coverage==='COMPLETION_MARKERS_ONLY')return 'Finalización observada';
+    if(job.key==='reports.churn_mensual_iventas'){
+      if(run.evidence_type==='CHURN_PREVIEW_ONLY')return 'Simulacion ? sin envios';
+      const counts=run.counts;
+      return (counts?.recipients_submitted??0)+' aceptados ? '+(counts?.members_paid_active_after_acceptance??0)+' activos observados';
+    }
     if(job.key==='reports.cobranza_iventas_multibranch'){
       const counts=run.counts;
       const accepted=counts?.branches_submitted??0;

@@ -553,7 +553,10 @@ def execute_governed_child(
         )
         # Re-read provider snapshot under the shared lock immediately before
         # durable claim. A stale preflight is never sufficient for acceptance.
-        verify_outbound_contact_admission(child=row, session=active)
+        verify_outbound_contact_admission(
+            child=row, session=active,
+            **({"churn_background_actor_id": actor_user_id} if background_claim is not None else {}),
+        )
         # Both claims are committed together, before any HTTP to the provider.
         # If the process crashes after commit, IN_FLIGHT blocks all replays.
         row.status = "SUBMITTING"

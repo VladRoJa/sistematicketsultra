@@ -448,3 +448,20 @@ def test_independencia_uses_approved_tec_template_without_losing_origin(session)
     route = campaign.audience_definition_json["dispatch_channel_routing"]["routes"]["INDEPENDENCIA"]
     assert route["outbound_channel_id"] == "channel-tec"
     assert route["outbound_sucursal_canon"] == "TEC_MXL"
+
+def test_internal_before_commit_failure_rolls_back_campaign_and_recipients(session):
+    raw = _csv([["AZAHARES CUL", "6861000001", "Uno", "12", "ANUALIDAD", "2026-08-05"]])
+    preview = _preview(session, raw)
+    def fail_after_flush(active, campaign):
+        assert campaign.id and campaign.recipients[0].id
+        raise ValueError("synthetic ledger conflict")
+    with pytest.raises(ValueError, match="synthetic ledger conflict"):
+        svc.freeze_excel_campaign(
+            file_bytes=raw, filename="audiencia.csv", name="ANUAL 3999 2026",
+            purpose="REACTIVATION", template_id=1, session=session,
+            allowed_sucursal_keys=["AZAHARES_CUL"], created_by_user_id=47,
+            expected_preview_fingerprint=preview["preview_fingerprint"],
+            before_commit=fail_after_flush,
+        )
+    assert session.query(MarketingCampaignV2ORM).count() == 0
+    assert session.query(MarketingCampaignV2RecipientORM).count() == 0

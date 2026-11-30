@@ -285,3 +285,38 @@ def test_parser_accepts_file_path(tmp_path):
     )
 
     assert result.row_count_valid == 1
+
+
+@pytest.mark.parametrize(("raw_id", "expected"), [
+    (30311, "30311"), (30311.0, "30311"), ("3.0311E+4", "30311"),
+    ("0030311", "0030311"), (None, None), ("", None), ("bad", None),
+    (0, None), (-1, None), (12.5, None),
+])
+def test_member_id_is_optional_and_independent_of_pin(raw_id, expected):
+    result = parse_socios_vencidos_xlsx(file_bytes=_xlsx_bytes(
+        headers=[None, *EXPECTED_SOCIOS_VENCIDOS_COLUMNS[1:], "IdSocio"],
+        rows=[_base_row() + [raw_id]],
+    ))
+    assert result.row_count_valid == 1
+    assert result.rows[0].id_socio == expected
+    assert result.rows[0].pin == "12345"
+    assert result.data_quality_counts["missing_or_invalid_id_socio"] == int(expected is None)
+
+
+def test_id_is_part_of_hash_but_legacy_hash_remains_compatible():
+    legacy = parse_socios_vencidos_xlsx(file_bytes=_xlsx_bytes()).rows[0]
+    modern = parse_socios_vencidos_xlsx(file_bytes=_xlsx_bytes(
+        headers=[None, *EXPECTED_SOCIOS_VENCIDOS_COLUMNS[1:], "IdSocio"],
+        rows=[_base_row() + [None], _base_row() + [30311], _base_row() + [30312]],
+    )).rows
+    assert legacy.id_socio is None
+    assert modern[0].row_hash == legacy.row_hash
+    assert len({r.row_hash for r in modern}) == 3
+
+
+def test_rejects_unknown_extra_column():
+    with pytest.raises(SociosVencidosLayoutError):
+        parse_socios_vencidos_xlsx(file_bytes=_xlsx_bytes(
+            headers=[None, *EXPECTED_SOCIOS_VENCIDOS_COLUMNS[1:], "Otro campo"],
+            rows=[_base_row() + ["unexpected"]],
+        ))

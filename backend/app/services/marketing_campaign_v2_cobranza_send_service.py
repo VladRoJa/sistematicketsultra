@@ -51,6 +51,22 @@ def enqueue_cobranza_send(
     campaign = active.get(MarketingCampaignV2ORM, campaign_id)
     if campaign is None or not is_prepared_cobranza_campaign(campaign=campaign):
         raise CobranzaSendConflict("No es una campaña automática de cobranza.")
+    return enqueue_verified_campaign(
+        campaign=campaign, campaign_id=campaign_id, actor_user_id=actor_user_id,
+        allowed_sucursal_keys=allowed_sucursal_keys, session=active,
+    )
+
+
+def enqueue_verified_campaign(*, campaign: Any, campaign_id: int, actor_user_id: int,
+                              allowed_sucursal_keys: Any, session: Any,
+                              expected_branch: str | None = None,
+                              expected_phones: set[str] | None = None) -> dict[str, Any]:
+    """Internal orchestration shared by independently authorized scheduled jobs.
+
+    Callers validate campaign provenance, rollout and operator; never expose as
+    a generic endpoint. The worker independently enforces its outbound gates.
+    """
+    active = session
     metadata = campaign.audience_definition_json["source_metadata"]
     template_id = metadata["template_id_at_freeze"]
     plan = build_campaign_v2_preflight(
@@ -59,6 +75,13 @@ def enqueue_cobranza_send(
     )
     if not plan.ready or not plan.batches:
         raise CobranzaSendConflict("La cobranza tiene destinatarios o canales pendientes.")
+    if expected_branch is not None and (
+        len(plan.batches) != 1 or plan.batches[0].sucursal_canon != expected_branch
+        or plan.mode != "IMMEDIATE" or expected_phones is None
+        or set(plan.sendable_phones) != expected_phones
+        or len(plan.sendable_phones) != len(expected_phones)
+    ):
+        raise CobranzaSendConflict("El preflight cambi? la cohorte autorizada.")
     quote = estimate_automatic_usd_maximum(plan=plan)
     if quote["status"] != "COMPLETE":
         raise CobranzaSendConflict("La estimacion de cobranza no esta completa.")

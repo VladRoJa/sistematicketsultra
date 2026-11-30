@@ -318,3 +318,13 @@ def test_invalid_date_range_is_rejected_before_persistence(monkeypatch):
         )
 
     assert lookup_calls == 0
+
+def test_member_id_persisted_in_snapshot_and_seed_payload(monkeypatch):
+    session = _FakeSession()
+    _install_fake_orm(monkeypatch, session)
+    monkeypatch.setattr(repository, "_find_snapshot_by_upload", lambda **_: None)
+    parsed = _parsed_snapshot()
+    parsed["rows"][0]["id_socio"] = "30311"
+    _persist(warehouse_upload_id=101, parsed_snapshot=parsed)
+    assert session.rows[0].id_socio == "30311"
+    assert repository._snapshot_row_to_payload(session.rows[0])["id_socio"] == "30311"

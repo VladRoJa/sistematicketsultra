@@ -29,11 +29,13 @@ def _row(
     row_hash: str = "a" * 64,
     phone: str = "6641234567",
     email: str = "persona@example.invalid",
+    id_socio: str | None = None,
 ):
     return repository._normalize_row({
         "row_index": 0,
         "source_row_number": 1,
         "pin": "12345",
+        "id_socio": id_socio,
         "nombre": "PERSONA FICTICIA",
         "genero": "F",
         "edad_raw": 30,
@@ -660,3 +662,24 @@ def test_current_status_period_filters_cartera_in_sql(monkeypatch):
     assert "between '2026-08-23' and '2026-08-24'" in sql
     assert result.total_rows == 1
     assert result.status_counts["ACTIVE_CONFIRMED"] == 1
+
+def test_member_id_updates_latest_episode_and_not_older_observation(cartera_store):
+    session = _FakeSession(cartera_store)
+    observed = datetime(2026, 8, 24, tzinfo=timezone.utc)
+    repository._upsert_cartera_rows(
+        snapshot_id=1, observed_at=observed, rows=[_row()], session=session,
+    )
+    result = repository._upsert_cartera_rows(
+        snapshot_id=2, observed_at=datetime(2026, 8, 25, tzinfo=timezone.utc),
+        rows=[_row(id_socio="30311", row_hash="b" * 64)], session=session,
+    )
+    stored = next(iter(cartera_store.values()))
+    assert result["updated"] == 1
+    assert stored.id_socio == "30311"
+    assert stored.pin == "12345"
+    repository._upsert_cartera_rows(
+        snapshot_id=1, observed_at=observed,
+        rows=[_row(id_socio="123", row_hash="c" * 64)], session=session,
+    )
+    assert stored.id_socio == "30311"
+    assert len(cartera_store) == 1

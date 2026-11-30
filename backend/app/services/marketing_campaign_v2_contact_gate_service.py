@@ -13,6 +13,7 @@ other provider attempt, and all V2 sends must respect that exclusivity.
 from __future__ import annotations
 
 from typing import Any
+from datetime import datetime, timezone
 
 from sqlalchemy import text
 
@@ -75,6 +76,7 @@ def _claim_phones(child: MarketingCampaignV2ProviderCampaignORM) -> tuple[str, .
 
 def verify_outbound_contact_admission(
     *, child: MarketingCampaignV2ProviderCampaignORM, session: Any,
+    churn_background_actor_id: int | None = None,
 ) -> None:
     """Must run under acquire_campaign_v2_contact_gate, before SUBMITTING commit.
 
@@ -84,6 +86,24 @@ def verify_outbound_contact_admission(
     campaign = session.get(MarketingCampaignV2ORM, int(child.campaign_v2_id))
     if campaign is None:
         raise CampaignV2ContactGateConflict("Campaña del child inexistente.")
+    metadata = (getattr(campaign, "audience_definition_json", None) or {}).get("source_metadata") or {}
+    # Only the governed path, after validating a real background claim, may
+    # provide the actor. Every manual, legacy and retry entry point stays closed.
+    if (metadata.get("automation_job") == "reports.churn_mensual_iventas"
+            or str(getattr(campaign, "name", "")).startswith("RECUPERACION CHURN - ")):
+        if type(churn_background_actor_id) is not int or churn_background_actor_id <= 0:
+            raise CampaignV2ContactGateConflict("Churn mensual: requiere mandato del worker.")
+        from app.services.marketing_churn_worker_gate import verify_churn_worker_claim
+        from app.services.marketing_churn_operational_gates import TIJUANA
+        checked_at = datetime.now(timezone.utc)
+        try:
+            verify_churn_worker_claim(campaign=campaign, child=child,
+                                      actor_id=churn_background_actor_id,
+                                      now=checked_at, session=session)
+            if datetime.now(timezone.utc).astimezone(TIJUANA).date() != checked_at.astimezone(TIJUANA).date():
+                raise ValueError("Monday window closed")
+        except Exception as exc:
+            raise CampaignV2ContactGateConflict("Churn mensual: validacion operativa bloqueada.") from exc
     if campaign.source == FOLLOWUP_DERIVED_SOURCE:
         raise CampaignV2ContactGateConflict(
             "El seguimiento congelado no tiene autorización de recontacto ni envío."

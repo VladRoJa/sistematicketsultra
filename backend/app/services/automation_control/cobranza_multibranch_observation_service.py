@@ -111,9 +111,10 @@ def _branch_state(audit: Audit, jobs: dict[int, Any],
     }
 
 
-def _read_day(day: str) -> dict | None:
+def _read_day(day: str, *, session: Any | None = None) -> dict | None:
+    active = db.session if session is None else session
     rows = (
-        db.session.query(Audit)
+        active.query(Audit)
         .filter(
             Audit.action == AUDIT_ACTION,
             Audit.details["business_date"].as_string() == day,
@@ -144,11 +145,11 @@ def _read_day(day: str) -> dict | None:
     jobs: dict[int, Any] = {}
     batches: dict[int, list[Any]] = defaultdict(list)
     if campaign_ids:
-        for job in db.session.query(DispatchJob).filter(
+        for job in active.query(DispatchJob).filter(
             DispatchJob.campaign_v2_id.in_(campaign_ids)
         ).order_by(DispatchJob.id.desc()).all():
             jobs.setdefault(int(job.campaign_v2_id), job)
-        for batch in db.session.query(ProviderBatch).filter(
+        for batch in active.query(ProviderBatch).filter(
             ProviderBatch.campaign_v2_id.in_(campaign_ids)
         ).all():
             batches[int(batch.campaign_v2_id)].append(batch)
@@ -209,6 +210,10 @@ def _read_day(day: str) -> dict | None:
         "evidence_truncated": truncated,
     }
 
+
+def read_multibranch_day(day: date, *, session: Any | None = None) -> dict | None:
+    """Same-day attributable provider evidence, not a scheduler completion."""
+    return _read_day(day.isoformat(), session=session)
 
 def list_multibranch_runs(*, limit: int, offset: int) -> dict:
     if not 1 <= limit <= 100 or not 0 <= offset <= 10000:
