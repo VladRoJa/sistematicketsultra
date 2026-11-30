@@ -8,7 +8,7 @@ from app.models.marketing import MarketingChurnContactORM as Contact, MarketingC
 from app.models.warehouse import SociosVencidosCarteraORM as Episode, WarehouseAuditLogORM as Audit
 from app.services.marketing_churn_operational_gates import (
     TIJUANA, ChurnOperationalBlocked, churn_settings, dependency_ready_branches,
-    fresh_monthly_snapshot, verified_source_branches,
+    fresh_monthly_snapshots, verified_source_branches,
 )
 from app.services.marketing_churn_preview_service import evaluate_monthly_churn
 from app.services.marketing_churn_template_plan import inspect_template_cohorts
@@ -45,15 +45,17 @@ def verify_churn_worker_claim(*, campaign: Any, child: Any, actor_id: int,
         raise ChurnOperationalBlocked("CHURN_RUN_EVIDENCE_INVALID")
     if branch not in dependency_ready_branches(day=day, settings=settings, session=session):
         raise ChurnOperationalBlocked("COLLECTION_NOT_ACCEPTED")
-    snapshot, _ = fresh_monthly_snapshot(now=now, settings=settings, session=session)
-    if snapshot.id != frozen.get("fresh_expired_snapshot_id"):
+    snapshot_ids, _ = fresh_monthly_snapshots(now=now, max_age_minutes=settings.max_age_minutes, session=session)
+    if snapshot_ids != frozen.get("fresh_expired_snapshot_ids"):
         raise ChurnOperationalBlocked("MONTHLY_EXPIRED_SNAPSHOT_CHANGED")
     result, candidates = evaluate_monthly_churn(
-        business_date=day, date_to=day, fresh_expired_snapshot_id=int(snapshot.id), session=session,
+        business_date=day, date_to=day, fresh_expired_snapshot_ids=snapshot_ids, session=session,
     )
     sources = result["sources"]
     if sources.get("kpi_snapshot_id") != frozen.get("kpi_snapshot_id"):
         raise ChurnOperationalBlocked("KPI_REFERENCE_CHANGED")
+    if sources.get("current_active_snapshot_id") != frozen.get("current_active_snapshot_id"):
+        raise ChurnOperationalBlocked("CURRENT_ACTIVE_SNAPSHOT_CHANGED")
     if branch not in verified_source_branches(now=now, settings=settings, session=session, sources=sources):
         raise ChurnOperationalBlocked("BRANCH_SOURCES_UNVERIFIED")
     contacts = session.query(Contact).filter(Contact.campaign_id == campaign.id).all()

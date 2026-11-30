@@ -328,7 +328,7 @@ def test_fresh_monthly_observations_and_preview_audit_postgresql():
     from datetime import timedelta
     from app.models.warehouse import WarehouseAuditLogORM as Audit
     from app.services.marketing_churn_operational_gates import (
-        ChurnSettings, ChurnOperationalBlocked, fresh_monthly_snapshot, fresh_current_active_snapshot,
+        ChurnSettings, ChurnOperationalBlocked, fresh_monthly_snapshots, fresh_current_active_snapshot, monthly_expired_windows,
     )
     from app.services.automation_control.churn_observation_service import _read_start
     url = os.getenv("CHURN_TEST_POSTGRES_URL")
@@ -339,15 +339,54 @@ def test_fresh_monthly_observations_and_preview_audit_postgresql():
         settings = ChurnSettings("PREVIEW", TODAY, 47, ("A",), {}, 120, "LAST_MONDAY_V1")
         at = NOW + timedelta(minutes=5)
         with pytest.raises(ChurnOperationalBlocked, match="MONTHLY_EXPIRED_REFRESH_REQUIRED"):
-            fresh_monthly_snapshot(now=at, settings=settings, session=session)
-        session.execute(sa.update(ExpiredSnapshot.__table__).where(ExpiredSnapshot.id == 3).values(date_to=TODAY))
-        snap, branches = fresh_monthly_snapshot(now=at, settings=settings, session=session)
-        assert snap.id == 3 and branches == {"A"}
-        assert fresh_current_active_snapshot(now=at, settings=settings, session=session).id == 2
-        session.execute(sa.update(ExpiredSnapshot.__table__).where(ExpiredSnapshot.id == 3).values(row_count_valid=9))
+            fresh_monthly_snapshots(now=at, max_age_minutes=120, session=session)
+        windows = monthly_expired_windows(TODAY)
+        # Real PG: five independently ingested nonoverlapping fresh ranges.
+        # Spread the eight existing episodes over all five ranges.
+        for index,(start,end) in enumerate(windows):
+            ident = 10+index
+            upload = 10+index
+            session.execute(sa.text("INSERT INTO warehouse_uploads VALUES (:id)"),{"id":upload})
+            count = 1 if index<4 else 4
+            session.execute(sa.insert(ExpiredSnapshot.__table__).values(
+                id=ident,warehouse_upload_id=upload,report_type_key="socios_vencidos",
+                date_from=start,date_to=end,captured_at=NOW,row_count_detected=count,
+                row_count_valid=count,row_count_rejected=0,row_storage_mode="CARTERA_ONLY",
+                cartera_inserted_count=0,cartera_updated_count=count,cartera_existing_count=0,
+                created_at=NOW,updated_at=NOW))
+            episode_filter = Episode.id == index+1 if index<4 else Episode.id>=5
+            session.execute(sa.update(Episode.__table__).where(episode_filter).values(
+                last_source_snapshot_id=ident,fecha_vencimiento_date=end,
+                fecha_vencimiento_local=datetime.combine(end,datetime.min.time())))
         session.expire_all()
-        with pytest.raises(ChurnOperationalBlocked, match="MONTHLY_EXPIRED_OBSERVATIONS_INCOMPLETE"):
-            fresh_monthly_snapshot(now=at, settings=settings, session=session)
+        ids,branches = fresh_monthly_snapshots(now=at,max_age_minutes=120,session=session)
+        assert ids==[10,11,12,13,14] and branches=={"A"}
+        assert fresh_current_active_snapshot(now=at, settings=settings, session=session).id == 2
+        result=preview_monthly_churn(business_date=TODAY,date_to=TODAY,session=session,
+                                     fresh_expired_snapshot_ids=ids)
+        assert result["sources"]["coverage_snapshot_ids"]==ids
+        assert result["sources"]["fresh_expired_snapshot_ids"]==ids
+        assert result["potential"]==2 and result["send_authorized"] is False
+        with pytest.raises(ChurnPreviewError,match="Invalid fresh expired source coverage"):
+            preview_monthly_churn(business_date=TODAY,date_to=TODAY,session=session,
+                                  fresh_expired_snapshot_ids=ids[:-1])
+        # A source that overwrites an episode across a window boundary is not complete.
+        session.execute(sa.update(Episode.__table__).where(Episode.id==1).values(
+            fecha_vencimiento_date=date(2026,11,8),fecha_vencimiento_local=datetime(2026,11,8)))
+        session.expire_all()
+        with pytest.raises(ChurnOperationalBlocked,match="MONTHLY_EXPIRED_OBSERVATIONS_INCOMPLETE"):
+            fresh_monthly_snapshots(now=at,max_age_minutes=120,session=session)
+        session.execute(sa.update(Episode.__table__).where(Episode.id==1).values(
+            fecha_vencimiento_date=date(2026,11,7),fecha_vencimiento_local=datetime(2026,11,7)))
+        session.execute(sa.update(ExpiredSnapshot.__table__).where(ExpiredSnapshot.id==10).values(row_count_valid=2))
+        session.expire_all()
+        with pytest.raises(ChurnOperationalBlocked,match="MONTHLY_EXPIRED_OBSERVATIONS_INCOMPLETE"):
+            fresh_monthly_snapshots(now=at,max_age_minutes=120,session=session)
+        session.execute(sa.update(ExpiredSnapshot.__table__).where(ExpiredSnapshot.id==10).values(
+            row_count_valid=1,captured_at=NOW-timedelta(minutes=121)))
+        session.expire_all()
+        with pytest.raises(ChurnOperationalBlocked,match="MONTHLY_EXPIRED_REFRESH_REQUIRED"):
+            fresh_monthly_snapshots(now=at,max_age_minutes=120,session=session)
         conn = session.connection()
         Audit.__table__.create(conn)
         conn.exec_driver_sql("INSERT INTO users VALUES (47)")

@@ -75,7 +75,7 @@ def _coverage_ids(session: Any, start: date, end: date) -> list[int]:
 
 def evaluate_monthly_churn(
     *, business_date: date, date_to: date, session: Any | None = None,
-    fresh_expired_snapshot_id: int | None = None,
+    fresh_expired_snapshot_ids: list[int] | None = None,
 ) -> tuple[dict[str, Any], tuple[ChurnCandidate, ...]]:
     """No provider, writes, campaigns or production activation.
 
@@ -89,7 +89,21 @@ def evaluate_monthly_churn(
     active_session = db.session if session is None else session
     reference = _exact_active_snapshot(active_session, start - timedelta(days=1))
     current = _exact_active_snapshot(active_session, business_date)
-    coverage_ids = _coverage_ids(active_session, start, date_to)
+    if fresh_expired_snapshot_ids is None:
+        coverage_ids = _coverage_ids(active_session, start, date_to)
+    else:
+        # The operational gate already checked freshness and current observations.
+        # Also verify exact contiguous source identity at this read boundary.
+        from app.services.marketing_churn_operational_gates import monthly_expired_windows
+        batches = active_session.query(SociosVencidosSnapshotORM).filter(
+            SociosVencidosSnapshotORM.id.in_(fresh_expired_snapshot_ids),
+            SociosVencidosSnapshotORM.report_type_key == "socios_vencidos",
+            SociosVencidosSnapshotORM.row_storage_mode == "CARTERA_ONLY",
+        ).order_by(SociosVencidosSnapshotORM.date_from).all()
+        if ([int(batch.id) for batch in batches] != fresh_expired_snapshot_ids
+                or [(b.date_from, b.date_to) for b in batches] != list(monthly_expired_windows(date_to))):
+            raise ChurnPreviewError("Invalid fresh expired source coverage")
+        coverage_ids = list(fresh_expired_snapshot_ids)
     prior_rows = active_session.query(
         SociosActivosSnapshotRowORM.tarifa, SociosActivosSnapshotRowORM.aplica_kpi,
     ).filter(SociosActivosSnapshotRowORM.snapshot_id == reference.id).all()
@@ -113,8 +127,8 @@ def evaluate_monthly_churn(
     query = build_latest_operational_episode_query(
         session=active_session, date_from=start, date_to=date_to,
     )
-    if fresh_expired_snapshot_id is not None:
-        query = query.filter(SociosVencidosCarteraORM.last_source_snapshot_id == fresh_expired_snapshot_id)
+    if fresh_expired_snapshot_ids is not None:
+        query = query.filter(SociosVencidosCarteraORM.last_source_snapshot_id.in_(fresh_expired_snapshot_ids))
     rows = query.all()
     context = prepare_socios_vencidos_current_status_context(
         minimum_cutoff_date=date_to, activos_snapshot_id=int(current.id),
@@ -141,12 +155,14 @@ def evaluate_monthly_churn(
         "current_active_snapshot_id": int(current.id),
         "current_active_cutoff_date": current.cutoff_date.isoformat(),
         "coverage_snapshot_ids": coverage_ids,
-        **({"fresh_expired_snapshot_id": fresh_expired_snapshot_id} if fresh_expired_snapshot_id is not None else {}),
+        **({"fresh_expired_snapshot_ids": list(fresh_expired_snapshot_ids)} if fresh_expired_snapshot_ids is not None else {}),
         "coverage_scope": "DATE_RANGES_ONLY_NOT_BRANCH_COMPLETENESS",
     }
     return result, candidates
 
 
-def preview_monthly_churn(*, business_date: date, date_to: date, session: Any | None = None) -> dict[str, Any]:
-    result, _ = evaluate_monthly_churn(business_date=business_date, date_to=date_to, session=session)
+def preview_monthly_churn(*, business_date: date, date_to: date, session: Any | None = None,
+                          fresh_expired_snapshot_ids: list[int] | None = None) -> dict[str, Any]:
+    result, _ = evaluate_monthly_churn(business_date=business_date, date_to=date_to, session=session,
+                                      fresh_expired_snapshot_ids=fresh_expired_snapshot_ids)
     return result

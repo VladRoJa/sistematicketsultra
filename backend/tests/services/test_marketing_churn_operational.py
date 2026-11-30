@@ -76,11 +76,11 @@ def test_operational_preview_and_send_reuse_exact_planned_cohorts(monkeypatch):
     monkeypatch.setattr(job,"_require_actor",lambda *a:None)
     monkeypatch.setattr(job,"_audit_query",lambda *a:NS(first=lambda:None))
     monkeypatch.setattr(job,"dependency_ready_branches",lambda **kw:{"A"})
-    monkeypatch.setattr(job,"fresh_monthly_snapshot",lambda **kw:(NS(id=3),{"A","B"}))
+    monkeypatch.setattr(job,"refresh_monthly_expired_sources",lambda **kw:[3,4])
     monkeypatch.setattr(job,"fresh_current_active_snapshot",lambda **kw:NS(id=2))
     monkeypatch.setattr(job,"verified_source_branches",lambda **kw:{"A","B"})
     monkeypatch.setattr(job,"_reconcile_pending",lambda *a:None)
-    sources={"fresh_expired_snapshot_id":3,"current_active_snapshot_id":2,"kpi_snapshot_id":1}
+    sources={"fresh_expired_snapshot_ids":[3,4],"current_active_snapshot_id":2,"kpi_snapshot_id":1}
     candidates=(PlannedContact(ChurnCandidate(1,"1001","A","A"),1),
                 PlannedContact(ChurnCandidate(2,"1002","B","B"),1))
     monkeypatch.setattr(job,"evaluate_weekly_churn",lambda **kw:(
@@ -119,7 +119,7 @@ def test_worker_revalidates_active_members_and_monday(monkeypatch):
     configure(monkeypatch)
     settings=gates.churn_settings(DAY)
     tid=settings.template_ids["A1"]
-    sources={"fresh_expired_snapshot_id":3,"current_active_snapshot_id":2,"kpi_snapshot_id":1}
+    sources={"fresh_expired_snapshot_ids":[3,4],"current_active_snapshot_id":2,"kpi_snapshot_id":1}
     campaign=NS(id=101,source="EXCEL_IMPORT",created_by_user_id=47,
         name="RECUPERACION CHURN - 2026-11-30 - A - A1",
         audience_definition_json={"source_metadata":{
@@ -141,7 +141,7 @@ def test_worker_revalidates_active_members_and_monday(monkeypatch):
         return NS(filter=lambda *a:NS(all=lambda:rows))
     session.query.side_effect=query
     monkeypatch.setattr(worker,"dependency_ready_branches",lambda **kw:{"A"})
-    monkeypatch.setattr(worker,"fresh_monthly_snapshot",lambda **kw:(NS(id=3),{"A"}))
+    monkeypatch.setattr(worker,"fresh_monthly_snapshots",lambda **kw:([3,4],{"A"}))
     monkeypatch.setattr(worker,"verified_source_branches",lambda **kw:{"A"})
     monkeypatch.setattr(worker,"CampaignV2DispatchBranchResolver",lambda **kw:NS(resolve=lambda key:NS(sucursal_canon=key)))
     monkeypatch.setattr(worker,"inspect_template_cohorts",lambda **kw:[{"status":"CATALOG_MATCH_PRECHECK_ONLY"}])
@@ -149,8 +149,69 @@ def test_worker_revalidates_active_members_and_monday(monkeypatch):
         {"sources":sources},(ChurnCandidate(1,"1001","A","A"),)))
     args=dict(campaign=campaign,child=child,actor_id=47,session=session)
     worker.verify_churn_worker_claim(**args,now=NOW)
+    monkeypatch.setattr(worker,"fresh_monthly_snapshots",lambda **kw:([3,5],{"A"}))
+    with pytest.raises(gates.ChurnOperationalBlocked, match="MONTHLY_EXPIRED_SNAPSHOT_CHANGED"):
+        worker.verify_churn_worker_claim(**args,now=NOW)
+    monkeypatch.setattr(worker,"fresh_monthly_snapshots",lambda **kw:([3,4],{"A"}))
+    monkeypatch.setattr(worker,"evaluate_monthly_churn",lambda **kw:(
+        {"sources":{**sources,"current_active_snapshot_id":99}},(ChurnCandidate(1,"1001","A","A"),)))
+    with pytest.raises(gates.ChurnOperationalBlocked, match="CURRENT_ACTIVE_SNAPSHOT_CHANGED"):
+        worker.verify_churn_worker_claim(**args,now=NOW)
+    monkeypatch.setattr(worker,"evaluate_monthly_churn",lambda **kw:(
+        {"sources":sources},(ChurnCandidate(1,"1001","A","A"),)))
     with pytest.raises(gates.ChurnOperationalBlocked,match="CHURN_WORKER_AUTHORIZATION_INVALID"):
         worker.verify_churn_worker_claim(**args,now=NOW+timedelta(days=1))
     monkeypatch.setattr(worker,"evaluate_monthly_churn",lambda **kw:({"sources":sources},()))
     with pytest.raises(gates.ChurnOperationalBlocked,match="CHURN_AUDIENCE_CHANGED"):
         worker.verify_churn_worker_claim(**args,now=NOW)
+
+@pytest.mark.parametrize("day, lengths", [
+    (date(2026,11,30), [7,7,7,7,2]),
+    (date(2026,12,7), [7]),
+    (date(2026,12,14), [7,7]),
+    (date(2026,8,31), [7,7,7,7,3]),
+    (date(2026,6,1), [1]),
+    (date(2028,2,29), [7,7,7,7,1]),
+])
+def test_monthly_windows_have_exact_disjoint_coverage(day, lengths):
+    windows = gates.monthly_expired_windows(day)
+    assert [(end-start).days+1 for start,end in windows] == lengths
+    assert windows[0][0] == day.replace(day=1) and windows[-1][1] == day
+    assert all(right[0] == left[1]+timedelta(days=1) for left,right in zip(windows,windows[1:]))
+
+
+def test_refresh_resumes_only_missing_windows_and_stops_on_failure(monkeypatch):
+    from app.services import marketing_churn_source_refresh as refresh
+    windows = gates.monthly_expired_windows(DAY)
+    ready = {windows[0]:10}
+    calls = []
+    def observe(start,end,**kwargs):
+        if (start,end) not in ready:
+            raise gates.ChurnOperationalBlocked("MONTHLY_EXPIRED_REFRESH_REQUIRED")
+        return ready[start,end], {"A"}
+    def sync(date_from,date_to,**kwargs):
+        key = date_from,date_to
+        calls.append(key)
+        if key == windows[2] and len(calls)==2:
+            raise RuntimeError("synthetic extraction failed")
+        ready[key]=10+windows.index(key)
+        return {"snapshot_id":ready[key]}
+    monkeypatch.setattr(refresh,"fresh_expired_window",observe)
+    monkeypatch.setattr(refresh,"sync_socios_vencidos_period",sync)
+    monkeypatch.setattr(refresh,"fresh_monthly_snapshots",lambda **kw:([ready[w] for w in windows],{"A"}))
+    args=dict(day=DAY,clock=lambda:NOW,max_age_minutes=120,session=Mock(),requested_by="qa")
+    with pytest.raises(RuntimeError,match="synthetic extraction failed"):
+        refresh.refresh_monthly_expired_sources(**args)
+    assert calls == list(windows[1:3])
+    assert refresh.refresh_monthly_expired_sources(**args)==[10,11,12,13,14]
+    assert calls == list(windows[1:3])+list(windows[2:])
+
+
+def test_refresh_rejects_snapshot_id_mismatch(monkeypatch):
+    from app.services import marketing_churn_source_refresh as refresh
+    observe = Mock(side_effect=[gates.ChurnOperationalBlocked("missing"),(12,{"A"})])
+    monkeypatch.setattr(refresh,"fresh_expired_window",observe)
+    monkeypatch.setattr(refresh,"sync_socios_vencidos_period",lambda **kw:{"snapshot_id":13})
+    with pytest.raises(gates.ChurnOperationalBlocked, match="MONTHLY_EXPIRED_REFRESH_NOT_CONFIRMED"):
+        refresh.refresh_monthly_expired_sources(
+            day=DAY,clock=lambda:NOW,max_age_minutes=120,session=Mock(),requested_by="qa")
