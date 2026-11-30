@@ -752,6 +752,17 @@ export class TrackKpiDesempenoComponent implements OnInit, OnDestroy {
     return `Mes en curso · Corte ${snapshot.business_date} · Captura ${label} (Mexicali) · Dato provisional`;
   }
 
+  get selectedYearOverlayLatestPoint(): KpiYearOverlayPoint | null {
+    const year = this.selectedYearOverlayCompareYear;
+    const series = this.selectedYearOverlayChart?.series.find((item) => item.year === year);
+    return (series?.points ?? []).reduce<KpiYearOverlayPoint | null>((latest, point) => {
+      if (!Number.isFinite(point.value)) {
+        return latest;
+      }
+      return !latest || point.month > latest.month ? point : latest;
+    }, null);
+  }
+
   get selectedYearOverlayComparison(): KpiYearOverlayComparisonModel | null {
     const chart = this.selectedYearOverlayChart;
     const section = this.monthlyBranchYearOverlaySection;
