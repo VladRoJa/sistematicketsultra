@@ -278,3 +278,21 @@ Control de Automatizaciones muestra simulaciones separadas de aceptaciones, pend
 La descarga mensual de Gasca produjo OOM del renderer Chromium en el servidor de 8 GiB. Se sustituye exclusivamente para churn por ventanas inclusivas disjuntas ancladas al dia 1 (1-7, 8-14, 15-21, 22-28 y 29-fin de corte). Se reutiliza el mismo orquestador, parser y repositorio, sin migracion ni servicio nuevo. Se descarga secuencialmente y se omiten ventanas ya vigentes y verificadas; ante fallo se detiene antes de planear envios. Cada ventana requiere captura del mismo dia, edad maxima configurada, filas validas positivas, cero rechazadas y correspondencia exacta con las ultimas observaciones de cartera dentro del rango. Una ventana vacia, desplazamiento de fechas, recaptura superpuesta o cobertura incompleta bloquean, no se deducen datos. Los IDs ordenados de todas las ventanas quedan congelados en la evidencia y se verifican otra vez antes del despacho; un cambio de snapshot activo tambien bloquea. La cobertura por sucursal sigue siendo una comprobacion conservadora de presencia, no certificacion de completitud.
 
 CLI manual (solo Warehouse, no campanas): python -m scripts.refresh_monthly_churn_sources --date-to YYYY-MM-DD. Ejecutar para el dia local actual y sin descargas Gasca concurrentes; respeta el limite de frescura de 120 minutos por defecto. Simulacion de solo lectura: python -m scripts.preview_monthly_churn --date-to YYYY-MM-DD --sequence-preview --fresh-expired. Ambos admiten --max-age-minutes 15-240; no cambiar la configuracion productiva sin autorizacion. La viabilidad del volumen de siete dias y los limites reales de fecha deben comprobarse con Gasca antes de activar. No se activa el modo SEND.
+
+
+### Compensacion de rango civil Gasca exclusiva de churn
+
+Evidencia productiva 2026-11-30: solicitar 1-7 nov devolvio 31 oct-6 nov
+(snapshot 165, 2063 filas, 136 fuera de rango); solicitar 2-8 nov devolvio
+1-7 nov (2210 filas), y solicitar 30 nov-1 dic devolvio 29-30 nov (2615
+filas, 1961 del 30). Solo el trigger churn_monthly_refresh desplaza ambos
+campos del formulario un dia hacia delante, con lectura de los valores
+antes de generar. El rango civil sigue limitado a siete dias y no puede
+terminar despues de hoy. El ultimo dia civil permite solicitar manana
+al proveedor, no capturar datos de manana. Warehouse conserva rango civil,
+fechas de socios intactas y audit UPLOAD con ambos rangos, offset y origen.
+El ingestor bloquea cualquier fila fuera de rango antes de persistir,
+conservando RAW para investigar. El gate de frescura exige evidencia
+correcta; snapshots previos sin ella no se reutilizan. Los demas reportes
+y triggers mantienen su comportamiento. La correccion depende del
+comportamiento observado de Gasca; validar cada captura real antes de SEND.

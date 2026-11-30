@@ -8,7 +8,7 @@ import shutil
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Iterator
@@ -19,6 +19,10 @@ from calendar import monthrange
 from flask import current_app
 from playwright.sync_api import sync_playwright
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+from app.warehouse.services.socios_vencidos_churn_range import (
+    CHURN_REFRESH_TRIGGER, churn_request_metadata,
+)
 
 
 CARGOS_RECURRENTES_REPORT_TYPE_KEY = "cargos_recurrentes"
@@ -114,6 +118,7 @@ def run_gasca_single_report(
                 runtime=runtime,
                 date_from=date_from,
                 date_to=date_to,
+                trigger_source=trigger_source,
             )
         elif report_type_key == SOCIOS_ACTIVOS_REPORT_TYPE_KEY:
             artifact_path, extra_metadata = _run_socios_activos_report(
@@ -470,6 +475,7 @@ def _run_socios_vencidos_report(
     runtime: GascaRuntimeConfig,
     date_from: date | None,
     date_to: date | None,
+    trigger_source: str | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     normalized_date_from, normalized_date_to = (
         _validate_socios_vencidos_date_range(
@@ -478,6 +484,20 @@ def _run_socios_vencidos_report(
             date_to=date_to,
         )
     )
+    request_metadata = {}
+    request_from, request_to = normalized_date_from, normalized_date_to
+    if trigger_source == CHURN_REFRESH_TRIGGER:
+        if (normalized_date_to - normalized_date_from).days > 6:
+            raise GascaSingleReportRunnerError("Churn Socios Vencidos: range exceeds seven days")
+        request_metadata = churn_request_metadata(normalized_date_from, normalized_date_to)
+        # The business range above must end today or earlier. Only the
+        # provider form may request tomorrow to retrieve today's expirations.
+        request_from += timedelta(days=1)
+        request_to += timedelta(days=1)
+        current_app.logger.info(
+            "Churn Gasca requested range %s..%s for civil range %s..%s",
+            request_from, request_to, normalized_date_from, normalized_date_to,
+        )
     started_at = time.monotonic()
 
     current_app.logger.info(
@@ -494,9 +514,14 @@ def _run_socios_vencidos_report(
         _seleccionar_tipo_reporte(page, "Reporte Socios Vencidos")
         _rellenar_fechas_rango_simple(
             page=page,
-            fecha_inicio=normalized_date_from,
-            fecha_fin=normalized_date_to,
+            fecha_inicio=request_from,
+            fecha_fin=request_to,
         )
+        if request_metadata:
+            inputs = page.locator("input[type='text']")
+            if (inputs.nth(0).input_value() != request_from.strftime("%m/%d/%Y")
+                    or inputs.nth(1).input_value() != request_to.strftime("%m/%d/%Y")):
+                raise GascaSingleReportRunnerError("Churn Socios Vencidos: Gasca did not retain requested dates")
         _click_boton_generar(page)
 
         approximate_row_count = _esperar_tabla_socios_vencidos(
@@ -536,6 +561,7 @@ def _run_socios_vencidos_report(
     )
 
     metadata = {
+        **request_metadata,
         "date_from": normalized_date_from.isoformat(),
         "date_to": normalized_date_to.isoformat(),
         "snapshot_kind_hint": "range",

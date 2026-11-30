@@ -220,9 +220,10 @@ def test_run_gasca_single_report_dispatches_explicit_date_range(
         lambda runtime: nullcontext(_FakePage()),
     )
 
-    def fake_run(*, page, runtime, date_from, date_to):
+    def fake_run(*, page, runtime, date_from, date_to, trigger_source=None):
         captured["date_from"] = date_from
         captured["date_to"] = date_to
+        captured["trigger_source"] = trigger_source
         return artifact_path, {
             "date_from": date_from.isoformat(),
             "date_to": date_to.isoformat(),
@@ -240,6 +241,7 @@ def test_run_gasca_single_report_dispatches_explicit_date_range(
             report_type_key=runner.SOCIOS_VENCIDOS_REPORT_TYPE_KEY,
             run_mode="manual_retry",
             snapshot_kind="daily",
+            trigger_source="churn_monthly_refresh",
             date_from=date(2026, 8, 23),
             date_to=date(2026, 8, 23),
         )
@@ -247,7 +249,67 @@ def test_run_gasca_single_report_dispatches_explicit_date_range(
     assert captured == {
         "date_from": date(2026, 8, 23),
         "date_to": date(2026, 8, 23),
+        "trigger_source": "churn_monthly_refresh",
     }
     assert result["report_type_key"] == "socios_vencidos"
     assert result["metadata"]["date_from"] == "2026-08-23"
     assert result["metadata"]["date_to"] == "2026-08-23"
+
+@pytest.mark.parametrize("start,end,today,requested_start,requested_end", [
+    (date(2026,11,1),date(2026,11,7),date(2026,11,30),date(2026,11,2),date(2026,11,8)),
+    (date(2026,11,29),date(2026,11,30),date(2026,11,30),date(2026,11,30),date(2026,12,1)),
+    (date(2026,12,29),date(2026,12,31),date(2026,12,31),date(2026,12,30),date(2027,1,1)),
+    (date(2028,2,29),date(2028,2,29),date(2028,2,29),date(2028,3,1),date(2028,3,1)),
+])
+def test_churn_compensates_form_only(monkeypatch,tmp_path,start,end,today,requested_start,requested_end):
+    from types import SimpleNamespace as NS
+    class Fixed(real_datetime):
+        @classmethod
+        def now(cls,tz=None):
+            value=cls(today.year,today.month,today.day,12)
+            return tz.localize(value) if tz else value
+    captured=[]
+    artifact=tmp_path/"churn.xlsx"
+    class Page(_FakePage):
+        def locator(self, selector):
+            assert selector=="input[type='text']"
+            return NS(nth=lambda i:NS(input_value=lambda:captured[i].strftime("%m/%d/%Y")))
+    monkeypatch.setattr(runner,"datetime",Fixed)
+    monkeypatch.setattr(runner,"_seleccionar_tipo_reporte",lambda *a:None)
+    monkeypatch.setattr(runner,"_rellenar_fechas_rango_simple",lambda **kw:captured.extend([kw["fecha_inicio"],kw["fecha_fin"]]))
+    monkeypatch.setattr(runner,"_click_boton_generar",lambda *a:None)
+    monkeypatch.setattr(runner,"_esperar_tabla_socios_vencidos",lambda **kw:17)
+    monkeypatch.setattr(runner,"_resolve_contractual_output_path",lambda **kw:artifact)
+    monkeypatch.setattr(runner,"_descargar_excel_desde_tabla",lambda **kw:artifact.write_bytes(b"fake-xlsx"))
+    with Flask(__name__).app_context():
+        path,meta=runner._run_socios_vencidos_report(page=Page(),runtime=_build_runtime(),date_from=start,date_to=end,trigger_source="churn_monthly_refresh")
+    assert path==artifact and captured==[requested_start,requested_end]
+    assert meta["date_from"]==start.isoformat() and meta["date_to"]==end.isoformat()
+    assert meta["gasca_requested_date_from"]==requested_start.isoformat()
+    assert meta["gasca_requested_date_to"]==requested_end.isoformat()
+    assert meta["gasca_request_date_offset_days"]==1
+
+
+def test_churn_rejects_future_civil_date_and_oversized_window(monkeypatch):
+    monkeypatch.setattr(runner,"datetime",_FixedDateTime)
+    with Flask(__name__).app_context():
+        with pytest.raises(runner.GascaSingleReportRunnerError,match="fecha futura"):
+            runner._run_socios_vencidos_report(page=_FakePage(),runtime=_build_runtime(),
+                date_from=date(2026,8,24),date_to=date(2026,8,25),trigger_source="churn_monthly_refresh")
+        with pytest.raises(runner.GascaSingleReportRunnerError,match="range exceeds seven days"):
+            runner._run_socios_vencidos_report(page=_FakePage(),runtime=_build_runtime(),
+                date_from=date(2026,8,17),date_to=date(2026,8,24),trigger_source="churn_monthly_refresh")
+
+
+def test_churn_rejects_form_that_changes_requested_dates(monkeypatch):
+    from types import SimpleNamespace as NS
+    class Page(_FakePage):
+        def locator(self,selector):
+            return NS(nth=lambda i:NS(input_value=lambda:"08/23/2026"))
+    monkeypatch.setattr(runner,"datetime",_FixedDateTime)
+    monkeypatch.setattr(runner,"_seleccionar_tipo_reporte",lambda *a:None)
+    monkeypatch.setattr(runner,"_rellenar_fechas_rango_simple",lambda **kw:None)
+    monkeypatch.setattr(runner,"_click_boton_generar",lambda *a:pytest.fail("must not submit altered dates"))
+    with Flask(__name__).app_context(), pytest.raises(runner.GascaSingleReportRunnerError,match="did not retain"):
+        runner._run_socios_vencidos_report(page=Page(),runtime=_build_runtime(),
+            date_from=date(2026,8,23),date_to=date(2026,8,24),trigger_source="churn_monthly_refresh")

@@ -11,6 +11,7 @@ from typing import Any
 
 from app.models.warehouse import (
     SociosVencidosSnapshotORM as ExpiredSnapshot,
+    WarehouseAuditLogORM as Audit,
     SociosVencidosCarteraORM as Episode,
     SociosActivosSnapshotORM as ActiveSnapshot,
     SociosActivosSnapshotRowORM as ActiveRow,
@@ -20,6 +21,9 @@ from app.services.automation_control.cobranza_multibranch_observation_service im
 )
 from app.services.marketing_campaign_v2_dispatch_branch_service import CampaignV2DispatchBranchResolver
 from app.services.marketing_churn_sequence import CADENCE_LAST_MONDAY
+from app.warehouse.services.socios_vencidos_churn_range import (
+    CHURN_REFRESH_TRIGGER, churn_request_metadata,
+)
 
 TIJUANA = ZoneInfo("America/Tijuana")
 STAGES = frozenset(f"{s}{i}" for s in "AB" for i in range(1, 5))
@@ -113,6 +117,19 @@ def fresh_expired_window(*, start: date, end: date, now: datetime,
     if (snapshot is None or not _fresh(snapshot.captured_at, now, max_age_minutes)
             or snapshot.row_count_rejected != 0 or snapshot.row_count_valid <= 0):
         raise ChurnOperationalBlocked(f"MONTHLY_EXPIRED_REFRESH_REQUIRED {start}..{end}")
+    audit = session.query(Audit).filter(
+        Audit.upload_id == snapshot.warehouse_upload_id, Audit.action == "UPLOAD",
+    ).order_by(Audit.id.asc()).first()
+    details = (audit.details or {}) if audit is not None else {}
+    expected = {
+        "trigger_source": CHURN_REFRESH_TRIGGER,
+        "report_type_key": "socios_vencidos",
+        "upload_origin": "internal_pipeline", "source_key": "gasca",
+        "date_from": start.isoformat(), "date_to": end.isoformat(),
+        **churn_request_metadata(start, end),
+    }
+    if any(details.get(key) != value for key, value in expected.items()):
+        raise ChurnOperationalBlocked(f"MONTHLY_EXPIRED_REFRESH_REQUIRED {start}..{end} provenance")
     rows = session.query(Episode.sucursal_key, Episode.id).filter(
         Episode.last_source_snapshot_id == snapshot.id,
         Episode.fecha_vencimiento_date.between(start, end),

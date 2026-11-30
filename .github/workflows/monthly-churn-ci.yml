@@ -16,6 +16,8 @@ on:
       - 'backend/app/models/marketing.py'
       - 'backend/migrations/versions/churnseq113026_contact.py'
       - 'backend/app/warehouse/services/socios_vencidos*'
+      - 'backend/app/warehouse/services/gasca_single_report_runner_impl.py'
+      - 'backend/tests/warehouse/test_gasca_single_report_runner_socios_vencidos.py'
       - 'backend/migrations/versions/svchurn113026_id_socio.py'
       - 'backend/scripts/preview_monthly_churn.py'
       - 'backend/scripts/refresh_monthly_churn_sources.py'
@@ -78,6 +80,7 @@ jobs:
             tests/services/test_marketing_churn_campaign_service.py \
             tests/services/test_marketing_churn_operational.py \
             tests/marketing/test_marketing_campaign_v2_excel_import.py \
+            tests/warehouse/test_gasca_single_report_runner_socios_vencidos.py \
             tests/warehouse/test_socios_vencidos_parser.py \
             tests/warehouse/test_socios_vencidos_repository.py \
             tests/warehouse/test_socios_vencidos_cartera.py \
