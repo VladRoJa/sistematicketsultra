@@ -69,13 +69,53 @@ def test_detects_second_row_header_and_blank_source_column():
     )
 
     assert result.header_columns == EXPECTED_SOCIOS_VENCIDOS_COLUMNS
+    assert result.row_count_detected == 1
+    assert result.row_count_valid == 1
+    assert result.row_count_rejected == 0
+    assert result.rows[0].source_row_number == 1
+    assert result.rejected_rows == ()
+    assert result.data_quality_counts["ignored_non_business_rows"] == 1
+
+
+def test_empty_and_standalone_footer_rows_are_counted_separately():
+    result = parse_socios_vencidos_xlsx(file_bytes=_xlsx_bytes(
+        headers=[None, *EXPECTED_SOCIOS_VENCIDOS_COLUMNS[1:], "IdSocio"],
+        rows=[
+            _base_row() + [30311],
+            [None] * 13,
+            [None, "Reporte generado: 24/08/2026"],
+        ],
+    ))
+    assert result.row_count_detected == result.row_count_valid == 1
+    assert result.row_count_rejected == 0
+    assert result.data_quality_counts["ignored_non_business_rows"] == 2
+
+
+@pytest.mark.parametrize("incomplete_row", [
+    [2],
+    [None] * 12 + [30312],
+    [None, None, "Reporte generado: 24/08/2026"] + [None] * 9 + [30312],
+    [2, None, "Reporte generado: 24/08/2026"],
+])
+def test_partial_member_rows_are_not_mistaken_for_footer(incomplete_row):
+    result = parse_socios_vencidos_xlsx(file_bytes=_xlsx_bytes(
+        headers=[None, *EXPECTED_SOCIOS_VENCIDOS_COLUMNS[1:], "IdSocio"],
+        rows=[_base_row() + [30311], incomplete_row],
+    ))
     assert result.row_count_detected == 2
     assert result.row_count_valid == 1
     assert result.row_count_rejected == 1
-    assert result.rows[0].source_row_number == 1
-    assert result.rejected_rows[0].reason == (
-        "empty_or_generated_business_row"
-    )
+    assert result.rejected_rows[0].reason == "missing_required_pin"
+    assert "ignored_non_business_rows" not in result.data_quality_counts
+
+
+def test_valid_member_with_footer_like_name_is_not_discarded():
+    result = parse_socios_vencidos_xlsx(file_bytes=_xlsx_bytes(
+        rows=[_base_row(nombre="Reporte generado: synthetic")],
+    ))
+    assert result.row_count_valid == 1
+    assert result.row_count_rejected == 0
+    assert "ignored_non_business_rows" not in result.data_quality_counts
 
 
 @pytest.mark.parametrize(

@@ -48,3 +48,16 @@ La migraci?n no rellena datos hist?ricos ni modifica episodios. Tras un
 despliegue autorizado, los cortes nuevos lo capturan; para recuperar IDs de
 episodios anteriores se requiere una nueva observaci?n verificable del
 reporte Gasca (no deducir a partir de PIN, nombre o tel?fono).
+
+
+## Filas informativas del XLSX
+
+El parser excluye filas completamente vacias y pies de generacion de Gasca
+con un unico campo poblado que comienza con "Reporte generado:". Revisa
+todas las columnas, incluido IdSocio y el ordinal; una fila parcialmente
+poblada no se descarta por contener ese texto. Las filas informativas se
+contabilizan por separado en data_quality_counts.ignored_non_business_rows
+y en el log de ingestion. row_count_detected conserva la identidad
+row_count_valid + row_count_rejected y solo representa filas de negocio.
+Los errores reales de negocio siguen siendo rechazos y bloquean churn.
+No se reescriben snapshots historicos.
