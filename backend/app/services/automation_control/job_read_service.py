@@ -12,6 +12,7 @@ from app.services.automation_control.cobranza_multibranch_observation_service im
     JOB_KEY as MULTIBRANCH_JOB_KEY, list_multibranch_runs,
 )
 from app.services.automation_control.job_catalog import IVENTAS_ACTIVITY_JOB_KEY
+from app.services.automation_control.churn_observation_service import JOB_KEY as CHURN_JOB_KEY, list_churn_runs
 from app.models.attendance import WarehouseAttendanceRunORM
 from app.models.marketing import MarketingIventasSyncRunORM, MarketingMetaSyncRunORM
 from app.models.routine_control import RoutineControlPipelineRunORM
@@ -43,6 +44,7 @@ _RUN_SOURCES: dict[str, tuple[type, str | None]] = {
         WarehouseAuditLogORM, "cobranza_recurrente_rechazados",
     ),
     MULTIBRANCH_JOB_KEY: (WarehouseAuditLogORM, "cobranza_iventas_multibranch"),
+    CHURN_JOB_KEY: (WarehouseAuditLogORM, None),
     IVENTAS_ACTIVITY_JOB_KEY: (WarehouseAuditLogORM, None),
     "reports.commercial_daily_reports": (
         WarehouseAuditLogORM, "commercial_daily_reports",
@@ -72,7 +74,7 @@ def has_run_source(job_key: str) -> bool:
 def has_completion_marker_source(job_key: str) -> bool:
     source = _RUN_SOURCES.get(job_key)
     return (source is not None and source[0] is WarehouseAuditLogORM
-            and job_key not in {MULTIBRANCH_JOB_KEY, IVENTAS_ACTIVITY_JOB_KEY})
+            and job_key not in {MULTIBRANCH_JOB_KEY, IVENTAS_ACTIVITY_JOB_KEY, CHURN_JOB_KEY})
 
 
 def _utc_iso(value: datetime | None) -> str | None:
@@ -299,6 +301,8 @@ def list_job_runs(
 
     if job_key == MULTIBRANCH_JOB_KEY:
         return list_multibranch_runs(limit=limit, offset=offset)
+    if job_key == CHURN_JOB_KEY:
+        return list_churn_runs(limit=limit, offset=offset)
     source = _RUN_SOURCES.get(job_key)
     if source is None:
         return {

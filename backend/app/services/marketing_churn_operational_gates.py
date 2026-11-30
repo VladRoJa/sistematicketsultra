@@ -1,0 +1,142 @@
+"""Churn operational prerequisites shared by scheduler and the provider worker."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+import json
+import os
+import re
+from zoneinfo import ZoneInfo
+from typing import Any
+
+from app.models.warehouse import (
+    SociosVencidosSnapshotORM as ExpiredSnapshot,
+    SociosVencidosCarteraORM as Episode,
+    SociosActivosSnapshotORM as ActiveSnapshot,
+    SociosActivosSnapshotRowORM as ActiveRow,
+)
+from app.services.automation_control.cobranza_multibranch_observation_service import (
+    read_multibranch_day, JOB_KEY as DEPENDENCY_KEY,
+)
+from app.services.marketing_campaign_v2_dispatch_branch_service import CampaignV2DispatchBranchResolver
+from app.services.marketing_churn_sequence import CADENCE_LAST_MONDAY
+
+TIJUANA = ZoneInfo("America/Tijuana")
+STAGES = frozenset(f"{s}{i}" for s in "AB" for i in range(1, 5))
+
+
+class ChurnOperationalBlocked(ValueError):
+    """Safe, non-PII operational reason."""
+
+
+@dataclass(frozen=True)
+class ChurnSettings:
+    mode: str
+    start_date: date
+    actor_id: int
+    branches: tuple[str, ...]
+    template_ids: dict[str, int]
+    max_age_minutes: int
+    cadence: str
+
+
+def churn_settings(day: date) -> ChurnSettings | None:
+    mode = os.getenv("CHURN_IVENTAS_MODE", "OFF").strip().upper()
+    if mode == "OFF" or day.weekday() != 0:
+        return None
+    try:
+        start = date.fromisoformat(os.environ["CHURN_IVENTAS_START_DATE"])
+        actor = int(os.environ["CHURN_IVENTAS_OPERATOR_ID"])
+        branches = tuple(v.strip() for v in os.environ["CHURN_IVENTAS_BRANCH_KEYS"].split(","))
+        templates = json.loads(os.environ.get("CHURN_IVENTAS_TEMPLATE_IDS", "{}"))
+        age = int(os.environ.get("CHURN_IVENTAS_MAX_SOURCE_AGE_MINUTES", "120"))
+        dependency = os.environ["CHURN_IVENTAS_DEPENDENCY"]
+        cadence = os.environ["CHURN_IVENTAS_CADENCE"]
+    except (ValueError, KeyError, TypeError):
+        raise ChurnOperationalBlocked("CONFIG_INCOMPLETE") from None
+    if (mode not in {"PREVIEW", "SEND"} or start.weekday() != 0 or actor <= 0
+            or not 1 <= len(branches) <= 100 or len(set(branches)) != len(branches)
+            or any(not re.fullmatch(r"[A-Z0-9_]{1,100}", b) for b in branches)
+            or not isinstance(templates, dict) or set(templates) - STAGES
+            or any(type(v) is not int or v <= 0 for v in templates.values())
+            or len(set(templates.values())) != len(templates)
+            or (mode == "SEND" and set(templates) != STAGES)
+            or dependency != DEPENDENCY_KEY or cadence != CADENCE_LAST_MONDAY
+            or not 15 <= age <= 240):
+        raise ChurnOperationalBlocked("CONFIG_INVALID")
+    if day < start:
+        return None
+    return ChurnSettings(mode, start, actor, branches, templates, age, cadence)
+
+
+def dependency_ready_branches(*, day: date, settings: ChurnSettings, session: Any) -> set[str]:
+    result = read_multibranch_day(day, session=session)
+    if not result or result["business_date"] != day.isoformat() or result["evidence_truncated"]:
+        raise ChurnOperationalBlocked("COLLECTION_EVIDENCE_MISSING")
+    counts = result["counts"]
+    if (not counts.get("branches_expected") or counts.get("branches_missing") != 0
+            or counts.get("branches_pending") != 0
+            or counts["branches_expected"] != counts["branches_observed"]):
+        raise ChurnOperationalBlocked("COLLECTION_NOT_TERMINAL")
+    by_branch = {v["branch"]: v for v in result["branches"]}
+    if not set(settings.branches).issubset(by_branch):
+        raise ChurnOperationalBlocked("COLLECTION_ROSTER_MISMATCH")
+    # Only unequivocal branch-level provider acceptance permits churn.
+    return {b for b in settings.branches if by_branch[b]["status"] == "SUBMITTED"}
+
+
+def _fresh(value: datetime, now: datetime, age: int) -> bool:
+    return bool(value and value.tzinfo is not None and value.utcoffset() is not None
+                and value.astimezone(TIJUANA).date() == now.astimezone(TIJUANA).date()
+                and timedelta(0) <= now - value <= timedelta(minutes=age))
+
+
+def fresh_monthly_snapshot(*, now: datetime, settings: ChurnSettings, session: Any):
+    day = now.astimezone(TIJUANA).date()
+    snapshot = session.query(ExpiredSnapshot).filter(
+        ExpiredSnapshot.report_type_key == "socios_vencidos",
+        ExpiredSnapshot.row_storage_mode == "CARTERA_ONLY",
+        ExpiredSnapshot.date_from == day.replace(day=1),
+        ExpiredSnapshot.date_to == day,
+    ).order_by(ExpiredSnapshot.captured_at.desc(), ExpiredSnapshot.id.desc()).first()
+    if (snapshot is None or not _fresh(snapshot.captured_at, now, settings.max_age_minutes)
+            or snapshot.row_count_rejected != 0 or snapshot.row_count_valid <= 0):
+        raise ChurnOperationalBlocked("MONTHLY_EXPIRED_REFRESH_REQUIRED")
+    rows = session.query(Episode.sucursal_key, Episode.id).filter(
+        Episode.last_source_snapshot_id == snapshot.id,
+        Episode.fecha_vencimiento_date.between(day.replace(day=1), day),
+    ).all()
+    if len(rows) != snapshot.row_count_valid:
+        raise ChurnOperationalBlocked("MONTHLY_EXPIRED_OBSERVATIONS_INCOMPLETE")
+    return snapshot, {r[0] for r in rows}
+
+
+def fresh_current_active_snapshot(*, now: datetime, settings: ChurnSettings, session: Any):
+    day = now.astimezone(TIJUANA).date()
+    current = session.query(ActiveSnapshot).filter(
+        ActiveSnapshot.report_type_key == "socios_activos",
+        ActiveSnapshot.snapshot_kind == "daily",
+        ActiveSnapshot.is_canonical.is_(True), ActiveSnapshot.cutoff_date == day,
+    ).order_by(ActiveSnapshot.captured_at.desc(), ActiveSnapshot.id.desc()).first()
+    if (current is None or current.row_count_rejected != 0 or current.row_count_valid <= 0
+            or not _fresh(current.captured_at, now, settings.max_age_minutes)):
+        raise ChurnOperationalBlocked("CURRENT_ACTIVE_REFRESH_REQUIRED")
+    return current
+
+
+def verified_source_branches(*, now: datetime, settings: ChurnSettings,
+                             session: Any, sources: dict) -> set[str]:
+    day = now.astimezone(TIJUANA).date()
+    snapshot, expired_branches = fresh_monthly_snapshot(now=now, settings=settings, session=session)
+    if sources.get("fresh_expired_snapshot_id") != snapshot.id:
+        raise ChurnOperationalBlocked("MONTHLY_EXPIRED_SNAPSHOT_CHANGED")
+    current = fresh_current_active_snapshot(now=now, settings=settings, session=session)
+    if current.id != sources.get("current_active_snapshot_id"):
+        raise ChurnOperationalBlocked("CURRENT_ACTIVE_SNAPSHOT_CHANGED")
+    resolver = CampaignV2DispatchBranchResolver(session=session)
+    def canon(keys):
+        return {v.sucursal_canon for key in keys if (v := resolver.resolve(key))}
+    active_branches = session.query(ActiveRow.sucursal_raw).filter(
+        ActiveRow.snapshot_id == current.id,
+    ).distinct().all()
+    return set(settings.branches) & canon(expired_branches) & canon(r[0] for r in active_branches)

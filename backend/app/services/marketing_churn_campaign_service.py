@@ -1,7 +1,7 @@
-"""Internal Campaign V2 integration for churn. No route or scheduler calls this yet.
+"""Internal Campaign V2 integration for churn. No public route calls this.
 
-Only a future governed orchestration may call the freeze primitive after the
-source, dependency, operator, rollout and worker deadline gates are established.
+The weekly governed orchestrator calls the freeze primitive after verifying
+source, dependency, operator and rollout gates.
 No provider or queue calls live in this module.
 """
 from __future__ import annotations
@@ -128,7 +128,7 @@ def inspect_frozen_churn_preflight(*, campaign_id: int, session: Any) -> dict:
     """Read-only Campaign V2 preflight and real USD quote for linked cohorts.
 
     This is intentionally not approval, materialization, authorization or
-    enqueue. The common outbound contact gate still blocks churn sends.
+    enqueue. The common outbound contact gate requires the independent worker.
     """
     from app.models.marketing import MarketingCampaignV2ORM as Campaign
     from app.models.marketing import MarketingCampaignV2RecipientORM as Recipient

@@ -35,11 +35,12 @@ class PlannedContact:
 
 def evaluate_weekly_churn(*, business_date: date, date_to: date,
                          cadence: str | None = None, template_ids: dict[str, int] | None = None,
-                         session: Any | None = None) -> tuple[dict, tuple[PlannedContact, ...]]:
+                         session: Any | None = None, fresh_expired_snapshot_id: int | None = None) -> tuple[dict, tuple[PlannedContact, ...]]:
     """Internal identity-only plan and public aggregate; neither authorizes sending."""
     active = db.session if session is None else session
     result, candidates = evaluate_monthly_churn(
         business_date=business_date, date_to=date_to, session=active,
+        **({"fresh_expired_snapshot_id": fresh_expired_snapshot_id} if fresh_expired_snapshot_id is not None else {}),
     )
     history = _load_history(active, {item.member_id for item in candidates})
     cohorts: dict[str, Counter] = defaultdict(Counter)

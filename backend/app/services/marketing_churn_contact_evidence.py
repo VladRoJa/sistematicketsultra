@@ -11,6 +11,7 @@ from app.models.marketing import (
 )
 from app.services.marketing_churn_campaign_service import JOB_KEY, CAMPAIGN_PREFIX
 from app.services.marketing_phone import normalize_phone
+from app.services.marketing_campaign_v2_confirmed_rejection import confirmed_rejected_child
 
 
 def classify_cohort_evidence(*, campaign: Any, contacts: list, recipients: list, batches: list) -> str:
@@ -45,7 +46,8 @@ def classify_cohort_evidence(*, campaign: Any, contacts: list, recipients: list,
         return "REVIEW_REQUIRED"
     if batch.status in {"PREPARED", "READY", "HELD", "SUBMITTING"}:
         return "LINKED"
-    if batch.status != "SUBMITTED" or not str(batch.provider_campaign_id or "").strip() or not batch.submitted_at:
+    rejected = confirmed_rejected_child(batch)
+    if not rejected and (batch.status != "SUBMITTED" or not str(batch.provider_campaign_id or "").strip() or not batch.submitted_at):
         return "REVIEW_REQUIRED"
     snapshot = batch.request_snapshot_json or {}
     leads = snapshot.get("leads")
@@ -58,7 +60,7 @@ def classify_cohort_evidence(*, campaign: Any, contacts: list, recipients: list,
             or snapshot.get("template_name") != batch.template_name
             or snapshot.get("provider_channel_id") != batch.provider_channel_id):
         return "REVIEW_REQUIRED"
-    return "SUBMITTED"
+    return "NOT_SENT" if rejected else "SUBMITTED"
 
 
 def reconcile_churn_campaign(*, campaign_id: int, session: Any) -> dict:

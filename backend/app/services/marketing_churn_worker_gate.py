@@ -1,0 +1,88 @@
+"""Final churn gate: called only for the verified Campaign V2 background claim."""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from app.models.marketing import MarketingChurnContactORM as Contact, MarketingCampaignV2RecipientORM as Recipient
+from app.models.warehouse import SociosVencidosCarteraORM as Episode, WarehouseAuditLogORM as Audit
+from app.services.marketing_churn_operational_gates import (
+    TIJUANA, ChurnOperationalBlocked, churn_settings, dependency_ready_branches,
+    fresh_monthly_snapshot, verified_source_branches,
+)
+from app.services.marketing_churn_preview_service import evaluate_monthly_churn
+from app.services.marketing_churn_template_plan import inspect_template_cohorts
+from app.services.marketing_campaign_v2_dispatch_branch_service import CampaignV2DispatchBranchResolver
+from app.services.marketing_phone import normalize_phone
+
+
+def verify_churn_worker_claim(*, campaign: Any, child: Any, actor_id: int,
+                              now: datetime, session: Any) -> None:
+    day = now.astimezone(TIJUANA).date()
+    settings = churn_settings(day)
+    meta = (campaign.audience_definition_json or {}).get("source_metadata") or {}
+    frozen = meta.get("churn_sources") or {}
+    branch = meta.get("isolated_branch_key")
+    stage = meta.get("churn_stage")
+    if (settings is None or settings.mode != "SEND" or settings.actor_id != actor_id
+            or meta.get("automation_job") != "reports.churn_mensual_iventas"
+            or campaign.source != "EXCEL_IMPORT" or campaign.created_by_user_id != actor_id
+            or meta.get("business_date") != day.isoformat()
+            or branch not in settings.branches
+            or campaign.name != f"RECUPERACION CHURN - {day.isoformat()} - {branch} - {stage}"
+            or child.sucursal_canon != branch or child.campaign_v2_id != campaign.id
+            or settings.template_ids.get(stage) != child.template_id
+            or meta.get("template_id_at_freeze") != child.template_id):
+        raise ChurnOperationalBlocked("CHURN_WORKER_AUTHORIZATION_INVALID")
+    run = session.get(Audit, frozen.get("churn_run_id"))
+    data = (run.details or {}) if run is not None else {}
+    if (run is None or run.action != "CHURN_WEEKLY_RUN" or run.performed_by_user_id != actor_id
+            or data.get("source") != "reports_scheduler" or data.get("job_key") != meta["automation_job"]
+            or data.get("business_date") != day.isoformat() or data.get("mode") != "SEND"
+            or data.get("status") != "STARTED" or data.get("sources") != {
+                k:v for k,v in frozen.items() if k != "churn_run_id"
+            }):
+        raise ChurnOperationalBlocked("CHURN_RUN_EVIDENCE_INVALID")
+    if branch not in dependency_ready_branches(day=day, settings=settings, session=session):
+        raise ChurnOperationalBlocked("COLLECTION_NOT_ACCEPTED")
+    snapshot, _ = fresh_monthly_snapshot(now=now, settings=settings, session=session)
+    if snapshot.id != frozen.get("fresh_expired_snapshot_id"):
+        raise ChurnOperationalBlocked("MONTHLY_EXPIRED_SNAPSHOT_CHANGED")
+    result, candidates = evaluate_monthly_churn(
+        business_date=day, date_to=day, fresh_expired_snapshot_id=int(snapshot.id), session=session,
+    )
+    sources = result["sources"]
+    if sources.get("kpi_snapshot_id") != frozen.get("kpi_snapshot_id"):
+        raise ChurnOperationalBlocked("KPI_REFERENCE_CHANGED")
+    if branch not in verified_source_branches(now=now, settings=settings, session=session, sources=sources):
+        raise ChurnOperationalBlocked("BRANCH_SOURCES_UNVERIFIED")
+    contacts = session.query(Contact).filter(Contact.campaign_id == campaign.id).all()
+    recipients = session.query(Recipient).filter(Recipient.campaign_id == campaign.id).all()
+    by_id = {r.id:r for r in recipients}
+    by_episode = {c.episode_id:c for c in candidates}
+    episodes = {r.id:r for r in session.query(Episode).filter(
+        Episode.id.in_([c.episode_id for c in contacts])
+    ).all()}
+    resolver = CampaignV2DispatchBranchResolver(session=session)
+    if (not contacts or len(contacts) != len(recipients) or len(contacts) != child.recipient_count
+            or len(by_id) != len(contacts) or set(by_id) != {c.recipient_id for c in contacts}):
+        raise ChurnOperationalBlocked("CHURN_LEDGER_MISMATCH")
+    for c in contacts:
+        r = by_id[c.recipient_id]
+        current = by_episode.get(c.episode_id)
+        episode = episodes.get(c.episode_id)
+        canonical = resolver.resolve(c.branch_key)
+        if (c.status != "LINKED" or c.business_date != day or f"{c.segment}{c.stage}" != stage
+                or current is None or episode is None or canonical is None or canonical.sucursal_canon != branch
+                or current.member_id != c.member_id or current.segment != c.segment
+                or current.branch_key != c.branch_key or r.member_id != c.member_id
+                or r.socios_vencidos_cartera_id != c.episode_id
+                or r.phone_mx10 != normalize_phone(episode.telefono_digits)
+                or r.member_name != str(episode.nombre or "").strip()
+                or r.member_pin != episode.pin):
+            raise ChurnOperationalBlocked("CHURN_AUDIENCE_CHANGED")
+    inspection = inspect_template_cohorts(
+        cohorts={branch:{stage:len(contacts)}}, template_ids=settings.template_ids, session=session,
+    )
+    if len(inspection) != 1 or inspection[0]["status"] != "CATALOG_MATCH_PRECHECK_ONLY":
+        raise ChurnOperationalBlocked("CHURN_TEMPLATE_CHANGED")

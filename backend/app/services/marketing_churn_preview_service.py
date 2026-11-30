@@ -7,7 +7,7 @@ from typing import Any
 from app.extensions import db
 from app.models.warehouse import (
     SociosActivosSnapshotORM, SociosActivosSnapshotRowORM,
-    SociosVencidosSnapshotORM,
+    SociosVencidosSnapshotORM, SociosVencidosCarteraORM,
 )
 from app.services.marketing_churn_eligibility import (
     ChurnCandidate, evaluate_potential, classify_tariffs, normalize_member_id,
@@ -75,6 +75,7 @@ def _coverage_ids(session: Any, start: date, end: date) -> list[int]:
 
 def evaluate_monthly_churn(
     *, business_date: date, date_to: date, session: Any | None = None,
+    fresh_expired_snapshot_id: int | None = None,
 ) -> tuple[dict[str, Any], tuple[ChurnCandidate, ...]]:
     """No provider, writes, campaigns or production activation.
 
@@ -109,9 +110,12 @@ def evaluate_monthly_churn(
     }
     if any(normalize_member_id(row[1]) is None for row in branch_rows):
         raise ChurnPreviewError("Current active snapshot has invalid member identity")
-    rows = build_latest_operational_episode_query(
+    query = build_latest_operational_episode_query(
         session=active_session, date_from=start, date_to=date_to,
-    ).all()
+    )
+    if fresh_expired_snapshot_id is not None:
+        query = query.filter(SociosVencidosCarteraORM.last_source_snapshot_id == fresh_expired_snapshot_id)
+    rows = query.all()
     context = prepare_socios_vencidos_current_status_context(
         minimum_cutoff_date=date_to, activos_snapshot_id=int(current.id),
         session=active_session,
@@ -137,6 +141,7 @@ def evaluate_monthly_churn(
         "current_active_snapshot_id": int(current.id),
         "current_active_cutoff_date": current.cutoff_date.isoformat(),
         "coverage_snapshot_ids": coverage_ids,
+        **({"fresh_expired_snapshot_id": fresh_expired_snapshot_id} if fresh_expired_snapshot_id is not None else {}),
         "coverage_scope": "DATE_RANGES_ONLY_NOT_BRANCH_COMPLETENESS",
     }
     return result, candidates

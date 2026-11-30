@@ -1,0 +1,156 @@
+"""Synthetic operational and worker admission tests. No Gasca or iVentas requests."""
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace as NS
+from unittest.mock import Mock
+import json
+
+import pytest
+
+from app.services import marketing_churn_operational_gates as gates
+from app.services.marketing_churn_eligibility import ChurnCandidate
+from app.services.marketing_churn_weekly_plan import PlannedContact
+
+DAY = date(2026, 11, 30)
+NOW = datetime(2026, 11, 30, 18, tzinfo=timezone.utc)
+
+
+def configure(monkeypatch, mode="SEND"):
+    values = {
+        "CHURN_IVENTAS_MODE":mode, "CHURN_IVENTAS_START_DATE":DAY.isoformat(),
+        "CHURN_IVENTAS_OPERATOR_ID":"47", "CHURN_IVENTAS_BRANCH_KEYS":"A,B",
+        "CHURN_IVENTAS_TEMPLATE_IDS":json.dumps({k:i for i,k in enumerate(sorted(gates.STAGES),1)}),
+        "CHURN_IVENTAS_DEPENDENCY":gates.DEPENDENCY_KEY,
+        "CHURN_IVENTAS_CADENCE":gates.CADENCE_LAST_MONDAY,
+        "CHURN_IVENTAS_MAX_SOURCE_AGE_MINUTES":"120",
+    }
+    for k,v in values.items():
+        monkeypatch.setenv(k,v)
+
+
+def test_off_by_default_and_explicit_dependency_cadence(monkeypatch):
+    monkeypatch.setenv("CHURN_IVENTAS_MODE","OFF")
+    assert gates.churn_settings(DAY) is None
+    configure(monkeypatch)
+    settings = gates.churn_settings(DAY)
+    assert settings.mode == "SEND" and len(settings.template_ids) == 8
+    assert gates.churn_settings(DAY + timedelta(days=1)) is None
+    monkeypatch.setenv("CHURN_IVENTAS_DEPENDENCY","reports.cobranza_recurrente_rechazados")
+    with pytest.raises(gates.ChurnOperationalBlocked, match="CONFIG_INVALID"):
+        gates.churn_settings(DAY)
+    configure(monkeypatch)
+    monkeypatch.setenv("CHURN_IVENTAS_TEMPLATE_IDS",'{"A1":1}')
+    with pytest.raises(gates.ChurnOperationalBlocked, match="CONFIG_INVALID"):
+        gates.churn_settings(DAY)
+
+
+def test_wait_for_terminal_collection_then_isolate_failed_branch(monkeypatch):
+    configure(monkeypatch)
+    settings = gates.churn_settings(DAY)
+    evidence = {"business_date":DAY.isoformat(),"evidence_truncated":False,
+                "counts":{"branches_expected":2,"branches_observed":2,"branches_missing":0,"branches_pending":1},
+                "branches":[{"branch":"A","status":"SUBMITTED"},{"branch":"B","status":"PENDING"}]}
+    monkeypatch.setattr(gates,"read_multibranch_day",lambda *a,**kw:evidence)
+    with pytest.raises(gates.ChurnOperationalBlocked, match="COLLECTION_NOT_TERMINAL"):
+        gates.dependency_ready_branches(day=DAY, settings=settings, session=object())
+    evidence["counts"]["branches_pending"]=0
+    evidence["branches"][1]["status"]="REVIEW_REQUIRED"
+    assert gates.dependency_ready_branches(day=DAY,settings=settings,session=object())=={"A"}
+    evidence["evidence_truncated"]=True
+    with pytest.raises(gates.ChurnOperationalBlocked,match="COLLECTION_EVIDENCE_MISSING"):
+        gates.dependency_ready_branches(day=DAY,settings=settings,session=object())
+
+
+def test_freshness_checks_local_day_and_age():
+    assert gates._fresh(NOW-timedelta(minutes=119), NOW, 120)
+    assert not gates._fresh(NOW-timedelta(minutes=121), NOW, 120)
+    assert not gates._fresh(NOW+timedelta(seconds=1),NOW,120)
+    assert not gates._fresh(NOW.replace(tzinfo=None),NOW,120)
+    midnight = datetime(2026,11,30,8,10,tzinfo=timezone.utc)
+    assert not gates._fresh(midnight-timedelta(minutes=20),midnight,120)
+
+
+def test_operational_preview_and_send_reuse_exact_planned_cohorts(monkeypatch):
+    from app.warehouse.jobs import churn_monthly_iventas_job as job
+    configure(monkeypatch,"PREVIEW")
+    session = Mock()
+    monkeypatch.setattr(job,"_require_actor",lambda *a:None)
+    monkeypatch.setattr(job,"_audit_query",lambda *a:NS(first=lambda:None))
+    monkeypatch.setattr(job,"dependency_ready_branches",lambda **kw:{"A"})
+    monkeypatch.setattr(job,"fresh_monthly_snapshot",lambda **kw:(NS(id=3),{"A","B"}))
+    monkeypatch.setattr(job,"fresh_current_active_snapshot",lambda **kw:NS(id=2))
+    monkeypatch.setattr(job,"verified_source_branches",lambda **kw:{"A","B"})
+    monkeypatch.setattr(job,"_reconcile_pending",lambda *a:None)
+    sources={"fresh_expired_snapshot_id":3,"current_active_snapshot_id":2,"kpi_snapshot_id":1}
+    candidates=(PlannedContact(ChurnCandidate(1,"1001","A","A"),1),
+                PlannedContact(ChurnCandidate(2,"1002","B","B"),1))
+    monkeypatch.setattr(job,"evaluate_weekly_churn",lambda **kw:(
+        {"sources":sources,"potential":2,"sequence_potential":2},candidates))
+    monkeypatch.setattr(job,"CampaignV2DispatchBranchResolver",
+                        lambda **kw:NS(resolve=lambda key:NS(sucursal_canon=key)))
+    monkeypatch.setattr(job,"inspect_template_cohorts",lambda **kw:[
+        {"branch":"A","stage":"A1","status":"CATALOG_MATCH_PRECHECK_ONLY"}])
+    monkeypatch.setattr(job,"_claim_run",lambda *a:12)
+    audit=Mock()
+    monkeypatch.setattr(job,"_audit",audit)
+    freeze=Mock(return_value={"campaign_id":101})
+    queue=Mock(return_value={"status":"QUEUED","job_id":301})
+    monkeypatch.setattr(job,"_freeze_verified_cohort",freeze)
+    monkeypatch.setattr(job,"enqueue_verified_campaign",queue)
+    monkeypatch.setattr(job,"inspect_frozen_churn_preflight",lambda **kw:{"status":"QUOTED_NOT_AUTHORIZED"})
+    session.query.return_value.filter.return_value.all.return_value=[("6861000001",)]
+    result=job.run_churn_monday(now=NOW,session=session)
+    assert result["status"]=="PREVIEW_COMPLETED"
+    assert result["cohort_status_counts"]=={"PREVIEW_READY":1}
+    freeze.assert_not_called()
+    queue.assert_not_called()
+    configure(monkeypatch,"SEND")
+    result=job.run_churn_monday(now=NOW,session=session)
+    assert result["status"]=="QUEUE_PHASE_FINISHED"
+    assert result["cohort_status_counts"]=={"QUEUED":1}
+    assert freeze.call_args.kwargs["planned"]==[candidates[0]]
+    assert freeze.call_args.kwargs["sources"]["churn_run_id"]==12
+    assert queue.call_args.kwargs["expected_branch"]=="A"
+    assert queue.call_args.kwargs["expected_phones"]=={"6861000001"}
+    assert audit.call_count==4
+
+
+def test_worker_revalidates_active_members_and_monday(monkeypatch):
+    from app.services import marketing_churn_worker_gate as worker
+    configure(monkeypatch)
+    settings=gates.churn_settings(DAY)
+    tid=settings.template_ids["A1"]
+    sources={"fresh_expired_snapshot_id":3,"current_active_snapshot_id":2,"kpi_snapshot_id":1}
+    campaign=NS(id=101,source="EXCEL_IMPORT",created_by_user_id=47,
+        name="RECUPERACION CHURN - 2026-11-30 - A - A1",
+        audience_definition_json={"source_metadata":{
+            "automation_job":"reports.churn_mensual_iventas","business_date":DAY.isoformat(),
+            "isolated_branch_key":"A","churn_stage":"A1","template_id_at_freeze":tid,
+            "churn_sources":{**sources,"churn_run_id":12}}})
+    child=NS(campaign_v2_id=101,sucursal_canon="A",template_id=tid,recipient_count=1)
+    contact=NS(episode_id=1,recipient_id=201,member_id="1001",business_date=DAY,
+               segment="A",stage=1,status="LINKED",branch_key="A")
+    recipient=NS(id=201,member_id="1001",socios_vencidos_cartera_id=1,phone_mx10="6861000001",
+                 member_name="Synthetic",member_pin="123")
+    episode=NS(id=1,telefono_digits="6861000001",nombre="Synthetic",pin="123")
+    session=Mock()
+    session.get.return_value=NS(action="CHURN_WEEKLY_RUN",performed_by_user_id=47,details={
+        "source":"reports_scheduler","job_key":"reports.churn_mensual_iventas",
+        "business_date":DAY.isoformat(),"mode":"SEND","status":"STARTED","sources":sources})
+    def query(model):
+        rows={worker.Contact:[contact],worker.Recipient:[recipient],worker.Episode:[episode]}[model]
+        return NS(filter=lambda *a:NS(all=lambda:rows))
+    session.query.side_effect=query
+    monkeypatch.setattr(worker,"dependency_ready_branches",lambda **kw:{"A"})
+    monkeypatch.setattr(worker,"fresh_monthly_snapshot",lambda **kw:(NS(id=3),{"A"}))
+    monkeypatch.setattr(worker,"verified_source_branches",lambda **kw:{"A"})
+    monkeypatch.setattr(worker,"CampaignV2DispatchBranchResolver",lambda **kw:NS(resolve=lambda key:NS(sucursal_canon=key)))
+    monkeypatch.setattr(worker,"inspect_template_cohorts",lambda **kw:[{"status":"CATALOG_MATCH_PRECHECK_ONLY"}])
+    monkeypatch.setattr(worker,"evaluate_monthly_churn",lambda **kw:(
+        {"sources":sources},(ChurnCandidate(1,"1001","A","A"),)))
+    args=dict(campaign=campaign,child=child,actor_id=47,session=session)
+    worker.verify_churn_worker_claim(**args,now=NOW)
+    with pytest.raises(gates.ChurnOperationalBlocked,match="CHURN_WORKER_AUTHORIZATION_INVALID"):
+        worker.verify_churn_worker_claim(**args,now=NOW+timedelta(days=1))
+    monkeypatch.setattr(worker,"evaluate_monthly_churn",lambda **kw:({"sources":sources},()))
+    with pytest.raises(gates.ChurnOperationalBlocked,match="CHURN_AUDIENCE_CHANGED"):
+        worker.verify_churn_worker_claim(**args,now=NOW)

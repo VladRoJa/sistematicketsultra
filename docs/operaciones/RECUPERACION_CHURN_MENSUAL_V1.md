@@ -248,3 +248,26 @@ Contrato v1.1.0 refactorizado a partir de v1.0.0 y la regla KPI aprobada; elabor
 - Hallazgo: `sync_socios_vencidos_daily` ingiere un día a la vez, por lo que no acredita el adeudo vigente de episodios anteriores del mes. Para el envío semanal hay que verificar una ingesta fresca del rango mensual (reutilizar `sync_socios_vencidos_period`), no asumir que el adeudo histórico sigue vigente. No se ha confirmado que cobranza vencida sea el job de rechazados; no acoplarlo por inferencia.
 
 QA local: 17 comprobaciones aisladas aprobadas (reglas, integración SQLite, hashes exactos y guard de salida). El factory completo requiere Linux; se mantiene pendiente CI PostgreSQL de este checkpoint.
+
+
+### P2: integracion operativa semanal (pendiente de validacion y activacion)
+
+Se incorpora `reports.churn_mensual_iventas` al reports-scheduler y a Control de Automatizaciones. El trabajo no realiza HTTP a iVentas: usa el preflight, aprobacion, reserva, manifiesto, autorizacion y worker de Campaign V2. El modo default es OFF; PREVIEW refresca fuentes si hace falta, concilia evidencia y registra conteos sin crear campanas; SEND requiere configuracion explicita. No se ha activado ningun modo en produccion.
+
+Configuracion compartida del scheduler y el worker (no incluir valores productivos en Git):
+
+- CHURN_IVENTAS_MODE=OFF (PREVIEW o SEND solo con autorizacion)
+- CHURN_IVENTAS_START_DATE: lunes de inicio
+- CHURN_IVENTAS_DEPENDENCY=reports.cobranza_iventas_multibranch: ratificar la correspondencia con cobranza vencida antes de activar
+- CHURN_IVENTAS_OPERATOR_ID: actor global autorizado
+- CHURN_IVENTAS_BRANCH_KEYS: roster canonico explicito
+- CHURN_IVENTAS_TEMPLATE_IDS: objeto JSON A1-A4/B1-B4 con IDs del catalogo aprobado
+- CHURN_IVENTAS_CADENCE=LAST_MONDAY_V1: ratificar secuencia antes de activar
+- CHURN_IVENTAS_MAX_SOURCE_AGE_MINUTES: propuesta 120, rango 15-240
+- CHURN_IVENTAS_RUN_HOUR / CHURN_IVENTAS_RUN_MINUTE: referencia 09:00, no compromiso de envio. Lunes America/Tijuana, prioridad Track, sin ejecucion fuera del lunes.
+
+Se espera evidencia terminal del mismo corte de cobranza; solo sucursales SUBMITTED siguen. Los datos mensuales deben cubrir el rango solicitado desde el dia 1 hasta el lunes y acreditar cada observacion reciente en cartera. El refresco de activos reutiliza la ingesta canonica existente. Exigir cero filas rechazadas y cobertura observada por sucursal es una politica conservadora; comprobar que Gasca entrega datos completos y frescos en el primer preview real (la mera presencia de una sucursal no demuestra exhaustividad).
+
+El run STARTED tiene un bloqueo transaccional por fecha/modo; un crash despues de STARTED no reinicia automaticamente el run. Se preserva el control unico socio/lunes. El worker exige mandato independiente, fecha, actor, run, dependencia, fuentes, elegibilidad y plantilla exacta. El guard comun sigue bloqueando envio manual directo y reintentos. Un rechazo inequivoco reconocido por Campaign V2 no avanza secuencia; la incertidumbre se mantiene bloqueada.
+
+Control de Automatizaciones muestra simulaciones separadas de aceptaciones, pendientes y revision, y socios pagados activos observados en un snapshot posterior a la aceptacion. No equivale a entrega, causalidad, recuperacion acumulada deduplicada ni puntos oficiales de churn. Pendientes: validar poblacion real, ocho plantillas por canal y definicion BI.

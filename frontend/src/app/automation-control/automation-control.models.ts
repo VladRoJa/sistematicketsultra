@@ -14,6 +14,7 @@ export interface Run {
     branches_submitted?:number; branches_pending?:number;
     branches_skipped?:number; branches_review?:number;
     branches_missing?:number; recipients_submitted?:number;
+    members_paid_active_after_acceptance?:number;
   };
   branches?:CobranzaBranchObservation[];
 }

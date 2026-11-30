@@ -322,3 +322,47 @@ def test_churn_freeze_and_weekly_ledger_are_atomic_postgresql(monkeypatch):
             assert active.query(Campaign).count() == 1
             assert active.query(Recipient).count() == 1
             assert active.query(Contact).count() == 1
+
+def test_fresh_monthly_observations_and_preview_audit_postgresql():
+    import pytest
+    from datetime import timedelta
+    from app.models.warehouse import WarehouseAuditLogORM as Audit
+    from app.services.marketing_churn_operational_gates import (
+        ChurnSettings, ChurnOperationalBlocked, fresh_monthly_snapshot, fresh_current_active_snapshot,
+    )
+    from app.services.automation_control.churn_observation_service import _read_start
+    url = os.getenv("CHURN_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("Dedicated synthetic PostgreSQL CI connection required")
+    with synthetic_session(url) as session:
+        seed(session)
+        settings = ChurnSettings("PREVIEW", TODAY, 47, ("A",), {}, 120, "LAST_MONDAY_V1")
+        at = NOW + timedelta(minutes=5)
+        with pytest.raises(ChurnOperationalBlocked, match="MONTHLY_EXPIRED_REFRESH_REQUIRED"):
+            fresh_monthly_snapshot(now=at, settings=settings, session=session)
+        session.execute(sa.update(ExpiredSnapshot.__table__).where(ExpiredSnapshot.id == 3).values(date_to=TODAY))
+        snap, branches = fresh_monthly_snapshot(now=at, settings=settings, session=session)
+        assert snap.id == 3 and branches == {"A"}
+        assert fresh_current_active_snapshot(now=at, settings=settings, session=session).id == 2
+        session.execute(sa.update(ExpiredSnapshot.__table__).where(ExpiredSnapshot.id == 3).values(row_count_valid=9))
+        session.expire_all()
+        with pytest.raises(ChurnOperationalBlocked, match="MONTHLY_EXPIRED_OBSERVATIONS_INCOMPLETE"):
+            fresh_monthly_snapshot(now=at, settings=settings, session=session)
+        conn = session.connection()
+        Audit.__table__.create(conn)
+        conn.exec_driver_sql("INSERT INTO users VALUES (47)")
+        common = {"source":"reports_scheduler","job_key":"reports.churn_mensual_iventas",
+                  "business_date":TODAY.isoformat(),"mode":"PREVIEW"}
+        for ident, extra in [
+            (1,{"status":"STARTED"}),
+            (2,{"status":"COHORT","start_run_id":1,"cohort":{"status":"PREVIEW_READY","recipients":2}}),
+            (3,{"status":"PREVIEW_COMPLETED","start_run_id":1,"counts":{"potential":2,"cohorts":1}}),
+        ]:
+            session.execute(sa.insert(Audit.__table__).values(
+                id=ident, action="CHURN_WEEKLY_RUN", performed_by_user_id=47,
+                created_at=NOW, details={**common,**extra}))
+        observed = _read_start(session.get(Audit,1),session)
+        assert observed["status_raw"] == "COMPLETED"
+        assert observed["evidence_type"] == "CHURN_PREVIEW_ONLY"
+        assert observed["counts"]["cohorts_preview_ready"] == 1
+        assert observed["counts"].get("recipients_submitted",0) == 0

@@ -1040,6 +1040,38 @@ def _run_iventas_activity_if_due(now: datetime) -> None:
         logger.info("Actividad horaria de iVentas: %s", status)
 
 
+def _run_churn_monday_if_due(now: datetime) -> None:
+    # Lazy import keeps OFF as a true no-op and preserves existing startup.
+    if os.getenv("CHURN_IVENTAS_MODE", "OFF").strip().upper() == "OFF":
+        return
+    now = now.astimezone(ZoneInfo("America/Tijuana"))
+    key = _job_date_key("churn_mensual_iventas", now.date())
+    if (now.weekday() != 0 or key in _COMPLETED_BY_JOB_AND_DATE
+            or now < _scheduled_datetime(now=now, hour_env="CHURN_IVENTAS_RUN_HOUR",
+                                         minute_env="CHURN_IVENTAS_RUN_MINUTE",
+                                         default_hour=9, default_minute=0)
+            or (key in _NEXT_RETRY_BY_JOB_AND_DATE and now < _NEXT_RETRY_BY_JOB_AND_DATE[key])):
+        return
+    if get_secondary_job_block_reason(now) is not None:
+        return
+    from app.warehouse.jobs.churn_monthly_iventas_job import run_churn_monday
+    from app.services.marketing_churn_operational_gates import ChurnOperationalBlocked
+    try:
+        result = run_churn_monday()
+        if result["status"] in {"ALREADY_OBSERVED", "QUEUE_PHASE_FINISHED", "PREVIEW_COMPLETED"}:
+            _mark_job_as_completed("churn_mensual_iventas", now.date())
+            logger.info("churn_mensual_iventas status=%s", result["status"])
+            return
+    except ChurnOperationalBlocked as exc:
+        db.session.rollback()
+        logger.info("churn_mensual_iventas diferido: %s", str(exc))
+    except Exception as exc:
+        db.session.rollback()
+        logger.error("churn_mensual_iventas bloqueado: %s", type(exc).__name__)
+    _schedule_retry(job_key="churn_mensual_iventas", business_date=now.date(),
+                    now=now, retry_minutes=30, reason="churn_not_ready")
+
+
 def _resolved_schedule_snapshot() -> dict:
     """Use the same flag/time resolvers used for real reports decisions."""
     now = _now_local()
@@ -1089,6 +1121,10 @@ def _resolved_schedule_snapshot() -> dict:
             ),
             conditional=True,
         ),
+        "reports.churn_mensual_iventas": schedule_spec(
+            enabled=os.getenv("CHURN_IVENTAS_MODE", "OFF").strip().upper() in {"PREVIEW", "SEND"},
+            timezone_name="America/Tijuana", kind="CONDITIONAL", conditional=True,
+        ),
         "reports.commercial_daily_reports": daily(
             "COMMERCIAL_DAILY_REPORTS", "", 1, 20,
             "COMMERCIAL_DAILY_REPORTS_ENABLED",
@@ -1135,6 +1171,7 @@ def run_scheduler_loop() -> None:
             _run_reactivation_sources_if_due(now)
             _run_reactivation_outcomes_if_due(now)
             _run_cobranza_recurrente_if_due(now)
+            _run_churn_monday_if_due(now)
             _run_commercial_daily_reports_if_due(now)
             _run_iventas_activity_if_due(now)
 
