@@ -253,3 +253,34 @@ def test_cleanup_failure_keeps_committed_result_visible(tmp_path, monkeypatch):
     assert result["source_file_deleted"] is False
     assert "locked" in result["cleanup_warning"]
     assert source.exists() is True
+
+@pytest.mark.parametrize("day", [date(2026,8,22),date(2026,8,24),None])
+def test_churn_outside_civil_range_blocks_before_repository(tmp_path,day):
+    app=_app()
+    source=tmp_path/"raw.xlsx"
+    source.write_bytes(b"xlsx")
+    app.config["WAREHOUSE_UPLOAD_LOADER"]=lambda **kw:_upload(file_path=str(source),file_bytes=None)
+    app.config["WAREHOUSE_SOCIOS_VENCIDOS_PARSER"]=lambda **kw:{"rows":[{"fecha_vencimiento_date":day}]}
+    app.config["WAREHOUSE_SOCIOS_VENCIDOS_REPOSITORY"]=lambda **kw:pytest.fail("must preserve cartera")
+    with app.app_context(),pytest.raises(ingestion.SociosVencidosParseError,match="CHURN_EXPIRED_ROWS_OUTSIDE_RANGE"):
+        ingestion.ingest_socios_vencidos_upload(warehouse_upload_id=101,ingestion_source="churn_monthly_refresh")
+    assert source.is_file()
+
+
+@pytest.mark.parametrize("trigger,day", [
+    ("churn_monthly_refresh",date(2026,8,23)),
+    ("legacy",date(2026,8,22)),
+])
+def test_churn_civil_range_guard_does_not_change_legacy_ingest(trigger,day):
+    app=_app()
+    calls=[]
+    app.config["WAREHOUSE_UPLOAD_LOADER"]=lambda **kw:_upload()
+    app.config["WAREHOUSE_SOCIOS_VENCIDOS_PARSER"]=lambda **kw:{"rows":[{"fecha_vencimiento_date":day}]}
+    def persist(**kw):
+        calls.append(kw)
+        return _successful_repository()
+    app.config["WAREHOUSE_SOCIOS_VENCIDOS_REPOSITORY"]=persist
+    with app.app_context():
+        ingestion.ingest_socios_vencidos_upload(warehouse_upload_id=101,ingestion_source=trigger)
+    assert len(calls)==1
+    assert calls[0]["date_from"]==date(2026,8,23)==calls[0]["date_to"]

@@ -8,6 +8,7 @@ from app.services.marketing_churn_operational_gates import (
     fresh_monthly_snapshots, monthly_expired_windows,
 )
 from app.warehouse.services.socios_vencidos_cartera_sync_service import sync_socios_vencidos_period
+from app.warehouse.services.socios_vencidos_churn_range import CHURN_REFRESH_TRIGGER
 
 
 LOGGER = logging.getLogger(__name__)
@@ -28,7 +29,7 @@ def refresh_monthly_expired_sources(*, day: date, clock: Callable[[], datetime],
             LOGGER.info("Churn expired window refresh %s..%s", start, end)
             result = sync_socios_vencidos_period(
                 date_from=start, date_to=end, run_mode="scheduled_daily",
-                requested_by=requested_by, trigger_source="churn_monthly_refresh",
+                requested_by=requested_by, trigger_source=CHURN_REFRESH_TRIGGER,
             )
             session.expire_all()
             observed, _ = fresh_expired_window(

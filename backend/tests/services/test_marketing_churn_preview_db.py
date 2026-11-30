@@ -340,6 +340,10 @@ def test_fresh_monthly_observations_and_preview_audit_postgresql():
         at = NOW + timedelta(minutes=5)
         with pytest.raises(ChurnOperationalBlocked, match="MONTHLY_EXPIRED_REFRESH_REQUIRED"):
             fresh_monthly_snapshots(now=at, max_age_minutes=120, session=session)
+        conn = session.connection()
+        Audit.__table__.create(conn)
+        conn.exec_driver_sql("INSERT INTO users VALUES (47)")
+        from app.warehouse.services.socios_vencidos_churn_range import churn_request_metadata
         windows = monthly_expired_windows(TODAY)
         # Real PG: five independently ingested nonoverlapping fresh ranges.
         # Spread the eight existing episodes over all five ranges.
@@ -354,6 +358,14 @@ def test_fresh_monthly_observations_and_preview_audit_postgresql():
                 row_count_valid=count,row_count_rejected=0,row_storage_mode="CARTERA_ONLY",
                 cartera_inserted_count=0,cartera_updated_count=count,cartera_existing_count=0,
                 created_at=NOW,updated_at=NOW))
+            session.execute(sa.insert(Audit.__table__).values(
+                id=100+index,upload_id=upload,action="UPLOAD",performed_by_user_id=47,
+                created_at=NOW,details={
+                    "trigger_source":"churn_monthly_refresh","report_type_key":"socios_vencidos",
+                    "upload_origin":"internal_pipeline","source_key":"gasca",
+                    "date_from":start.isoformat(),"date_to":end.isoformat(),
+                    **churn_request_metadata(start,end),
+                }))
             episode_filter = Episode.id == index+1 if index<4 else Episode.id>=5
             session.execute(sa.update(Episode.__table__).where(episode_filter).values(
                 last_source_snapshot_id=ident,fecha_vencimiento_date=end,
@@ -370,6 +382,15 @@ def test_fresh_monthly_observations_and_preview_audit_postgresql():
         with pytest.raises(ChurnPreviewError,match="Invalid fresh expired source coverage"):
             preview_monthly_churn(business_date=TODAY,date_to=TODAY,session=session,
                                   fresh_expired_snapshot_ids=ids[:-1])
+        # A geometrically valid snapshot without the corrected capture evidence is unsafe.
+        previous_audit = session.get(Audit,100)
+        original_details = dict(previous_audit.details)
+        previous_audit.details = {**original_details,"gasca_request_date_offset_days":0}
+        session.flush()
+        with pytest.raises(ChurnOperationalBlocked,match="provenance"):
+            fresh_monthly_snapshots(now=at,max_age_minutes=120,session=session)
+        previous_audit.details = original_details
+        session.flush()
         # A source that overwrites an episode across a window boundary is not complete.
         session.execute(sa.update(Episode.__table__).where(Episode.id==1).values(
             fecha_vencimiento_date=date(2026,11,8),fecha_vencimiento_local=datetime(2026,11,8)))
@@ -387,9 +408,6 @@ def test_fresh_monthly_observations_and_preview_audit_postgresql():
         session.expire_all()
         with pytest.raises(ChurnOperationalBlocked,match="MONTHLY_EXPIRED_REFRESH_REQUIRED"):
             fresh_monthly_snapshots(now=at,max_age_minutes=120,session=session)
-        conn = session.connection()
-        Audit.__table__.create(conn)
-        conn.exec_driver_sql("INSERT INTO users VALUES (47)")
         common = {"source":"reports_scheduler","job_key":"reports.churn_mensual_iventas",
                   "business_date":TODAY.isoformat(),"mode":"PREVIEW"}
         for ident, extra in [

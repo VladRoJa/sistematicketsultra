@@ -11,6 +11,7 @@ from flask import current_app
 
 from app.extensions import db
 from app.models.warehouse import WarehouseUploadORM
+from app.warehouse.services.socios_vencidos_churn_range import CHURN_REFRESH_TRIGGER
 
 
 SOCIOS_VENCIDOS_REPORT_TYPE_KEY = "socios_vencidos"
@@ -102,6 +103,21 @@ def ingest_socios_vencidos_upload(
         warehouse_upload_id=command.warehouse_upload_id
     )
     parsed_snapshot = _parse_upload_document(upload_document)
+    if command.ingestion_source == CHURN_REFRESH_TRIGGER:
+        # Reject incorrect source coverage before writing structured data.
+        # RAW and upload audit remain available for diagnostics.
+        rows = _as_dict(parsed_snapshot).get("rows") or []
+        outside = sum(
+            not isinstance((day := _as_dict(row).get("fecha_vencimiento_date")), date)
+            or isinstance(day, datetime)
+            or not upload_document.date_from <= day <= upload_document.date_to
+            for row in rows
+        )
+        if outside:
+            raise SociosVencidosParseError(
+                f"CHURN_EXPIRED_ROWS_OUTSIDE_RANGE {upload_document.date_from}.."
+                f"{upload_document.date_to} count={outside}"
+            )
     repository = _resolve_repository()
 
     try:
