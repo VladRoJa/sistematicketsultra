@@ -208,3 +208,52 @@ def test_read_full_inventory_fails_closed_if_not_observed_or_conflicting(monkeyp
     page.on.side_effect = lambda _event, callback: [callback(accepted), callback(rejected)]
     with pytest.raises(adapter.TemplateBrowserError, match="contradictorios"):
         adapter.read_template_inventory(browser, None)
+
+@pytest.mark.parametrize("editor_html", [
+    '<div id="editor" contenteditable="true"></div>',
+    '<textarea id="editor"></textarea>',
+])
+def test_real_chromium_churn_selection_preserves_utf16_across_paragraphs(editor_html):
+    import json
+    from pathlib import Path
+    from playwright.sync_api import sync_playwright
+
+    contract = Path(__file__).resolve().parents[3] / "docs/operaciones/RECUPERACION_CHURN_PLANTILLAS_V1.json"
+    templates = json.loads(contract.read_text(encoding="utf-8"))["templates"]
+    with sync_playwright() as playwright:
+        with playwright.chromium.launch() as browser:
+            page = browser.new_page()
+            for item in templates:
+                payload = item["payload"]
+                message = payload["message"]
+                page.set_content(editor_html)
+                editor = page.locator("#editor")
+                editor.fill(message)
+                for field in reversed(payload["fields"]):
+                    example = message.encode("utf-16-le")[field["start"]*2:field["end"]*2].decode("utf-16-le")
+                    adapter._select_editor_text(editor, {**field, "example": example}, message=message)
+                    if editor_html.startswith("<div"):
+                        assert page.evaluate("window.getSelection().toString()") == example
+                        # Model a created variable chip, whose text is not the original example.
+                        page.evaluate("""() => {
+                            const range = window.getSelection().getRangeAt(0);
+                            range.deleteContents();
+                            const chip = document.createElement('span');
+                            chip.textContent = '{{variable}}';
+                            range.insertNode(chip);
+                        }""")
+                    else:
+                        assert editor.evaluate("n => n.value.slice(n.selectionStart, n.selectionEnd)") == example
+
+
+def test_real_chromium_refuses_different_prefix_even_with_same_example():
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as playwright:
+        with playwright.chromium.launch() as browser:
+            page = browser.new_page()
+            page.set_content('<div id="editor" contenteditable="true"></div>')
+            editor = page.locator("#editor")
+            editor.fill("Alterado 123456789")
+            with pytest.raises(adapter.TemplateBrowserError):
+                adapter._select_editor_text(editor, {"start":9,"end":18,"example":"123456789"},
+                                            message="Original 123456789")
