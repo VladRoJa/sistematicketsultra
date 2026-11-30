@@ -37,6 +37,7 @@ SUPPORTED_ROW_STORAGE_MODES = frozenset(
 _CARTERA_LOOKUP_BATCH_SIZE = 500
 
 _CARTERA_MUTABLE_FIELDS = (
+    "id_socio",
     "sucursal_raw",
     "nombre",
     "genero",
@@ -291,6 +292,7 @@ def _normalize_row(row: dict[str, Any]) -> dict[str, Any]:
             row.get("pin"),
             field_name="pin",
         ),
+        "id_socio": _normalize_optional_id_socio(row.get("id_socio")),
         "nombre": _normalize_optional_text(row.get("nombre")),
         "genero": _normalize_optional_text(row.get("genero")),
         "edad_raw": edad_raw,
@@ -316,6 +318,17 @@ def _normalize_row(row: dict[str, Any]) -> dict[str, Any]:
         ),
         "row_hash": row_hash,
     }
+
+
+def _normalize_optional_id_socio(value: Any) -> str | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise ValueError("id_socio debe ser un identificador decimal positivo.")
+    normalized = str(value).strip()
+    if not re.fullmatch(r"[0-9]{1,64}", normalized) or int(normalized) == 0:
+        raise ValueError("id_socio debe ser un identificador decimal positivo.")
+    return normalized
 
 
 def _normalize_age_fields(
@@ -423,7 +436,10 @@ def _upsert_cartera_rows(
             continue
 
         is_latest_observation = observed_at >= existing.last_seen_at
-        if str(existing.row_hash) == row["row_hash"]:
+        if (
+            str(existing.row_hash) == row["row_hash"]
+            and existing.id_socio == row["id_socio"]
+        ):
             counts["existing"] += 1
         elif is_latest_observation:
             for field_name in _CARTERA_MUTABLE_FIELDS:
@@ -569,6 +585,7 @@ def _snapshot_row_to_payload(row: Any) -> dict[str, Any]:
         "row_index": row.row_index,
         "source_row_number": row.source_row_number,
         "pin": row.pin,
+        "id_socio": row.id_socio,
         "nombre": row.nombre,
         "genero": row.genero,
         "edad_raw": row.edad_raw,

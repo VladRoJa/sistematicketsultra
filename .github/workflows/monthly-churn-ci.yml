@@ -1,0 +1,67 @@
+name: Monthly churn eligibility CI
+
+on:
+  pull_request:
+    paths:
+      - 'backend/app/services/marketing_churn_*'
+      - 'backend/app/models/warehouse.py'
+      - 'backend/app/warehouse/services/socios_vencidos*'
+      - 'backend/migrations/versions/svchurn113026_id_socio.py'
+      - 'backend/tests/services/test_marketing_churn_*'
+      - 'backend/tests/warehouse/test_socios_vencidos*'
+      - 'docs/operaciones/RECUPERACION_CHURN*'
+      - '.github/workflows/monthly-churn-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  churn-postgres16:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: churn_ci
+          POSTGRES_PASSWORD: synthetic_churn_only
+          POSTGRES_DB: churn_preview_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U churn_ci -d churn_preview_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      PYTHONPATH: .
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+      SECRET_KEY: synthetic-churn-ci-only
+      JWT_SECRET_KEY: synthetic-churn-jwt-only
+      SQLALCHEMY_DATABASE_URI: 'sqlite:///:memory:'
+      CHURN_TEST_POSTGRES_URL: 'postgresql+psycopg2://churn_ci:synthetic_churn_only@127.0.0.1:5432/churn_preview_ci'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install test dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install pytest==8.3.5
+      - name: Run churn and warehouse regression tests
+        run: |
+          python -m pytest -q --tb=short -o addopts= \
+            tests/services/test_marketing_churn_eligibility.py \
+            tests/services/test_marketing_churn_preview_db.py \
+            tests/warehouse/test_socios_vencidos_parser.py \
+            tests/warehouse/test_socios_vencidos_repository.py \
+            tests/warehouse/test_socios_vencidos_cartera.py \
+            tests/warehouse/test_socios_vencidos_ingestion_service.py \
+            tests/warehouse/test_socios_vencidos_repository_batching.py

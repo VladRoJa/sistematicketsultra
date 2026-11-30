@@ -1,0 +1,166 @@
+{
+  "version": "1.1.0",
+  "status": "PREPARED_NOT_UPLOADED",
+  "templates": [
+    {
+      "key": "A1",
+      "payload": {
+        "name": "churn_sin_adeudo_01",
+        "message": "¡Hola, Ana! 💪\n\nTu membresía Ultra Gym ha vencido, pero tus metas siguen en pie.\n\nRenueva en línea y continúa entrenando con nosotros.\n\n🔗 https://pago.ultragym.com.mx?sid=123456789\n\n¡Te esperamos!",
+        "category": "MARKETING",
+        "fields": [
+          {
+            "start": 7,
+            "end": 10
+          },
+          {
+            "start": 172,
+            "end": 181
+          }
+        ],
+        "buttons": [],
+        "catalog": {
+          "purpose": "REACTIVATION",
+          "sources": [
+            "first_name",
+            "member_id"
+          ],
+          "file_url": ""
+        }
+      }
+    },
+    {
+      "key": "A2",
+      "payload": {
+        "name": "churn_sin_adeudo_02",
+        "message": "¡No dejes que una pausa se convierta en un abandono! 🔥\n\nTodo el esfuerzo que has invertido merece continuar. Retoma tus entrenamientos en Ultra Gym.\n\nRenueva aquí: https://pago.ultragym.com.mx?sid=123456789\n\n¡Te esperamos!",
+        "category": "MARKETING",
+        "fields": [
+          {
+            "start": 198,
+            "end": 207
+          }
+        ],
+        "buttons": [],
+        "catalog": {
+          "purpose": "REACTIVATION",
+          "sources": [
+            "member_id"
+          ],
+          "file_url": ""
+        }
+      }
+    },
+    {
+      "key": "A3",
+      "payload": {
+        "name": "churn_sin_adeudo_03",
+        "message": "¡Volver a Ultra Gym es más fácil de lo que imaginas!\n\nRenueva tu membresía desde tu celular y vuelve a entrenar.\n\n📲 https://pago.ultragym.com.mx?sid=123456789\n\n¡Te esperamos!",
+        "category": "MARKETING",
+        "fields": [
+          {
+            "start": 150,
+            "end": 159
+          }
+        ],
+        "buttons": [],
+        "catalog": {
+          "purpose": "REACTIVATION",
+          "sources": [
+            "member_id"
+          ],
+          "file_url": ""
+        }
+      }
+    },
+    {
+      "key": "A4",
+      "payload": {
+        "name": "churn_sin_adeudo_04",
+        "message": "¡Termina el mes retomando tus metas! 💪\n\nTodavía estás a tiempo de volver a Ultra Gym y continuar trabajando en tu mejor versión.\n\nReactiva tu membresía: https://pago.ultragym.com.mx?sid=123456789\n\n¡Te esperamos!",
+        "category": "MARKETING",
+        "fields": [
+          {
+            "start": 187,
+            "end": 196
+          }
+        ],
+        "buttons": [],
+        "catalog": {
+          "purpose": "REACTIVATION",
+          "sources": [
+            "member_id"
+          ],
+          "file_url": ""
+        }
+      }
+    },
+    {
+      "key": "B1",
+      "payload": {
+        "name": "churn_con_adeudo_01",
+        "message": "¡Hola, Ana! 👋\n\nQueremos que sigas formando parte de Ultra Gym.\n\nVisita nuestra sucursal y consulta las opciones disponibles para recuperar tu membresía.\n\n¡Te esperamos!",
+        "category": "MARKETING",
+        "fields": [
+          {
+            "start": 7,
+            "end": 10
+          }
+        ],
+        "buttons": [],
+        "catalog": {
+          "purpose": "REACTIVATION",
+          "sources": [
+            "first_name"
+          ],
+          "file_url": ""
+        }
+      }
+    },
+    {
+      "key": "B2",
+      "payload": {
+        "name": "churn_con_adeudo_02",
+        "message": "Sabemos que a veces necesitamos hacer una pausa, pero eso no significa renunciar a nuestras metas. 💪\n\nAcércate a Ultra Gym. Nuestro equipo puede ayudarte a revisar las opciones para retomar tu membresía.",
+        "category": "MARKETING",
+        "fields": [],
+        "buttons": [],
+        "catalog": {
+          "purpose": "REACTIVATION",
+          "sources": [],
+          "file_url": ""
+        }
+      }
+    },
+    {
+      "key": "B3",
+      "payload": {
+        "name": "churn_con_adeudo_03",
+        "message": "¡Queremos verte entrenando nuevamente! 🔥\n\nVisita tu sucursal Ultra Gym y pregunta cómo puedes recuperar tu membresía.\n\nTu siguiente entrenamiento está más cerca de lo que crees.",
+        "category": "MARKETING",
+        "fields": [],
+        "buttons": [],
+        "catalog": {
+          "purpose": "REACTIVATION",
+          "sources": [],
+          "file_url": ""
+        }
+      }
+    },
+    {
+      "key": "B4",
+      "payload": {
+        "name": "churn_con_adeudo_04",
+        "message": "Un nuevo mes está por comenzar. ¿Qué mejor momento para retomar tus metas?\n\nAcude a Ultra Gym y consulta con nuestro equipo las opciones para recuperar tu membresía.\n\n¡Nos encantará verte de regreso!",
+        "category": "MARKETING",
+        "fields": [],
+        "buttons": [],
+        "catalog": {
+          "purpose": "REACTIVATION",
+          "sources": [],
+          "file_url": ""
+        }
+      }
+    }
+  ]
+}

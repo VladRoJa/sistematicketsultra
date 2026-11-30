@@ -34,6 +34,8 @@ EXPECTED_SOCIOS_VENCIDOS_COLUMNS = (
     "Adeudo",
 )
 
+EXPECTED_SOCIOS_VENCIDOS_COLUMNS_WITH_ID = (*EXPECTED_SOCIOS_VENCIDOS_COLUMNS, "IdSocio")
+
 _BUSINESS_COLUMNS = EXPECTED_SOCIOS_VENCIDOS_COLUMNS[1:]
 _DECIMAL_IDENTIFIER_RE = re.compile(
     r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$"
@@ -85,6 +87,7 @@ class SociosVencidosParsedRow:
     sucursal_raw: str
     adeudo: Decimal | None
     row_hash: str
+    id_socio: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +133,10 @@ def parse_socios_vencidos_xlsx(
         "missing_edad": 0,
     }
 
+    has_member_id = "IdSocio" in body_df.columns
+    if has_member_id:
+        data_quality_counts["missing_or_invalid_id_socio"] = 0
+
     for source_row_index, source_row in body_df.iterrows():
         source_row_number = _coerce_optional_source_row_number(
             source_row.get("#")
@@ -162,6 +169,8 @@ def parse_socios_vencidos_xlsx(
             continue
 
         parsed_rows.append(parsed_row)
+        if has_member_id and parsed_row.id_socio is None:
+            data_quality_counts["missing_or_invalid_id_socio"] += 1
         if parsed_row.edad_status == EDAD_STATUS_INVALID_OUT_OF_RANGE:
             data_quality_counts["invalid_edad"] += 1
         elif parsed_row.edad_status == EDAD_STATUS_MISSING:
@@ -256,10 +265,13 @@ def _validate_expected_columns(df: pd.DataFrame) -> None:
     actual_columns = tuple(
         str(column).strip() for column in df.columns
     )
-    if actual_columns != EXPECTED_SOCIOS_VENCIDOS_COLUMNS:
+    if actual_columns not in (
+        EXPECTED_SOCIOS_VENCIDOS_COLUMNS,
+        EXPECTED_SOCIOS_VENCIDOS_COLUMNS_WITH_ID,
+    ):
         raise SociosVencidosLayoutError(
             "El header de Socios Vencidos no coincide con el esperado. "
-            f"Esperado={EXPECTED_SOCIOS_VENCIDOS_COLUMNS!r} "
+            f"Esperado={EXPECTED_SOCIOS_VENCIDOS_COLUMNS!r} con IdSocio opcional al final. "
             f"Recibido={actual_columns!r}"
         )
 
@@ -323,12 +335,28 @@ def _parse_business_row(
         ),
     }
 
+    id_socio = _normalize_optional_id_socio(row.get("IdSocio"))
+    # Preserve legacy hashes when the source did not provide an identity.
+    if id_socio is not None:
+        content["id_socio"] = id_socio
+
     return SociosVencidosParsedRow(
         row_index=row_index,
         source_row_number=source_row_number,
         row_hash=_build_row_hash(content),
         **content,
     )
+
+
+def _normalize_optional_id_socio(value: Any) -> str | None:
+    """Gasca member ID is independent of the PIN; invalid optional IDs stay null."""
+    try:
+        identifier = _normalize_identifier(value, field_name="IdSocio", required=False)
+    except (ValueError, ArithmeticError):
+        return None
+    if identifier is None or not re.fullmatch(r"[0-9]{1,64}", identifier):
+        return None
+    return identifier if int(identifier) > 0 else None
 
 
 def _normalize_age(value: Any) -> tuple[int | None, int | None, str]:
