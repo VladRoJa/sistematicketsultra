@@ -387,7 +387,7 @@
             <span>Socios activos</span>
             <strong>{{ formatOptionalNumber(selectedYearOverlayLatestPoint?.value) }}</strong>
             <small *ngIf="selectedYearOverlayLatestPoint as point">
-              {{ point.label }} {{ selectedYearOverlayCompareYear }}{{ point.provisional ? ' · Provisional' : '' }}
+              {{ point.activeTotalLabel }}
             </small>
           </div>
 
