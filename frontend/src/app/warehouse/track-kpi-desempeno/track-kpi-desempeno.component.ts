@@ -112,6 +112,7 @@ interface KpiYearOverlayPoint {
   label: string;
   tooltip: string;
   provisional: boolean;
+  activeTotalLabel: string;
 }
 
 interface KpiYearOverlaySeriesModel {
@@ -752,6 +753,39 @@ export class TrackKpiDesempenoComponent implements OnInit, OnDestroy {
     return `Mes en curso · Corte ${snapshot.business_date} · Captura ${label} (Mexicali) · Dato provisional`;
   }
 
+  private formatYearOverlayActiveTotalLabel(
+    monthLabel: string,
+    year: number,
+    provisional: boolean,
+    capturedAt?: string | null,
+  ): string {
+    const historicalLabel = `${monthLabel} ${year}`;
+    if (!provisional) {
+      return historicalLabel;
+    }
+
+    const cutoff = capturedAt ? new Date(capturedAt) : null;
+    if (!cutoff || !Number.isFinite(cutoff.getTime())) {
+      return `${historicalLabel} · Corte sin hora disponible`;
+    }
+
+    const parts = new Intl.DateTimeFormat('es-MX', {
+      timeZone: 'America/Tijuana',
+      day: 'numeric',
+      month: 'short',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    }).formatToParts(cutoff);
+    const day = parts.find((part) => part.type === 'day')?.value;
+    const month = parts.find((part) => part.type === 'month')?.value.replace(/\.$/, '');
+    const hour = parts.find((part) => part.type === 'hour')?.value;
+    const minute = parts.find((part) => part.type === 'minute')?.value;
+    const period = parts.find((part) => part.type === 'dayPeriod')?.value.replace(/[.\s]/g, '').toLowerCase();
+    const time = minute === '00' ? hour : `${hour}:${minute}`;
+    return `Al ${day} de ${month} ${time} ${period}`;
+  }
+
   get selectedYearOverlayLatestPoint(): KpiYearOverlayPoint | null {
     const year = this.selectedYearOverlayCompareYear;
     const series = this.selectedYearOverlayChart?.series.find((item) => item.year === year);
@@ -1042,6 +1076,9 @@ export class TrackKpiDesempenoComponent implements OnInit, OnDestroy {
               month: month.month,
               label: month.label,
               provisional: month.is_provisional === true,
+              activeTotalLabel: this.formatYearOverlayActiveTotalLabel(
+                month.label, yearSeries.year, month.is_provisional === true, month.source?.captured_at,
+              ),
               tooltip: month.is_provisional
                 ? [`Sucursal: ${row.branch.track_label}`, `Año: ${yearSeries.year}`,
                     `Mes en curso: ${month.label}`, `Socios activos: ${this.formatNumber(value)}`,
