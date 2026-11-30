@@ -36,7 +36,6 @@ EXPECTED_SOCIOS_VENCIDOS_COLUMNS = (
 
 EXPECTED_SOCIOS_VENCIDOS_COLUMNS_WITH_ID = (*EXPECTED_SOCIOS_VENCIDOS_COLUMNS, "IdSocio")
 
-_BUSINESS_COLUMNS = EXPECTED_SOCIOS_VENCIDOS_COLUMNS[1:]
 _DECIMAL_IDENTIFIER_RE = re.compile(
     r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$"
 )
@@ -137,19 +136,14 @@ def parse_socios_vencidos_xlsx(
     if has_member_id:
         data_quality_counts["missing_or_invalid_id_socio"] = 0
 
+    ignored_rows = 0
     for source_row_index, source_row in body_df.iterrows():
         source_row_number = _coerce_optional_source_row_number(
             source_row.get("#")
         )
 
-        if _is_generated_or_empty_business_row(source_row):
-            rejected_rows.append(
-                SociosVencidosRejectedRow(
-                    source_row_index=int(source_row_index),
-                    source_row_number=source_row_number,
-                    reason="empty_or_generated_business_row",
-                )
-            )
+        if _is_non_business_row(source_row):
+            ignored_rows += 1
             continue
 
         try:
@@ -181,10 +175,13 @@ def parse_socios_vencidos_xlsx(
             "El archivo Socios Vencidos no contiene filas de negocio válidas."
         )
 
+    if ignored_rows:
+        data_quality_counts["ignored_non_business_rows"] = ignored_rows
+
     return SociosVencidosParseResult(
         rows=tuple(parsed_rows),
         rejected_rows=tuple(rejected_rows),
-        row_count_detected=len(body_df),
+        row_count_detected=len(body_df) - ignored_rows,
         row_count_valid=len(parsed_rows),
         row_count_rejected=len(rejected_rows),
         data_quality_counts=data_quality_counts,
@@ -583,13 +580,18 @@ def _coerce_optional_decimal(
         ) from exc
 
 
-def _is_generated_or_empty_business_row(row: pd.Series) -> bool:
-    business_values = [row.get(column) for column in _BUSINESS_COLUMNS]
-    if not any(_normalize_text(value) for value in business_values):
-        return True
-    return any(
-        _normalize_text(value).casefold().startswith("reporte generado:")
-        for value in row.tolist()
+def _is_non_business_row(row: pd.Series) -> bool:
+    """Exclude only fully blank rows and a standalone Gasca generation footer.
+
+    Check every column, including IdSocio and the source row number, so a
+    partially populated member row cannot be silently removed. A generation
+    label mixed with any other populated cell is not a trusted footer.
+    """
+    populated = [_normalize_text(value) for value in row.tolist()]
+    populated = [value for value in populated if value]
+    return not populated or (
+        len(populated) == 1
+        and populated[0].casefold().startswith("reporte generado:")
     )
 
 

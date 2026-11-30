@@ -136,12 +136,13 @@ def ingest_socios_vencidos_upload(
         result.update(cleanup_result)
     current_app.logger.info(
         "Socios Vencidos ingestion finished: warehouse_upload_id=%s "
-        "snapshot_id=%s status=%s valid=%s rejected=%s source=%s",
+        "snapshot_id=%s status=%s valid=%s rejected=%s ignored_non_business=%s source=%s",
         upload_document.warehouse_upload_id,
         result.get("snapshot_id"),
         result.get("status"),
         result.get("row_count_valid"),
         result.get("row_count_rejected"),
+        (result.get("data_quality_counts") or {}).get("ignored_non_business_rows", 0),
         command.ingestion_source,
     )
     return result
