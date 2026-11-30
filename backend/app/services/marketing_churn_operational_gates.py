@@ -91,24 +91,50 @@ def _fresh(value: datetime, now: datetime, age: int) -> bool:
                 and timedelta(0) <= now - value <= timedelta(minutes=age))
 
 
-def fresh_monthly_snapshot(*, now: datetime, settings: ChurnSettings, session: Any):
-    day = now.astimezone(TIJUANA).date()
+def monthly_expired_windows(day: date) -> tuple[tuple[date, date], ...]:
+    """Disjoint inclusive ranges anchored to day one; never exceed seven days."""
+    start = day.replace(day=1)
+    windows = []
+    while start <= day:
+        end = min(start + timedelta(days=6), day)
+        windows.append((start, end))
+        start = end + timedelta(days=1)
+    return tuple(windows)
+
+
+def fresh_expired_window(*, start: date, end: date, now: datetime,
+                         max_age_minutes: int, session: Any):
     snapshot = session.query(ExpiredSnapshot).filter(
         ExpiredSnapshot.report_type_key == "socios_vencidos",
         ExpiredSnapshot.row_storage_mode == "CARTERA_ONLY",
-        ExpiredSnapshot.date_from == day.replace(day=1),
-        ExpiredSnapshot.date_to == day,
+        ExpiredSnapshot.date_from == start,
+        ExpiredSnapshot.date_to == end,
     ).order_by(ExpiredSnapshot.captured_at.desc(), ExpiredSnapshot.id.desc()).first()
-    if (snapshot is None or not _fresh(snapshot.captured_at, now, settings.max_age_minutes)
+    if (snapshot is None or not _fresh(snapshot.captured_at, now, max_age_minutes)
             or snapshot.row_count_rejected != 0 or snapshot.row_count_valid <= 0):
-        raise ChurnOperationalBlocked("MONTHLY_EXPIRED_REFRESH_REQUIRED")
+        raise ChurnOperationalBlocked(f"MONTHLY_EXPIRED_REFRESH_REQUIRED {start}..{end}")
     rows = session.query(Episode.sucursal_key, Episode.id).filter(
         Episode.last_source_snapshot_id == snapshot.id,
-        Episode.fecha_vencimiento_date.between(day.replace(day=1), day),
+        Episode.fecha_vencimiento_date.between(start, end),
     ).all()
     if len(rows) != snapshot.row_count_valid:
-        raise ChurnOperationalBlocked("MONTHLY_EXPIRED_OBSERVATIONS_INCOMPLETE")
-    return snapshot, {r[0] for r in rows}
+        raise ChurnOperationalBlocked(
+            f"MONTHLY_EXPIRED_OBSERVATIONS_INCOMPLETE {start}..{end} "
+            f"snapshot={snapshot.id} expected={snapshot.row_count_valid} observed_in_range={len(rows)}"
+        )
+    return int(snapshot.id), {r[0] for r in rows}
+
+
+def fresh_monthly_snapshots(*, now: datetime, max_age_minutes: int, session: Any):
+    day = now.astimezone(TIJUANA).date()
+    ids, branches = [], set()
+    for start, end in monthly_expired_windows(day):
+        snapshot_id, covered = fresh_expired_window(
+            start=start, end=end, now=now, max_age_minutes=max_age_minutes, session=session,
+        )
+        ids.append(snapshot_id)
+        branches.update(covered)
+    return ids, branches
 
 
 def fresh_current_active_snapshot(*, now: datetime, settings: ChurnSettings, session: Any):
@@ -127,8 +153,10 @@ def fresh_current_active_snapshot(*, now: datetime, settings: ChurnSettings, ses
 def verified_source_branches(*, now: datetime, settings: ChurnSettings,
                              session: Any, sources: dict) -> set[str]:
     day = now.astimezone(TIJUANA).date()
-    snapshot, expired_branches = fresh_monthly_snapshot(now=now, settings=settings, session=session)
-    if sources.get("fresh_expired_snapshot_id") != snapshot.id:
+    snapshot_ids, expired_branches = fresh_monthly_snapshots(
+        now=now, max_age_minutes=settings.max_age_minutes, session=session,
+    )
+    if sources.get("fresh_expired_snapshot_ids") != snapshot_ids:
         raise ChurnOperationalBlocked("MONTHLY_EXPIRED_SNAPSHOT_CHANGED")
     current = fresh_current_active_snapshot(now=now, settings=settings, session=session)
     if current.id != sources.get("current_active_snapshot_id"):

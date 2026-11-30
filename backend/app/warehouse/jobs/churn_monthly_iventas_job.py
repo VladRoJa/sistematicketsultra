@@ -23,13 +23,13 @@ from app.services.marketing_churn_campaign_service import (
 from app.services.marketing_churn_contact_evidence import reconcile_churn_campaign
 from app.services.marketing_churn_operational_gates import (
     TIJUANA, ChurnOperationalBlocked, churn_settings, dependency_ready_branches,
-    fresh_monthly_snapshot, fresh_current_active_snapshot, verified_source_branches,
+    fresh_current_active_snapshot, verified_source_branches,
 )
 from app.services.marketing_churn_weekly_plan import evaluate_weekly_churn
 from app.services.marketing_churn_template_plan import inspect_template_cohorts
 from app.services.marketing_campaign_v2_dispatch_branch_service import CampaignV2DispatchBranchResolver
 from app.warehouse.jobs.cobranza_iventas_auto_pilot import DISPATCH_FLAGS
-from app.warehouse.services.socios_vencidos_cartera_sync_service import sync_socios_vencidos_period
+from app.services.marketing_churn_source_refresh import refresh_monthly_expired_sources
 from app.warehouse.services.socios_activos_sync_service import sync_socios_activos_daily
 
 AUDIT_ACTION = "CHURN_WEEKLY_RUN"
@@ -109,17 +109,10 @@ def run_churn_monday(*, now: datetime | None = None, session: Any | None = None)
     ready = dependency_ready_branches(day=day, settings=settings, session=active)
     if not ready:
         return {"status":"COLLECTION_NO_ACCEPTED_BRANCHES"}
-    try:
-        snapshot, _ = fresh_monthly_snapshot(now=at, settings=settings, session=active)
-    except ChurnOperationalBlocked:
-        # Reuse the existing Gasca pipeline, never the stale daily-only debt.
-        active.rollback()
-        sync_socios_vencidos_period(
-            date_from=day.replace(day=1), date_to=day, run_mode="scheduled_daily",
-            requested_by="reports_scheduler", trigger_source="churn_monthly_refresh",
-        )
-        active.expire_all()
-        snapshot, _ = fresh_monthly_snapshot(now=clock(), settings=settings, session=active)
+    snapshot_ids = refresh_monthly_expired_sources(
+        day=day, clock=clock, max_age_minutes=settings.max_age_minutes,
+        session=active, requested_by="reports_scheduler",
+    )
     if clock().astimezone(TIJUANA).date() != day:
         raise ChurnOperationalBlocked("MONDAY_WINDOW_CLOSED")
     try:
@@ -133,7 +126,7 @@ def run_churn_monday(*, now: datetime | None = None, session: Any | None = None)
     _reconcile_pending(active)
     result, planned = evaluate_weekly_churn(
         business_date=day, date_to=day, cadence=settings.cadence,
-        fresh_expired_snapshot_id=int(snapshot.id), session=active,
+        fresh_expired_snapshot_ids=snapshot_ids, session=active,
     )
     sources = result["sources"]
     verified = verified_source_branches(now=clock(), settings=settings, session=active, sources=sources)

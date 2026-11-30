@@ -17,6 +17,8 @@ on:
       - 'backend/migrations/versions/churnseq113026_contact.py'
       - 'backend/app/warehouse/services/socios_vencidos*'
       - 'backend/migrations/versions/svchurn113026_id_socio.py'
+      - 'backend/scripts/preview_monthly_churn.py'
+      - 'backend/scripts/refresh_monthly_churn_sources.py'
       - 'backend/tests/services/test_marketing_churn_*'
       - 'backend/tests/warehouse/test_socios_vencidos*'
       - 'docs/operaciones/RECUPERACION_CHURN*'
