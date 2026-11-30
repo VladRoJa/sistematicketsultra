@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 import re
 from typing import Any, Iterable
@@ -53,7 +54,15 @@ def normalize_member_id(value: Any) -> str | None:
     return value
 
 
-def build_potential_preview(
+@dataclass(frozen=True, slots=True)
+class ChurnCandidate:
+    episode_id: int
+    member_id: str
+    branch_key: str
+    segment: str
+
+
+def evaluate_potential(
     rows: Iterable[Any],
     *,
     tariff_status: dict[str, str],
@@ -61,12 +70,12 @@ def build_potential_preview(
     covered_branches: set[str],
     active_member_ids: set[str],
     blacklisted_phones: set[str],
-) -> dict[str, Any]:
-    """Aggregate potential recipients, not a dispatchable audience.
+) -> tuple[dict[str, Any], tuple[ChurnCandidate, ...]]:
+    """Aggregate potential recipients and internal identity-only candidates.
 
     All input episodes must already be selected for the current month.
     Unknown status/coverage and cross-identity phone collisions fail closed.
-    No raw identifiers or contact information leave this function.
+    Only the internal return contains IDs; never expose it in a public preview.
     """
     rows = tuple(rows)
     owners: dict[str, set[tuple[str, str]]] = defaultdict(set)
@@ -83,6 +92,7 @@ def build_potential_preview(
 
     branches: dict[str, Counter] = defaultdict(Counter)
     counts: Counter = Counter()
+    candidates: list[ChurnCandidate] = []
     for row in rows:
         branch = row.sucursal_key
         phone = normalize_phone(row.telefono_digits)
@@ -113,6 +123,7 @@ def build_potential_preview(
             reason = "MISSING_NAME"
         else:
             reason = "POTENTIAL_" + segment
+            candidates.append(ChurnCandidate(row.id, member_id, branch, segment))
         counts[reason] += 1
         branches[branch][reason] += 1
 
@@ -131,4 +142,10 @@ def build_potential_preview(
             branch: dict(sorted(values.items()))
             for branch, values in sorted(branches.items())
         },
-    }
+    }, tuple(candidates)
+
+
+def build_potential_preview(rows: Iterable[Any], **kwargs: Any) -> dict[str, Any]:
+    """Public aggregate-only preview; never expose recipient identity."""
+    result, _ = evaluate_potential(rows, **kwargs)
+    return result

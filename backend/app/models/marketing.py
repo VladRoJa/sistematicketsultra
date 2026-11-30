@@ -3082,3 +3082,30 @@ class MarketingCampaignV2ChannelPortfolioEvidenceORM(db.Model):
             "ix_mkt_v2_channel_portfolio_latest", "provider_channel_id", "id",
         ),
     )
+
+class MarketingChurnContactORM(db.Model):
+    """Weekly reservation and contact history; never a provider dispatch queue."""
+    __tablename__ = "marketing_churn_contacts"
+
+    id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
+    business_date = db.Column(db.Date, nullable=False)
+    episode_id = db.Column(db.BigInteger, db.ForeignKey("socios_vencidos_cartera.id", ondelete="RESTRICT"), nullable=False)
+    member_id = db.Column(db.String(64), nullable=False)
+    branch_key = db.Column(db.String(255), nullable=False)
+    segment = db.Column(db.String(1), nullable=False)
+    stage = db.Column(db.Integer, nullable=False)
+    status = db.Column(db.String(24), nullable=False, server_default=db.text("'RESERVED'"))
+    campaign_id = db.Column(db.BigInteger, db.ForeignKey("marketing_campaign_v2_campaigns.id", ondelete="RESTRICT"), nullable=True)
+    recipient_id = db.Column(db.BigInteger, db.ForeignKey("marketing_campaign_v2_recipients.id", ondelete="RESTRICT"), nullable=True)
+    created_at = db.Column(db.DateTime(timezone=True), nullable=False, server_default=db.text("CURRENT_TIMESTAMP"))
+
+    __table_args__ = (
+        db.UniqueConstraint("business_date", "member_id", name="uq_churn_contact_day_member"),
+        db.UniqueConstraint("recipient_id", name="uq_churn_contact_recipient"),
+        db.CheckConstraint("segment IN ('A','B') AND stage BETWEEN 1 AND 4", name="ck_churn_contact_stage"),
+        db.CheckConstraint("status IN ('RESERVED','LINKED','SUBMITTED','NOT_SENT','REVIEW_REQUIRED')", name="ck_churn_contact_status"),
+        db.CheckConstraint("EXTRACT(ISODOW FROM business_date) = 1", name="ck_churn_contact_monday"),
+        db.CheckConstraint("status <> 'SUBMITTED' OR (campaign_id IS NOT NULL AND recipient_id IS NOT NULL)", name="ck_churn_contact_submitted_link"),
+        db.Index("ix_churn_contact_member_history", "member_id", "business_date"),
+        db.Index("ix_churn_contact_episode_segment", "episode_id", "segment"),
+    )

@@ -13,10 +13,9 @@ import io
 import json
 from collections import Counter
 from datetime import date, datetime, timezone
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from openpyxl import load_workbook
-from sqlalchemy.exc import SQLAlchemyError
 
 from app.extensions import db
 from app.services.marketing_campaign_v2_channel_routing_service import (
@@ -264,6 +263,7 @@ def freeze_excel_campaign(
     expected_preview_fingerprint: str, created_by_user_id: int,
     session: Any | None = None,
     source_metadata_extra: dict[str, Any] | None = None,
+    before_commit: Callable[[Any, Any], None] | None = None,
 ) -> dict[str, Any]:
     active = session if session is not None else db.session
     plan = _compile(
@@ -347,8 +347,11 @@ def freeze_excel_campaign(
     try:
         active.add(campaign)
         active.flush()
+        if before_commit is not None:
+            before_commit(active, campaign)
+            active.flush()
         active.commit()
-    except SQLAlchemyError:
+    except Exception:
         active.rollback()
         raise
     return {

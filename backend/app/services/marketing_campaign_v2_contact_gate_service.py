@@ -84,6 +84,15 @@ def verify_outbound_contact_admission(
     campaign = session.get(MarketingCampaignV2ORM, int(child.campaign_v2_id))
     if campaign is None:
         raise CampaignV2ContactGateConflict("Campaña del child inexistente.")
+    metadata = (getattr(campaign, "audience_definition_json", None) or {}).get("source_metadata") or {}
+    # Churn preparation/ledger is not a send authorization. Until the
+    # independent scheduler, fresh source gate and worker deadline are wired,
+    # block the shared outbound claim (including manual UI and legacy paths).
+    if (metadata.get("automation_job") == "reports.churn_mensual_iventas"
+            or str(getattr(campaign, "name", "")).startswith("RECUPERACION CHURN - ")):
+        raise CampaignV2ContactGateConflict(
+            "Churn mensual: el gate de envío independiente no está habilitado."
+        )
     if campaign.source == FOLLOWUP_DERIVED_SOURCE:
         raise CampaignV2ContactGateConflict(
             "El seguimiento congelado no tiene autorización de recontacto ni envío."

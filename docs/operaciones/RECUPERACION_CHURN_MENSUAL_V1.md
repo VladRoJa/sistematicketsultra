@@ -229,3 +229,22 @@ Contrato v1.1.0 refactorizado a partir de v1.0.0 y la regla KPI aprobada; elabor
 - Cruce local de los XLSX de referencia: 34,779 filas activas con ID, 208 tarifas sin contradicciones, 15,281 filas vencidas con ID válido, 15,145 vencimientos del 1 al 29 de noviembre; 5,724 KPI Sí (4,208 sin adeudo y 1,516 con adeudo), 9,415 No y seis sin clasificar. Sin incluir un supuesto corte del día 30.
 - Integración sintética del preview: consultas ORM reales sobre SQLite en memoria, aprobada; valida fuente canónica, exclusión por IdSocio incluso tras cambio de sucursal/PIN, lista negra, teléfonos ambiguos, adeudo y bloqueo de cobertura incompleta. En Windows se omitió exclusivamente el factory Linux por dependencia fcntl; no es prueba del factory ni de PostgreSQL.
 - CI propuesto en `.github/workflows/monthly-churn-ci.yml`: PostgreSQL 16 efímero, pruebas de integración, regresión de ingesta y migración reversible. No ejecutado aún. Producción y registro iVentas no tocados.
+
+
+### Checkpoint P2: secuencia y precheck de cohortes
+
+- Nueva migración `churnseq113026` y ORM de historial, con unicidad de lunes e IdSocio y referencias a episodio/campaña/destinatario. No se escribe historial desde el preview.
+- Secuencia conservadora: solo SUBMITTED avanza; un resultado pendiente o incierto de cualquier episodio impide nuevo contacto; se conserva la progresión independiente por segmento/episodio. LAST_MONDAY_V1 sigue siendo propuesta, seleccionable explícitamente en simulación, no una autorización.
+- El preview semanal reutiliza los candidatos de P1 sin exponer IDs. Permite consultar conteos A1-A4/B1-B4 y precheck opcional de bindings mediante IDs configurados, canal emisor efectivo, carga gestionada y variables exactas; no acredita por sí solo contenido, certificación ni preflight final.
+- Pendiente: escritor transaccional del historial enlazado a evidencia real de Campaign V2, freeze y despacho gobernado, dependencia exacta de cobranza, scheduler, panel y recuperación observada. No habilitar envíos ni interpretar el preview como ejecución real.
+
+
+### Checkpoint P2: freeze, conciliación y seguridad de salida
+
+- El importador de Campaign V2 admite un callback interno antes del commit; el freeze de churn enlaza campaña/destinatarios/episodios e historial en la misma transacción. Un conflicto de unicidad semanal revierte todo el freeze. No se expone endpoint ni se invoca desde el scheduler.
+- Precheck de contenido: se compara el hash exacto del payload aprobado V1.1.0, además de variables y canal explícito; no se hardcodean IDs de catálogo. El preflight y estimación USD reutilizan Campaign V2, sin autorización, reserva ni enqueue automáticos.
+- El conciliador solo avanza SUBMITTED con identidad de campaña, lote, plantilla, destinatarios y evidencia inequívoca de proveedor. No infiere NOT_SENT de un timeout ni de un error genérico; la prueba de no aceptación gobernada y recuperación derivada siguen pendientes.
+- Gate común de salida bloquea explícitamente toda campaña churn (incluidos caminos manuales y de reintento) hasta implementar la autorización independiente, frescura de fuentes, dependencia y plazo del lunes.
+- Hallazgo: `sync_socios_vencidos_daily` ingiere un día a la vez, por lo que no acredita el adeudo vigente de episodios anteriores del mes. Para el envío semanal hay que verificar una ingesta fresca del rango mensual (reutilizar `sync_socios_vencidos_period`), no asumir que el adeudo histórico sigue vigente. No se ha confirmado que cobranza vencida sea el job de rechazados; no acoplarlo por inferencia.
+
+QA local: 17 comprobaciones aisladas aprobadas (reglas, integración SQLite, hashes exactos y guard de salida). El factory completo requiere Linux; se mantiene pendiente CI PostgreSQL de este checkpoint.

@@ -198,3 +198,127 @@ def test_id_socio_migration_postgresql_synthetic(monkeypatch):
                 transaction.rollback()
     finally:
         engine.dispose()
+
+def test_weekly_history_constraints_postgresql(monkeypatch):
+    """Test the real P2 migration, Monday/member uniqueness and history linkage."""
+    import pytest
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy.exc import IntegrityError
+    from migrations.versions import churnseq113026_contact as migration
+    from app.models.marketing import MarketingChurnContactORM as Contact
+    from app.services.marketing_churn_weekly_plan import preview_weekly_churn
+    from app.services.marketing_churn_sequence import CADENCE_LAST_MONDAY
+
+    url = os.getenv("CHURN_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("Dedicated synthetic PostgreSQL CI connection required")
+    with synthetic_session(url) as session:
+        seed(session)
+        conn = session.connection()
+        conn.exec_driver_sql("CREATE TABLE marketing_campaign_v2_campaigns (id BIGINT PRIMARY KEY)")
+        conn.exec_driver_sql("CREATE TABLE marketing_campaign_v2_recipients (id BIGINT PRIMARY KEY)")
+        conn.exec_driver_sql("INSERT INTO marketing_campaign_v2_campaigns VALUES (101)")
+        conn.exec_driver_sql("INSERT INTO marketing_campaign_v2_recipients VALUES (201)")
+        monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(conn)))
+        migration.upgrade()
+        def insert(**changes):
+            values = dict(business_date=date(2026, 11, 23), episode_id=1, member_id="1001",
+                          branch_key="A", segment="A", stage=1, status="SUBMITTED",
+                          campaign_id=101, recipient_id=201)
+            values.update(changes)
+            session.execute(sa.insert(Contact.__table__).values(**values))
+
+        insert()
+        for changes in (
+            dict(episode_id=2, segment="B", campaign_id=None, recipient_id=None, status="RESERVED"),
+            dict(business_date=date(2026, 11, 24), member_id="9999", status="RESERVED", recipient_id=None),
+            dict(business_date=date(2026, 11, 30), member_id="9999", recipient_id=None),
+        ):
+            with pytest.raises(IntegrityError), session.begin_nested():
+                insert(**changes)
+        insert(business_date=date(2026, 11, 23), episode_id=2, member_id="1002",
+               segment="B", status="REVIEW_REQUIRED", campaign_id=None, recipient_id=None)
+        result = preview_weekly_churn(business_date=TODAY, date_to=END,
+                                      cadence=CADENCE_LAST_MONDAY, session=session)
+        assert result["sequence_cohorts"] == {"A": {"A2": 1}}
+        assert result["sequence_blocked"] == {"PREVIOUS_CONTACT_UNRESOLVED": 1}
+        assert result["send_authorized"] is False
+        migration.downgrade()
+        assert not sa.inspect(conn).has_table("marketing_churn_contacts")
+
+def test_churn_freeze_and_weekly_ledger_are_atomic_postgresql(monkeypatch):
+    """Real importer and migration, one member cannot be frozen into two cohorts."""
+    import pytest
+    from sqlalchemy.exc import IntegrityError
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from migrations.versions import churnseq113026_contact as migration
+    from app.models.sucursal_model import Sucursal
+    from app.models.warehouse import TrackBranchCatalogORM, TrackBranchAliasORM
+    from app.models.marketing import (
+        MarketingCampaignV2ChannelBindingORM as Binding,
+        MarketingCampaignV2TemplateORM as Template,
+        MarketingCampaignV2ORM as Campaign,
+        MarketingCampaignV2RecipientORM as Recipient,
+        MarketingCampaignV2RecipientEvidenceORM as Evidence,
+        MarketingChurnContactORM as Contact,
+    )
+    from app.services.marketing_churn_campaign_service import _freeze_verified_cohort
+    from app.services.marketing_churn_eligibility import ChurnCandidate
+    from app.services.marketing_churn_weekly_plan import PlannedContact
+
+    url = os.getenv("CHURN_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("Dedicated synthetic PostgreSQL CI connection required")
+    with synthetic_session(url) as parent:
+        seed(parent)
+        conn = parent.connection()
+        for model in (Sucursal, TrackBranchCatalogORM, TrackBranchAliasORM, Binding,
+                      Template, Campaign, Recipient, Evidence):
+            model.__table__.create(conn)
+        conn.exec_driver_sql("INSERT INTO users VALUES (47)")
+        conn.execute(sa.insert(Sucursal.__table__).values(
+            sucursal_id=16, serie="QA", sucursal="A", estado="QA", municipio="QA",
+            direccion="QA", operational_status="ACTIVA", is_demo=False,
+        ))
+        conn.execute(sa.insert(TrackBranchCatalogORM.__table__).values(
+            sucursal_canon="A", sucursal_id=16, track_label="A", display_order=1,
+            is_track_active=True,
+        ))
+        conn.execute(sa.insert(Binding.__table__).values(
+            id=1, provider="IVENTAS", sucursal_id=16, sucursal_canon="A",
+            provider_channel_id="synthetic-channel", is_active=True, is_default=True,
+            created_by_user_id=47, updated_by_user_id=47,
+        ))
+        conn.execute(sa.insert(Template.__table__).values(
+            id=1, provider="IVENTAS", template_name="synthetic_churn_a1",
+            label="QA", is_active=True, purposes_json=["REACTIVATION"],
+            variables_json={"1":"member_id"}, compatible_channel_ids_json=["synthetic-channel"],
+            created_by_user_id=47, updated_by_user_id=47,
+        ))
+        monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(conn)))
+        migration.upgrade()
+        candidate = ChurnCandidate(1, "1001", "A", "A")
+        # Independent savepoints simulate importer commits without touching the
+        # surrounding disposable schema transaction.
+        with Session(bind=conn, join_transaction_mode="create_savepoint") as active:
+            args = dict(day=TODAY, branch_key="A", canonical_branch="A", template_id=1,
+                        sources={"kpi_snapshot_id":1,"current_active_snapshot_id":2},
+                        actor_id=47, session=active)
+            result = _freeze_verified_cohort(**args, stage="A1",
+                                              planned=[PlannedContact(candidate, 1)])
+            assert result["send_authorized"] is False
+            contact = active.query(Contact).one()
+            assert contact.status == "LINKED" and contact.member_id == "1001"
+            assert contact.campaign_id == result["campaign_id"]
+            recipient = active.query(Recipient).one()
+            assert recipient.id == contact.recipient_id
+            assert recipient.socios_vencidos_cartera_id == 1
+            # A distinct cohort name is not enough to bypass the weekly constraint.
+            with pytest.raises(IntegrityError):
+                _freeze_verified_cohort(**args, stage="A2",
+                                        planned=[PlannedContact(candidate, 2)])
+            assert active.query(Campaign).count() == 1
+            assert active.query(Recipient).count() == 1
+            assert active.query(Contact).count() == 1

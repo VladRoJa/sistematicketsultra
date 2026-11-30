@@ -10,7 +10,7 @@ from app.models.warehouse import (
     SociosVencidosSnapshotORM,
 )
 from app.services.marketing_churn_eligibility import (
-    build_potential_preview, classify_tariffs, normalize_member_id,
+    ChurnCandidate, evaluate_potential, classify_tariffs, normalize_member_id,
 )
 from app.services.marketing_campaign_v2_blacklist_service import get_blacklisted_phones
 from app.services.marketing_reactivation_candidate_query import (
@@ -73,9 +73,9 @@ def _coverage_ids(session: Any, start: date, end: date) -> list[int]:
     raise ChurnPreviewError(f"Expired-member source coverage gap starting {cursor}")
 
 
-def preview_monthly_churn(
+def evaluate_monthly_churn(
     *, business_date: date, date_to: date, session: Any | None = None,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], tuple[ChurnCandidate, ...]]:
     """No provider, writes, campaigns or production activation.
 
     The prior-month snapshot classifies tariffs. The same-day current snapshot
@@ -119,7 +119,7 @@ def preview_monthly_churn(
     status = resolve_socios_vencidos_rows_with_context(
         vencidos_rows=rows, context=context, session=active_session,
     )
-    result = build_potential_preview(
+    result, candidates = evaluate_potential(
         rows, tariff_status=classify_tariffs(prior_rows),
         current_status={row.vencido_row_id: row.status for row in status},
         covered_branches=covered_branches,
@@ -139,4 +139,9 @@ def preview_monthly_churn(
         "coverage_snapshot_ids": coverage_ids,
         "coverage_scope": "DATE_RANGES_ONLY_NOT_BRANCH_COMPLETENESS",
     }
+    return result, candidates
+
+
+def preview_monthly_churn(*, business_date: date, date_to: date, session: Any | None = None) -> dict[str, Any]:
+    result, _ = evaluate_monthly_churn(business_date=business_date, date_to=date_to, session=session)
     return result

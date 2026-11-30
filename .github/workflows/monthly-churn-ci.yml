@@ -4,7 +4,12 @@ on:
   pull_request:
     paths:
       - 'backend/app/services/marketing_churn_*'
+      - 'backend/app/services/marketing_campaign_v2_excel_import_service.py'
+      - 'backend/app/services/marketing_campaign_v2_contact_gate_service.py'
+      - 'backend/tests/marketing/test_marketing_campaign_v2_excel_import.py'
       - 'backend/app/models/warehouse.py'
+      - 'backend/app/models/marketing.py'
+      - 'backend/migrations/versions/churnseq113026_contact.py'
       - 'backend/app/warehouse/services/socios_vencidos*'
       - 'backend/migrations/versions/svchurn113026_id_socio.py'
       - 'backend/tests/services/test_marketing_churn_*'
@@ -60,6 +65,11 @@ jobs:
           python -m pytest -q --tb=short -o addopts= \
             tests/services/test_marketing_churn_eligibility.py \
             tests/services/test_marketing_churn_preview_db.py \
+            tests/services/test_marketing_churn_sequence.py \
+            tests/services/test_marketing_churn_weekly_plan.py \
+            tests/services/test_marketing_churn_template_plan.py \
+            tests/services/test_marketing_churn_campaign_service.py \
+            tests/marketing/test_marketing_campaign_v2_excel_import.py \
             tests/warehouse/test_socios_vencidos_parser.py \
             tests/warehouse/test_socios_vencidos_repository.py \
             tests/warehouse/test_socios_vencidos_cartera.py \
