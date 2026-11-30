@@ -383,6 +383,14 @@
             <strong>{{ selectedChart.branchLabel }}</strong>
           </div>
 
+          <div class="year-overlay-active-total">
+            <span>Socios activos</span>
+            <strong>{{ formatOptionalNumber(selectedYearOverlayLatestPoint?.value) }}</strong>
+            <small *ngIf="selectedYearOverlayLatestPoint as point">
+              {{ point.label }} {{ selectedYearOverlayCompareYear }}{{ point.provisional ? ' · Provisional' : '' }}
+            </small>
+          </div>
+
           <button
             type="button"
             class="year-overlay-clear-button"
