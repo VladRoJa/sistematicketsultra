@@ -45,11 +45,15 @@
             <th>Socio</th>
             <th>ID socio</th>
             <th>PIN</th>
-            <th>Sucursal</th>
+            <th *ngIf="!isCohortDetail">Sucursal</th>
+            <th *ngIf="isCohortDetail">Sucursal al detectar</th>
             <th>Alta</th>
             <th *ngIf="isOtherActiveAccessDetail">Tarifa</th>
             <ng-container *ngIf="!isOtherActiveAccessDetail">
-              <th class="numeric-column">Visitas</th>
+              <th class="numeric-column" *ngIf="isCohortDetail">Visitas al detectar (30 días)</th>
+              <th *ngIf="isCohortDetail">Última visita al detectar</th>
+              <th class="numeric-column" *ngIf="!isCohortDetail">Visitas</th>
+              <th class="numeric-column" *ngIf="isCohortDetail">Visitas posteriores</th>
               <th>Última visita</th>
               <th class="numeric-column">Días sin venir</th>
               <th class="numeric-column">Frecuencia/semana</th>
@@ -69,6 +73,8 @@
               {{ row.tariff || 'Sin tarifa' }}
             </td>
             <ng-container *ngIf="!isOtherActiveAccessDetail">
+              <td class="numeric-column" *ngIf="isCohortDetail">{{ formatOptionalNumber(row.cohort_initial_visits ?? null) }}</td>
+              <td *ngIf="isCohortDetail">{{ formatDate(row.cohort_initial_last_visit ?? null) }}</td>
               <td class="numeric-column">
                 {{ formatNumber(row.visit_count) }}
               </td>

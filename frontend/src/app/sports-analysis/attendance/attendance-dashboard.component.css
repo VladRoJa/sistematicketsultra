@@ -859,6 +859,17 @@ td {
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
+.cohort-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.cohort-controls mat-form-field {
+  width: 220px;
+}
+
 .retention-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   margin-top: 10px;

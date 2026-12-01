@@ -29,6 +29,8 @@ import {
   AttendanceInterval,
   AttendanceMonthlyVisitStatus,
   AttendanceRetentionStatus,
+  AttendanceRetentionCohort,
+  AttendanceRetentionCohortStatus,
   AttendanceTypeDistribution,
 } from './attendance.models';
 import { AttendanceBaseHealthDetailDialogComponent } from './attendance-base-health-detail-dialog.component';
@@ -151,6 +153,11 @@ export class AttendanceDashboardComponent implements OnInit {
 
   private readonly numberFormatter = new Intl.NumberFormat('es-MX');
   private activeViewRequestId = 0;
+  private cohortRequestId = 0;
+  cohortDate = '';
+  cohort: AttendanceRetentionCohort | null = null;
+  cohortLoading = false;
+  cohortError = '';
 
   constructor(
     private readonly attendanceService: AttendanceService,
@@ -547,6 +554,66 @@ export class AttendanceDashboardComponent implements OnInit {
     }
   }
 
+  setCohortDate(value: string): void {
+    this.cohortDate = value;
+    ++this.cohortRequestId;
+    this.cohort = null;
+    this.cohortLoading = false;
+    this.cohortError = '';
+  }
+
+  get canLoadCohort(): boolean {
+    const end = this.baseHealth?.filters.date_to;
+    if (!end || !this.cohortDate) {
+      return false;
+    }
+    const days = (Date.parse(end) - Date.parse(this.cohortDate)) / 86400000;
+    return days >= 1 && days <= 30 && !this.cohortLoading && !this.loading;
+  }
+
+  loadRetentionCohort(): void {
+    const filters = this.baseHealth?.filters;
+    if (!filters || !this.canLoadCohort) {
+      return;
+    }
+    const requestId = ++this.cohortRequestId;
+    const viewId = this.activeViewRequestId;
+    this.cohort = null;
+    this.cohortLoading = true;
+    this.cohortError = '';
+    this.attendanceService.getRetentionCohort({
+      dateFrom: this.cohortDate, dateTo: filters.date_to,
+      branchId: filters.branch_id, regionKey: filters.region_key,
+    }).subscribe({
+      next: (cohort) => {
+        if (requestId !== this.cohortRequestId || viewId !== this.activeViewRequestId) {
+          return;
+        }
+        this.cohort = cohort;
+        this.cohortLoading = false;
+      },
+      error: (error) => {
+        if (requestId !== this.cohortRequestId || viewId !== this.activeViewRequestId) {
+          return;
+        }
+        this.cohortLoading = false;
+        this.cohortError = error?.error?.detail || 'No fue posible consultar la cohorte.';
+      },
+    });
+  }
+
+  openRetentionCohortDetail(status: AttendanceRetentionCohortStatus): void {
+    if (this.cohort) {
+      this.openBaseHealthDetail(status, undefined, this.cohort.date_from);
+    }
+  }
+
+  private previousCohortDate(cutoff: string): string {
+    const value = new Date(cutoff + 'T00:00:00Z');
+    value.setUTCDate(value.getUTCDate() > 15 ? 15 : 0);
+    return value.toISOString().slice(0, 10);
+  }
+
   formatDecimal(value: number): string {
     return new Intl.NumberFormat('es-MX', {
       minimumFractionDigits: 2,
@@ -792,6 +859,7 @@ export class AttendanceDashboardComponent implements OnInit {
   }
 
   private loadBaseHealth(): void {
+    this.setCohortDate('');
     const requestId = ++this.activeViewRequestId;
     this.loading = true;
     this.errorMessage = '';
@@ -808,6 +876,7 @@ export class AttendanceDashboardComponent implements OnInit {
         }
 
         this.baseHealth = baseHealth;
+        this.setCohortDate(this.previousCohortDate(baseHealth.filters.date_to));
         this.showAllOtherActiveAccessTariffs = false;
         this.loading = false;
       },

@@ -29,6 +29,7 @@ from app.sports_analysis.attendance_base_health_service import (
     attendance_base_health,
     attendance_base_health_members,
     attendance_base_health_members_export,
+    attendance_retention_cohort,
 )
 from app.sports_analysis.attendance_query_service import (
     SportsAnalysisValidationError,
@@ -290,6 +291,12 @@ def get_attendance_base_health():
         )
 
     try:
+        if request.args.get("cohort") == "1":
+            return jsonify(attendance_retention_cohort(
+                scope, date_from=date_from, date_to=date_to,
+                branch_id=_parse_int_arg("branch_id"),
+                region_key=str(request.args.get("region_key") or "").strip() or None,
+            )), 200
         timings: dict[str, float] = {}
         result = attendance_base_health(
             scope,

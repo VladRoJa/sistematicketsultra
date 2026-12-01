@@ -1758,3 +1758,95 @@ def test_retention_risk_rolling_window_summary_detail_and_export(monkeypatch):
         assert filename.endswith("2026-10-17_2026-11-15.xlsx")
         assert len(rows) == len(expected[status])
     assert seen == [cutoff.replace(day=1), start] + [start] * 4
+
+
+def test_retention_cohort_preserves_population_and_counts_only_post_detection_visits(monkeypatch):
+    cutoff = date(2026, 11, 15)
+    evaluation = date(2026, 11, 30)
+    initial_last = date(2026, 10, 30)
+    members = {k: _member(k, phone="6865550100") for k in ("zero", "low", "high", "gone", "expired", "excluded")}
+    initial_stats = {
+        k: health._MemberVisitStats(4 if k == "excluded" else 2, initial_last, initial_last)
+        for k in members
+    }
+    baseline = replace(_state(), eligible_members=members, snapshot_dates=(cutoff,),
+                       member_visit_stats=initial_stats, visited_member_ids=frozenset(initial_stats))
+    end_members = {k: members[k] for k in ("zero", "low", "high", "expired", "excluded")}
+    end_members["expired"] = replace(members["expired"], expiration_date=date(2026, 11, 29))
+    last = date(2026, 11, 21)
+    stats = {"low": health._MemberVisitStats(1, last, last),
+             "high": health._MemberVisitStats(4, last, last),
+             "gone": health._MemberVisitStats(2, last, last),
+             "excluded": health._MemberVisitStats(10, last, last)}
+    def load_baseline(scope, **kwargs):
+        assert kwargs == dict(date_from=date(2026, 10, 17), date_to=cutoff,
+                              branch_id=1, region_key="region-uno", include_historical_visits=False)
+        return baseline, (1,)
+    def load_end(branch_ids, **kwargs):
+        assert branch_ids == (1,)
+        assert kwargs == dict(date_from=date(2026, 11, 1), date_to=evaluation)
+        return end_members, {}, (evaluation,)
+    def load_visits(branch_ids, **kwargs):
+        assert branch_ids == (1, 2, 3)
+        assert kwargs == dict(date_from=date(2026, 11, 16), date_to=evaluation)
+        return stats, 100, 90
+    monkeypatch.setattr(health, "_build_state", load_baseline)
+    monkeypatch.setattr(health, "_load_eligible_members", load_end)
+    monkeypatch.setattr(health, "_load_member_visit_stats", load_visits)
+    filters = dict(date_from=cutoff, date_to=evaluation, branch_id=1, region_key="region-uno")
+    summary = health.attendance_retention_cohort(_scope(), **filters)
+    expected = {"COHORT_NO_RETURN": {"zero"}, "COHORT_RETURN_LOW": {"low"},
+                "COHORT_RETURN_4_PLUS": {"high"}, "COHORT_OUTSIDE_BASE": {"gone", "expired"}}
+    assert summary["total"] == 5
+    assert summary["detection_snapshot_date"] == "2026-11-15"
+    assert summary["evaluation_snapshot_date"] == "2026-11-30"
+    assert summary["visits_checked"] == 100
+    assert summary["visits_resolved"] == 90
+    for bucket in summary["distribution"]:
+        status = bucket["key"]
+        detail = health.attendance_base_health_members(_scope(), status=status, **filters)
+        assert detail["count"] == bucket["count"] == len(expected[status])
+        assert {row["id_socio"] for row in detail["rows"]} == expected[status]
+        for row in detail["rows"]:
+            key = row["id_socio"]
+            assert row["cohort_initial_visits"] == 2
+            assert row["cohort_initial_last_visit"] == "2026-10-30"
+            assert row["visit_count"] == (stats[key].visit_count if key in stats else 0)
+            assert row["last_visit_date"] == ("2026-11-21" if key in stats else "2026-10-30")
+        output, filename = health.attendance_base_health_members_export(_scope(), status=status, **filters)
+        with output:
+            workbook = load_workbook(output)
+            header, *rows = workbook.active.values
+            workbook.close()
+        assert filename.endswith("2026-11-15_2026-11-30.xlsx")
+        assert {row[header.index("ID socio")] for row in rows} == expected[status]
+        assert {row[header.index("Visitas al detectar (30 d\u00edas)")] for row in rows} == {2}
+        assert {row[header.index("Visitas posteriores")] for row in rows} == {
+            stats[k].visit_count if k in stats else 0 for k in expected[status]
+        }
+
+
+@pytest.mark.parametrize("evaluation", [date(2026, 11, 14), date(2026, 11, 15), date(2026, 12, 16)])
+def test_retention_cohort_rejects_invalid_follow_up_range(evaluation):
+    with pytest.raises(SportsAnalysisValidationError, match="1 y 30"):
+        health.attendance_retention_cohort(
+            _scope(), date_from=date(2026, 11, 15), date_to=evaluation,
+            branch_id=None, region_key=None,
+        )
+
+
+def test_retention_cohort_does_not_classify_no_source_as_absence(monkeypatch):
+    cutoff = date(2026, 11, 15)
+    evaluation = date(2026, 11, 30)
+    initial = date(2026, 10, 30)
+    baseline = replace(_state(), snapshot_dates=(cutoff,), eligible_members={"100": _member("100")},
+                       member_visit_stats={"100": health._MemberVisitStats(1, initial, initial)})
+    monkeypatch.setattr(health, "_build_state", lambda *a, **k: (baseline, (1,)))
+    monkeypatch.setattr(health, "_load_eligible_members", lambda *a, **k: ({}, {}, ()))
+    filters = dict(date_from=cutoff, date_to=evaluation, branch_id=1, region_key=None)
+    with pytest.raises(SportsAnalysisValidationError, match="snapshots"):
+        health.attendance_retention_cohort(_scope(), **filters)
+    monkeypatch.setattr(health, "_load_eligible_members", lambda *a, **k: (baseline.eligible_members, {}, (evaluation,)))
+    monkeypatch.setattr(health, "_load_member_visit_stats", lambda *a, **k: ({}, 0, 0))
+    with pytest.raises(SportsAnalysisValidationError, match="asistencia"):
+        health.attendance_retention_cohort(_scope(), **filters)

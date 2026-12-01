@@ -576,6 +576,41 @@
         </div>
       </mat-card>
 
+      <mat-card class="panel monthly-visits-panel">
+        <div class="panel-heading">
+          <div>
+            <h2>Seguimiento de prevención de deserción</h2>
+            <small>Cohorte histórica reconstruida · Evaluación al {{ formatDate(baseHealth.filters.date_to) }} · Sin envíos</small>
+          </div>
+        </div>
+        <div class="cohort-controls">
+          <mat-form-field appearance="outline">
+            <mat-label>Corte de detección</mat-label>
+            <input matInput type="date" [ngModel]="cohortDate" (ngModelChange)="setCohortDate($event)"
+              [max]="baseHealth.filters.date_to">
+          </mat-form-field>
+          <button mat-flat-button type="button" color="primary" [disabled]="!canLoadCohort"
+            (click)="loadRetentionCohort()">{{ cohortLoading ? 'Consultando...' : 'Consultar seguimiento' }}</button>
+        </div>
+        <small>Seleccione un corte entre 1 y 30 días antes de la evaluación. Se cuentan solo visitas posteriores a la detección.</small>
+        <p *ngIf="cohortError" role="alert">{{ cohortError }}</p>
+        <ng-container *ngIf="cohort as result">
+          <p><strong>{{ formatNumber(result.total) }} socios detectados</strong> ·
+            {{ formatDate(result.date_from) }} al {{ formatDate(result.date_to) }}</p>
+          <small>Snapshots: {{ formatDate(result.detection_snapshot_date) }} y {{ formatDate(result.evaluation_snapshot_date) }}.
+            Asistencias identificadas en el ámbito autorizado: {{ formatNumber(result.visits_resolved) }} / {{ formatNumber(result.visits_checked) }}.</small>
+          <div class="activation-grid monthly-visits-grid">
+            <button type="button" class="activation-item" *ngFor="let bucket of result.distribution"
+              (click)="openRetentionCohortDetail(bucket.key)">
+              <span>{{ bucket.label }}</span>
+              <strong>{{ formatNumber(bucket.count) }}</strong>
+              <small>{{ formatPercent(bucket.pct) }} · Ver socios</small>
+            </button>
+          </div>
+          <small>La ausencia de registro no confirma inasistencia; estar fuera de la base del filtro no confirma vencimiento. La sucursal corresponde al corte de detección.</small>
+        </ng-container>
+      </mat-card>
+
       <section class="base-health-grid">
         <mat-card class="panel health-distribution-card">
           <div class="panel-heading">

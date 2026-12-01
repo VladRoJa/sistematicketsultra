@@ -102,6 +102,12 @@ RETENTION_BUCKETS = {
     "RETENTION_CANDIDATE": "Candidatos a prevención",
     "RETENTION_OBSERVATION": "En observación",
 }
+RETENTION_COHORT_BUCKETS = {
+    "COHORT_NO_RETURN": "Sin retorno registrado",
+    "COHORT_RETURN_LOW": "Regresaron con 1 a 3 visitas",
+    "COHORT_RETURN_4_PLUS": "Regresaron con 4 o más visitas",
+    "COHORT_OUTSIDE_BASE": "Fuera de la base elegible al corte",
+}
 RETENTION_WINDOW_DAYS = 30
 RETENTION_MIN_ABSENCE_DAYS = 14
 RETENTION_MIN_MEMBERSHIP_DAYS = 30
@@ -125,6 +131,7 @@ BASE_HEALTH_MEMBER_STATUSES = {
     *BASE_HEALTH_ACTIVATION_STATUSES,
     *MONTHLY_VISIT_DETAIL_BUCKETS,
     *RETENTION_BUCKETS,
+    *RETENTION_COHORT_BUCKETS,
 }
 
 BASE_HEALTH_MEMBER_TITLES = {
@@ -133,6 +140,7 @@ BASE_HEALTH_MEMBER_TITLES = {
         for status, label in MONTHLY_VISIT_DETAIL_BUCKETS.items()
     },
     **RETENTION_BUCKETS,
+    **RETENTION_COHORT_BUCKETS,
     BASE_HEALTH_STATUS_WITH_VISIT: (
         "Socios con visita"
     ),
@@ -513,30 +521,34 @@ def attendance_base_health_members(
         MAX_MEMBER_PAGE_SIZE,
     )
 
-    if normalized_status in MONTHLY_VISIT_DETAIL_BUCKETS:
-        _validate_date_range(date_from, date_to)
-        date_from = date_to.replace(day=1)
-    elif normalized_status in RETENTION_BUCKETS:
-        _validate_date_range(date_from, date_to)
-        date_from = date_to - timedelta(days=RETENTION_WINDOW_DAYS - 1)
-
-    state, _ = _build_state(
-        scope,
-        date_from=date_from,
-        date_to=date_to,
-        branch_id=branch_id,
-        region_key=region_key,
-        timings=timings,
-    )
-
+    cohort = None
+    period_start = date_from
+    if normalized_status in RETENTION_COHORT_BUCKETS:
+        cohort = _build_retention_cohort(
+            scope, date_from=date_from, date_to=date_to,
+            branch_id=branch_id, region_key=region_key,
+        )
+        state = cohort.state
+        members = cohort.groups[normalized_status]
+        period_start = date_from + timedelta(days=1)
+    else:
+        if normalized_status in MONTHLY_VISIT_DETAIL_BUCKETS:
+            _validate_date_range(date_from, date_to)
+            date_from = date_to.replace(day=1)
+        elif normalized_status in RETENTION_BUCKETS:
+            _validate_date_range(date_from, date_to)
+            date_from = date_to - timedelta(days=RETENTION_WINDOW_DAYS - 1)
+        period_start = date_from
+        state, _ = _build_state(
+            scope, date_from=date_from, date_to=date_to,
+            branch_id=branch_id, region_key=region_key, timings=timings,
+        )
     cohort_started = perf_counter()
-    members = _detail_members_for_status(
-        state,
-        status=normalized_status,
-        date_from=date_from,
-        date_to=date_to,
-        tariff=normalized_tariff,
-    )
+    if cohort is None:
+        members = _detail_members_for_status(
+            state, status=normalized_status, date_from=date_from,
+            date_to=date_to, tariff=normalized_tariff,
+        )
     _record_timing(
         timings,
         "cohorte",
@@ -562,12 +574,9 @@ def attendance_base_health_members(
 
     serialization_started = perf_counter()
     serialized_rows = [
-        _serialize_member(
-            state,
-            member,
-            date_from=date_from,
-            date_to=date_to,
-        )
+        _serialize_cohort_member(cohort, member, period_start, date_to)
+        if cohort is not None else
+        _serialize_member(state, member, date_from=period_start, date_to=date_to)
         for member in page_rows
     ]
     _record_timing(
@@ -633,37 +642,38 @@ def attendance_base_health_members_export(
             "tariff sólo aplica a otros accesos activos."
         )
 
-    if normalized_status in MONTHLY_VISIT_DETAIL_BUCKETS:
-        _validate_date_range(date_from, date_to)
-        date_from = date_to.replace(day=1)
-    elif normalized_status in RETENTION_BUCKETS:
-        _validate_date_range(date_from, date_to)
-        date_from = date_to - timedelta(days=RETENTION_WINDOW_DAYS - 1)
-
-    state, _ = _build_state(
-        scope,
-        date_from=date_from,
-        date_to=date_to,
-        branch_id=branch_id,
-        region_key=region_key,
-    )
-    members = _detail_members_for_status(
-        state,
-        status=normalized_status,
-        date_from=date_from,
-        date_to=date_to,
-        tariff=normalized_tariff,
-    )
-
-    rows = [
-        _serialize_member_export(
-            state,
-            member,
-            date_from=date_from,
-            date_to=date_to,
+    cohort = None
+    if normalized_status in RETENTION_COHORT_BUCKETS:
+        cohort = _build_retention_cohort(
+            scope, date_from=date_from, date_to=date_to,
+            branch_id=branch_id, region_key=region_key,
         )
-        for member in members
-    ]
+        members = cohort.groups[normalized_status]
+        rows = [
+            {**_serialize_cohort_member(cohort, member, date_from + timedelta(days=1), date_to),
+             "phone": member.phone}
+            for member in members
+        ]
+    else:
+        if normalized_status in MONTHLY_VISIT_DETAIL_BUCKETS:
+            _validate_date_range(date_from, date_to)
+            date_from = date_to.replace(day=1)
+        elif normalized_status in RETENTION_BUCKETS:
+            _validate_date_range(date_from, date_to)
+            date_from = date_to - timedelta(days=RETENTION_WINDOW_DAYS - 1)
+
+        state, _ = _build_state(
+            scope, date_from=date_from, date_to=date_to,
+            branch_id=branch_id, region_key=region_key,
+        )
+        members = _detail_members_for_status(
+            state, status=normalized_status, date_from=date_from,
+            date_to=date_to, tariff=normalized_tariff,
+        )
+        rows = [
+            _serialize_member_export(state, member, date_from=date_from, date_to=date_to)
+            for member in members
+        ]
 
     columns = (
         [
@@ -700,6 +710,16 @@ def attendance_base_health_members_export(
         ]
     )
 
+    if cohort is not None:
+        for column_spec in columns:
+            if column_spec["key"] == "visit_count":
+                column_spec["label"] = "Visitas posteriores"
+            elif column_spec["key"] == "branch_name":
+                column_spec["label"] = "Sucursal al detectar"
+            elif column_spec["key"] == "phone":
+                column_spec["label"] = "Teléfono al detectar"
+        columns.insert(6, {"key": "cohort_initial_visits", "label": "Visitas al detectar (30 días)"})
+        columns.insert(7, {"key": "cohort_initial_last_visit", "label": "Última visita al detectar"})
     output = build_attendance_workbook(
         columns=columns,
         rows=rows,
@@ -2110,6 +2130,115 @@ def _retention_status(
     ):
         return "RETENTION_CANDIDATE"
     return "RETENTION_OBSERVATION"
+
+
+@dataclass(frozen=True, slots=True)
+class _RetentionCohort:
+    baseline: _BaseHealthState
+    state: _BaseHealthState
+    groups: dict[str, list[_EligibleMember]]
+
+
+def _build_retention_cohort(
+    scope: SportsAnalysisScope, *, date_from: date, date_to: date,
+    branch_id: int | None, region_key: str | None,
+) -> _RetentionCohort:
+    # date_from is the detection cutoff, not the first day of follow-up.
+    if not 1 <= (date_to - date_from).days <= 30:
+        raise SportsAnalysisValidationError(
+            "La evaluación debe estar entre 1 y 30 días después del corte de detección."
+        )
+    baseline, effective_branch_ids = _build_state(
+        scope, date_from=date_from - timedelta(days=RETENTION_WINDOW_DAYS - 1),
+        date_to=date_from, branch_id=branch_id, region_key=region_key,
+        include_historical_visits=False,
+    )
+    eligible_at_end, _, snapshot_dates = _load_eligible_members(
+        effective_branch_ids,
+        date_from=date_to - timedelta(days=RETENTION_WINDOW_DAYS - 1),
+        date_to=date_to,
+    )
+    if not baseline.snapshot_dates or not snapshot_dates:
+        raise SportsAnalysisValidationError("No hay snapshots de socios activos para ambos cortes.")
+    groups = {key: [] for key in RETENTION_COHORT_BUCKETS}
+    candidates = [
+        member for member in baseline.eligible_members.values()
+        if _retention_status(baseline, member, date_from) == "RETENTION_CANDIDATE"
+    ]
+    post_stats, checked, resolved = _load_member_visit_stats(
+        tuple(scope.allowed_branch_ids), date_from=date_from + timedelta(days=1), date_to=date_to,
+    )
+    if candidates and (not checked or not resolved):
+        raise SportsAnalysisValidationError("No hay registros de asistencia identificados para evaluar el retorno en el periodo.")
+    # Keep the cohort anchored to the detection branch and ID; never expose
+    # later branch data outside the selected scope.
+    cohort_members = {member.id_socio: member for member in candidates}
+    visits = {key: stat for key, stat in post_stats.items() if key in cohort_members}
+    last_known = {}
+    for member in candidates:
+        key = member.id_socio
+        initial = baseline.member_visit_stats[key]
+        subsequent = visits.get(key)
+        last_known[key] = max(initial.last_visit_date, subsequent.last_visit_date) if subsequent else initial.last_visit_date
+        end_member = eligible_at_end.get(key)
+        if end_member is None or not _member_is_active_on(end_member, date_to):
+            status = "COHORT_OUTSIDE_BASE"
+        elif subsequent is None or subsequent.visit_count == 0:
+            status = "COHORT_NO_RETURN"
+        elif subsequent.visit_count <= 3:
+            status = "COHORT_RETURN_LOW"
+        else:
+            status = "COHORT_RETURN_4_PLUS"
+        groups[status].append(member)
+    for members in groups.values():
+        members.sort(key=lambda m: (m.branch_name.casefold(), (m.name or "").casefold(), m.id_socio))
+    state = _BaseHealthState(
+        eligible_members=cohort_members,
+        visited_member_ids=frozenset(visits),
+        snapshot_dates=snapshot_dates,
+        total_visits_checked=checked,
+        resolved_visits=resolved,
+        member_visit_stats=visits,
+        last_known_visit_by_member=last_known,
+    )
+    return _RetentionCohort(baseline=baseline, state=state, groups=groups)
+
+
+def attendance_retention_cohort(
+    scope: SportsAnalysisScope, *, date_from: date, date_to: date,
+    branch_id: int | None, region_key: str | None,
+) -> dict[str, Any]:
+    cohort = _build_retention_cohort(
+        scope, date_from=date_from, date_to=date_to, branch_id=branch_id, region_key=region_key,
+    )
+    total = sum(len(members) for members in cohort.groups.values())
+    return {
+        "date_from": date_from.isoformat(),
+        "date_to": date_to.isoformat(),
+        "total": total,
+        "detection_snapshot_date": max(cohort.baseline.snapshot_dates).isoformat(),
+        "evaluation_snapshot_date": max(cohort.state.snapshot_dates).isoformat(),
+        "visits_checked": cohort.state.total_visits_checked,
+        "visits_resolved": cohort.state.resolved_visits,
+        "distribution": [
+            {"key": status, "label": label, "count": len(cohort.groups[status]),
+             "pct": round(len(cohort.groups[status]) * 100 / total, 1) if total else 0.0}
+            for status, label in RETENTION_COHORT_BUCKETS.items()
+        ],
+    }
+
+
+def _serialize_cohort_member(
+    cohort: _RetentionCohort, member: _EligibleMember, date_from: date, date_to: date,
+) -> dict[str, Any]:
+    row = _serialize_member(cohort.state, member, date_from=date_from, date_to=date_to)
+    initial = cohort.baseline.member_visit_stats[member.id_socio]
+    row["cohort_initial_visits"] = initial.visit_count
+    row["cohort_initial_last_visit"] = initial.last_visit_date.isoformat()
+    # Use the same follow-up exposure for the whole cohort, independent
+    # of a detection-time expiration date that could have been renewed.
+    row["frequency_per_week"] = round(row["visit_count"] * 7 / ((date_to - date_from).days + 1), 2)
+    return row
 
 
 def _retention_distribution(state: _BaseHealthState, cutoff: date) -> list[dict[str, Any]]:
