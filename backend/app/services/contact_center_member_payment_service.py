@@ -27,6 +27,7 @@ from app.services.contact_center_payment_reference_service import (
     normalize_pin_key,
 )
 from app.services.marketing_phone import normalize_member_phone, normalize_phone
+from app.warehouse.services.socios_vencidos_episode_identity import unshadowed_legacy_or_identified
 from app.warehouse.services.socios_activos_snapshot_resolver import (
     resolve_latest_canonical_socios_activos_snapshot,
 )
@@ -120,7 +121,7 @@ def _expired_member_candidates(
     Name and PIN come from the expired roster. The historical CSV is identity
     evidence, not evidence that a member is currently expired.
     """
-    query = session.query(SociosVencidosCarteraORM)
+    query = session.query(SociosVencidosCarteraORM).filter(unshadowed_legacy_or_identified())
     if kind == "PIN":
         query = query.filter(SociosVencidosCarteraORM.pin == term)
     elif kind == "PHONE":
@@ -140,14 +141,14 @@ def _expired_member_candidates(
         ).limit(MAX_SOURCE_ROWS).all()
     )
 
-    candidates: dict[tuple[str, str], object] = {}
+    candidates: dict[tuple[str, str, str | None], object] = {}
     for row in raw_rows:
         if kind == "PHONE" and normalize_phone(row.telefono_raw) != term:
             continue
         key = (normalize_name_key(row.nombre), normalize_pin_key(row.pin))
         if not key[0] or not key[1]:
             continue
-        candidates.setdefault(key, row)
+        candidates.setdefault((*key, _valid_member_id(getattr(row, "id_socio", None))), row)
     if not candidates:
         return [], []
 
@@ -161,7 +162,7 @@ def _expired_member_candidates(
             tuple_(
                 ContactCenterPaymentReferenceRowORM.name_key,
                 ContactCenterPaymentReferenceRowORM.pin_key,
-            ).in_(list(candidates)),
+            ).in_(list({key[:2] for key in candidates})),
         ).all()
         for reference in reference_rows:
             key = (reference.name_key, reference.pin_key)
@@ -174,7 +175,10 @@ def _expired_member_candidates(
     verified: list[dict] = []
     unverified: list[dict] = []
     for key, row in candidates.items():
-        resolved_id = references.get(key)
+        resolved_id = references.get(key[:2])
+        # Never use a historical reference that contradicts the source ID.
+        if key[2] is not None and resolved_id != key[2]:
+            resolved_id = None
         payload = {
             "member_id": resolved_id,
             "name": str(row.nombre or "").strip() or "Sin nombre",

@@ -37,7 +37,7 @@ SUPPORTED_ROW_STORAGE_MODES = frozenset(
 _CARTERA_LOOKUP_BATCH_SIZE = 500
 
 _CARTERA_MUTABLE_FIELDS = (
-    "id_socio",
+    "pin",
     "sucursal_raw",
     "nombre",
     "genero",
@@ -419,7 +419,7 @@ def _upsert_cartera_rows(
         if existing is None:
             cartera_row = SociosVencidosCarteraORM(
                 sucursal_key=row["sucursal_key"],
-                pin=row["pin"],
+                id_socio=row["id_socio"],
                 fecha_vencimiento_date=row["fecha_vencimiento_date"],
                 first_seen_at=observed_at,
                 last_seen_at=observed_at,
@@ -458,56 +458,39 @@ def _upsert_cartera_rows(
 
 
 def _read_existing_cartera_rows(
-    *,
-    rows: list[dict[str, Any]],
-    session: Any,
-) -> dict[tuple[str, str, date], SociosVencidosCarteraORM]:
-    episode_keys = tuple(sorted({_cartera_episode_key(row) for row in rows}))
-    if not episode_keys:
-        return {}
-
-    existing_by_episode: dict[
-        tuple[str, str, date],
-        SociosVencidosCarteraORM,
-    ] = {}
-
-    for offset in range(
-        0,
-        len(episode_keys),
-        _CARTERA_LOOKUP_BATCH_SIZE,
-    ):
-        batch_keys = episode_keys[
-            offset : offset + _CARTERA_LOOKUP_BATCH_SIZE
-        ]
-
-        existing_rows = (
-            session.query(SociosVencidosCarteraORM)
-            .filter(
-                tuple_(
-                    SociosVencidosCarteraORM.sucursal_key,
-                    SociosVencidosCarteraORM.pin,
-                    SociosVencidosCarteraORM.fecha_vencimiento_date,
-                ).in_(batch_keys)
+    *, rows: list[dict[str, Any]], session: Any,
+) -> dict[tuple[str, str, str, date], SociosVencidosCarteraORM]:
+    # Typed identities are disjoint: a PIN is never evidence of an IdSocio.
+    keys = {_cartera_episode_key(row) for row in rows}
+    existing_by_episode = {}
+    model = SociosVencidosCarteraORM
+    for kind in ("member", "legacy"):
+        episode_keys = sorted(key[1:] for key in keys if key[0] == kind)
+        if not episode_keys:
+            continue
+        identity_column = model.id_socio if kind == "member" else model.pin
+        for offset in range(0, len(episode_keys), _CARTERA_LOOKUP_BATCH_SIZE):
+            batch_keys = episode_keys[offset:offset + _CARTERA_LOOKUP_BATCH_SIZE]
+            query = session.query(model).filter(
+                tuple_(model.sucursal_key, identity_column, model.fecha_vencimiento_date).in_(batch_keys)
             )
-            .all()
-        )
-
-        for row in existing_rows:
-            existing_by_episode[
-                (
-                    str(row.sucursal_key),
-                    str(row.pin),
-                    row.fecha_vencimiento_date,
-                )
-            ] = row
-
+            if kind == "legacy":
+                query = query.filter(model.id_socio.is_(None))
+            for row in query.order_by(model.id.asc()).with_for_update().all():
+                key = _cartera_episode_key({
+                    "sucursal_key": row.sucursal_key, "id_socio": row.id_socio,
+                    "pin": row.pin, "fecha_vencimiento_date": row.fecha_vencimiento_date,
+                })
+                existing_by_episode[key] = row
     return existing_by_episode
 
 
-def _cartera_episode_key(row: dict[str, Any]) -> tuple[str, str, date]:
+def _cartera_episode_key(row: dict[str, Any]) -> tuple[str, str, str, date]:
+    member = row.get("id_socio")
     return (
+        "member" if member is not None else "legacy",
         str(row["sucursal_key"]),
-        str(row["pin"]),
+        str(member if member is not None else row["pin"]),
         row["fecha_vencimiento_date"],
     )
 

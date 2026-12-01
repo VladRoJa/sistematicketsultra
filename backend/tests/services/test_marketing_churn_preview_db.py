@@ -112,6 +112,8 @@ def seed(session):
 def check_preview(url="sqlite:///:memory:"):
     with synthetic_session(url) as session:
         seed(session)
+        # Distinct known members can legitimately share a branch/PIN/date.
+        session.execute(sa.update(Episode.__table__).where(Episode.id == 2).values(pin="1"))
         result = preview_monthly_churn(business_date=TODAY, date_to=END, session=session)
         assert result["sources"]["kpi_snapshot_id"] == 1
         assert result["sources"]["current_active_snapshot_id"] == 2
@@ -423,3 +425,70 @@ def test_fresh_monthly_observations_and_preview_audit_postgresql():
         assert observed["evidence_type"] == "CHURN_PREVIEW_ONLY"
         assert observed["counts"]["cohorts_preview_ready"] == 1
         assert observed["counts"].get("recipients_submitted",0) == 0
+
+
+def test_member_episode_migration_and_reingest_postgresql(monkeypatch):
+    """Real PG16 DDL and repository: preserve PK/FK identities, disjoint member/legacy."""
+    import pytest
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from migrations.versions import svid113026_episode as migration
+    from app.warehouse.services import socios_vencidos_repository as repository
+    url = os.getenv("CHURN_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("Dedicated synthetic PostgreSQL CI connection required")
+    with synthetic_session(url) as session:
+        seed(session)
+        conn = session.connection()
+        for name in ("uq_sv_cartera_member_episode","uq_sv_cartera_legacy_episode","ix_sv_cartera_member_latest"):
+            conn.exec_driver_sql(f"DROP INDEX {name}")
+        conn.exec_driver_sql("ALTER TABLE socios_vencidos_cartera ADD CONSTRAINT uq_socios_vencidos_cartera_episode UNIQUE(sucursal_key,pin,fecha_vencimiento_date)")
+        conn.exec_driver_sql("CREATE TABLE synthetic_historical_reference (episode_id BIGINT REFERENCES socios_vencidos_cartera(id))")
+        conn.exec_driver_sql("INSERT INTO synthetic_historical_reference VALUES (1),(5)")
+        monkeypatch.setattr(migration,"op",Operations(MigrationContext.configure(conn)))
+        # Old schema permits same ID/date with different PIN; never silently merge it.
+        conn.exec_driver_sql("UPDATE socios_vencidos_cartera SET id_socio='1001' WHERE id=2")
+        with pytest.raises(RuntimeError,match="explicit reconciliation"):
+            migration.upgrade()
+        conn.exec_driver_sql("UPDATE socios_vencidos_cartera SET id_socio='1002' WHERE id=2")
+        migration.upgrade()
+        migration.downgrade()  # safe before any new collisions
+        migration.upgrade()
+        before = session.get(Episode,1)
+        legacy = session.get(Episode,5)
+        assert before.id_socio=="1001" and legacy.id_socio is None
+        # Existing episode 1 and a second verified person sharing its PIN/date.
+        def payload(member, pin, digest):
+            return repository._normalize_row({
+                "row_index":0,"pin":pin,"id_socio":member,"nombre":"Synthetic",
+                "edad_status":"MISSING","fecha_vencimiento_local":datetime(2026,11,29),
+                "fecha_vencimiento_date":END,"tarifa":"MENSUAL","sucursal_raw":"A",
+                "telefono_digits":"6861000020","adeudo":0,"row_hash":digest*64,
+            })
+        conn.exec_driver_sql("SELECT setval(pg_get_serial_sequence('socios_vencidos_cartera','id'),100)")
+        counts = repository._upsert_cartera_rows(snapshot_id=3,observed_at=NOW,
+            rows=[payload("1001","1","c"),payload("2001","1","d"),
+                  payload("2005","5","e")],session=session)
+        assert counts == {"inserted":2,"updated":1,"existing":0}
+        assert session.query(Episode).filter_by(sucursal_key="A",pin="1",fecha_vencimiento_date=END).count()==2
+        assert session.get(Episode,5).id_socio is None
+        assert conn.exec_driver_sql("SELECT episode_id FROM synthetic_historical_reference ORDER BY episode_id").scalars().all()==[1,5]
+        assert before.id==1 and before.id_socio=="1001"
+        from app.warehouse.services import socios_vencidos_current_status_resolver as resolver
+        from app.services.marketing_reactivation_candidate_query import build_latest_operational_episode_query
+        latest = build_latest_operational_episode_query(session=session,date_from=TODAY.replace(day=1),date_to=TODAY).all()
+        assert {r.id_socio for r in latest} >= {"1001","2001","2005"}
+        assert 5 not in {r.id for r in latest}
+        linked_status = resolver.resolve_socios_vencidos_rows_with_context(
+            vencidos_rows=[legacy],context=resolver.SociosVencidosCurrentStatusContext(2,TODAY.isoformat()),session=session)[0]
+        assert linked_status.status == resolver.STATUS_AMBIGUOUS and linked_status.active_id_socio is None
+        counts = repository._upsert_cartera_rows(snapshot_id=3,observed_at=NOW,
+            rows=[payload("2001","CHANGED","f")],session=session)
+        assert counts["updated"]==1
+        assert session.query(Episode).filter_by(id_socio="2001").one().pin=="CHANGED"
+        with pytest.raises(RuntimeError,match="without losing"):
+            migration.downgrade()
+        assert session.query(Episode).count()==10
+        # Database constraints, not just the Python lookup, reject duplicate identities.
+        with pytest.raises(sa.exc.IntegrityError), session.begin_nested():
+            conn.exec_driver_sql("UPDATE socios_vencidos_cartera SET id_socio='1001' WHERE id_socio='2001'")

@@ -7,7 +7,7 @@ from typing import Any
 import re
 import unicodedata
 
-from sqlalchemy import func
+from sqlalchemy import func, tuple_
 
 from app.extensions import db
 from app.models.warehouse import (
@@ -29,6 +29,7 @@ STATUS_AMBIGUOUS = "AMBIGUOUS"
 STATUS_IDENTIFIER_CONFLICT = "IDENTIFIER_CONFLICT"
 STATUS_NOT_FOUND = "NOT_FOUND"
 
+SIGNAL_MEMBER_ID = "member_id"
 SIGNAL_BRANCH_PIN = "branch_pin"
 SIGNAL_PHONE = "phone"
 SIGNAL_EMAIL = "email"
@@ -296,6 +297,33 @@ def _resolve_rows_against_activos_snapshot(
             vencidos_rows=batch,
             activos_rows=activos_rows,
         )
+        # Historical campaigns may still point directly at a legacy episode.
+        # Never attribute its recovery to a different member sharing that PIN.
+        legacy = {
+            (row.sucursal_key, row.pin): []
+            for row in batch
+            if isinstance(row, SociosVencidosCarteraORM) and row.id_socio is None
+        }
+        if legacy:
+            for row in batch:
+                if isinstance(row, SociosVencidosCarteraORM) and row.id_socio is None:
+                    legacy[(row.sucursal_key, row.pin)].append(int(row.id))
+            model = SociosVencidosCarteraORM
+            known = session.query(model.sucursal_key, model.pin).filter(
+                model.id_socio.isnot(None),
+                tuple_(model.sucursal_key, model.pin).in_(sorted(legacy)),
+            ).distinct().all()
+            ambiguous_ids = {episode_id for key in known for episode_id in legacy[tuple(key)]}
+            batch_rows = tuple(
+                SocioVencidoCurrentStatus(
+                    vencido_row_id=row.vencido_row_id, status=STATUS_AMBIGUOUS,
+                    active_id_socio=None,
+                    branch_pin_candidate_count=row.branch_pin_candidate_count,
+                    phone_candidate_count=row.phone_candidate_count,
+                    email_candidate_count=row.email_candidate_count,
+                ) if row.vencido_row_id in ambiguous_ids else row
+                for row in batch_rows
+            )
         resolved_rows.extend(batch_rows)
 
     rows = tuple(resolved_rows)
@@ -329,6 +357,10 @@ def _read_potential_active_matches(
             row_id = getattr(row, "id", None)
             rows_by_id[row_id if row_id is not None else id(row)] = row
 
+    if signals["member_ids"]:
+        collect(base_query.filter(
+            SociosActivosSnapshotRowORM.id_socio.in_(signals["member_ids"])
+        ).all())
     if signals["pins"]:
         collect(
             base_query.filter(
@@ -358,11 +390,15 @@ def _read_potential_active_matches(
 def _extract_vencido_batch_signals(
     vencidos_rows: list[Any] | tuple[Any, ...],
 ) -> dict[str, tuple[str, ...]]:
+    member_ids: set[str] = set()
     pins: set[str] = set()
     phone_mx10_values: set[str] = set()
     emails: set[str] = set()
 
     for row in vencidos_rows:
+        member_id = getattr(row, "id_socio", None)
+        if member_id:
+            member_ids.add(str(member_id))
         pin = _normalize_pin(getattr(row, "pin", None))
         if pin:
             pins.add(pin)
@@ -381,6 +417,7 @@ def _extract_vencido_batch_signals(
         for variant in (phone, f"52{phone}", f"521{phone}")
     }
     return {
+        "member_ids": tuple(sorted(member_ids)),
         "pins": tuple(sorted(pins)),
         "phone_variants": tuple(sorted(phone_variants)),
         "emails": tuple(sorted(emails)),
@@ -466,6 +503,7 @@ def _resolve_activos_snapshot(
 def _build_active_indexes(
     activos_rows: list[Any],
 ) -> dict[str, dict[Any, set[str]]]:
+    by_member: dict[str, set[str]] = defaultdict(set)
     by_branch_pin: dict[
         tuple[str, str],
         set[str],
@@ -522,6 +560,7 @@ def _build_active_indexes(
             )
         )
 
+        by_member[member_id].add(member_id)
         if branch and pin:
             by_branch_pin[
                 (branch, pin)
@@ -538,6 +577,7 @@ def _build_active_indexes(
             ].add(member_id)
 
     return {
+        SIGNAL_MEMBER_ID: by_member,
         SIGNAL_BRANCH_PIN: by_branch_pin,
         SIGNAL_PHONE: by_phone,
         SIGNAL_EMAIL: by_email,
@@ -652,6 +692,26 @@ def _resolve_vencido_row(
         )
     )
 
+    known_member = getattr(row, "id_socio", None)
+    if known_member:
+        known_member = str(known_member)
+        if known_member in indexes.get(SIGNAL_MEMBER_ID, {}):
+            return SocioVencidoCurrentStatus(
+                vencido_row_id=vencido_row_id, status=STATUS_ACTIVE_CONFIRMED,
+                active_id_socio=known_member, matched_signals=(SIGNAL_MEMBER_ID,),
+                branch_pin_candidate_count=candidate_counts[SIGNAL_BRANCH_PIN],
+                phone_candidate_count=candidate_counts[SIGNAL_PHONE],
+                email_candidate_count=candidate_counts[SIGNAL_EMAIL],
+            )
+        if any(candidate_sets.values()):
+            # No exact active ID: another member's signals are not a recovery.
+            return SocioVencidoCurrentStatus(
+                vencido_row_id=vencido_row_id, status=STATUS_IDENTIFIER_CONFLICT,
+                active_id_socio=None, matched_signals=(),
+                branch_pin_candidate_count=candidate_counts[SIGNAL_BRANCH_PIN],
+                phone_candidate_count=candidate_counts[SIGNAL_PHONE],
+                email_candidate_count=candidate_counts[SIGNAL_EMAIL],
+            )
     if len(unique_ids) > 1:
         return SocioVencidoCurrentStatus(
             vencido_row_id=vencido_row_id,

@@ -296,3 +296,49 @@ conservando RAW para investigar. El gate de frescura exige evidencia
 correcta; snapshots previos sin ella no se reutilizan. Los demas reportes
 y triggers mantienen su comportamiento. La correccion depende del
 comportamiento observado de Gasca; validar cada captura real antes de SEND.
+
+
+### Identidad de cartera con IdSocio
+
+Incidente snapshot 168 (15-21 nov): 3136 filas validas y 3135 episodios.
+Dos personas de CARROUSEL TJ compartian sucursal, PIN y fecha 19-nov,
+pero tenian IdSocio, tarifa y telefono diferentes. No son duplicados.
+Nueva unicidad parcial: sucursal + IdSocio + fecha si hay IdSocio;
+sucursal + PIN + fecha solo si IdSocio es NULL. No se promueven filas
+legacy por PIN, ni se borra o reasigna un PK o FK. El PIN es mutable
+para episodios identificados; una observacion sin ID nunca borra un ID
+verificado. Las filas legacy pueden coexistir con las identificadas.
+Para evitar atribuciones falsas, la seleccion operativa de Reactivacion,
+Audience V2 y Contact Center excluye legacy si existe una identidad
+conocida con la misma sucursal/PIN (cualquier fecha); permanece en
+historico. La consulta de estado para una referencia legacy existente
+devuelve AMBIGUOUS si comparte ese PIN con identidad conocida. Para un
+IdSocio conocido se busca el ID exacto en el snapshot activo, incluso
+con otro PIN/sucursal; coincidencias de otro ID no confirman recuperacion.
+Contact Center conserva su verificacion historica y rechaza un ID
+incompatible. No se reinterpreta evidencia congelada ni se corrigen
+historicos ya sobrescritos: requieren fuentes verificables.
+
+Migracion svid113026episode, desde churnseq113026. Revisar antes de
+desplegar: HEAD y revision, respaldo, conteo de claves duplicadas por
+(sucursal_key,id_socio,fecha_vencimiento_date) con id_socio no nulo.
+Si hay duplicados preexistentes, detener y reconciliar individualmente;
+no borrar ni fusionar automaticamente. Ventana de mantenimiento para
+actualizar juntos los procesos que escriben/leen cartera y despachan
+campanas (no dejar workers viejos con la restriccion relajada).
+La DDL tiene lock_timeout de 10 s; downgrade rechaza perdida de datos.
+No se necesita reescribir snapshot 168: volver a capturar la ventana
+15-21 con el nuevo repositorio y verificar los cinco rangos.
+Churn sigue OFF hasta validar y autorizar.
+
+
+QA local con pytest 8.3.5 aislado y SQLite: runner de Windows evita la
+factory Linux, pero usa ORM y servicios reales. El archivo antiguo
+test_marketing_reactivation_service.py dio 14 aprobadas y 5 fallidas
+tambien al ejecutar el mismo harness sobre origin/main 178c6e25:
+work_pending, derived_status, dos variantes page_phone_duplicate y
+summary_streams. Son fallos preexistentes y no se corrigen en este
+paquete; el archivo no formaba parte del CI de churn y no se incorpora.
+Se incorpora el contrato SQL de candidatos, resolucion de estado,
+audience, pagos Contact Center, y las pruebas de campanas de reactivacion.
+La DDL y sus guardas se validan en CI PostgreSQL aislado.

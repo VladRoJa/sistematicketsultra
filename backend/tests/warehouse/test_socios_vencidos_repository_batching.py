@@ -18,8 +18,16 @@ class _FakeQuery:
         self.batch_keys = ()
 
     def filter(self, batch_keys):
+        if batch_keys is None:
+            return self
         self.batch_keys = tuple(batch_keys)
         self.batches.append(self.batch_keys)
+        return self
+
+    def order_by(self, *args):
+        return self
+
+    def with_for_update(self):
         return self
 
     def all(self):
@@ -55,6 +63,8 @@ def _install_fake_sql(monkeypatch):
     fake_model = SimpleNamespace(
         sucursal_key=object(),
         pin=object(),
+        id_socio=SimpleNamespace(is_=lambda value: None),
+        id=SimpleNamespace(asc=lambda: None),
         fecha_vencimiento_date=object(),
     )
     monkeypatch.setattr(repository, "SociosVencidosCarteraORM", fake_model)
@@ -74,10 +84,11 @@ def test_read_existing_cartera_rows_batches_large_lookup(monkeypatch):
         for row in rows
     }
     store = {
-        key: SimpleNamespace(
-            sucursal_key=key[0],
-            pin=key[1],
-            fecha_vencimiento_date=key[2],
+        key[1:]: SimpleNamespace(
+            sucursal_key=key[1],
+            pin=key[2],
+            id_socio=None,
+            fecha_vencimiento_date=key[3],
         )
         for key in keys
     }
@@ -103,10 +114,11 @@ def test_read_existing_cartera_rows_deduplicates_before_batching(monkeypatch):
         for row in unique_rows
     }
     store = {
-        key: SimpleNamespace(
-            sucursal_key=key[0],
-            pin=key[1],
-            fecha_vencimiento_date=key[2],
+        key[1:]: SimpleNamespace(
+            sucursal_key=key[1],
+            pin=key[2],
+            id_socio=None,
+            fecha_vencimiento_date=key[3],
         )
         for key in keys
     }
