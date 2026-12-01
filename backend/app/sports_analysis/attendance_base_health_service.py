@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from math import ceil
 from statistics import median
 from time import perf_counter
@@ -87,10 +87,24 @@ BASE_HEALTH_ACTIVATION_STATUSES = {
 }
 
 MONTHLY_VISIT_BUCKETS = {
-    "MONTHLY_VISITS_0_2": "0 a 2 visitas",
-    "MONTHLY_VISITS_3_9": "3 a 9 visitas",
+    "MONTHLY_VISITS_0": "0 visitas",
+    "MONTHLY_VISITS_1_3": "1 a 3 visitas",
+    "MONTHLY_VISITS_4_9": "4 a 9 visitas",
     "MONTHLY_VISITS_10_PLUS": "10 o más visitas",
 }
+# Keep previously published detail/export filters valid.
+LEGACY_MONTHLY_VISIT_BUCKETS = {
+    "MONTHLY_VISITS_0_2": "0 a 2 visitas",
+    "MONTHLY_VISITS_3_9": "3 a 9 visitas",
+}
+MONTHLY_VISIT_DETAIL_BUCKETS = {**MONTHLY_VISIT_BUCKETS, **LEGACY_MONTHLY_VISIT_BUCKETS}
+RETENTION_BUCKETS = {
+    "RETENTION_CANDIDATE": "Candidatos a prevención",
+    "RETENTION_OBSERVATION": "En observación",
+}
+RETENTION_WINDOW_DAYS = 30
+RETENTION_MIN_ABSENCE_DAYS = 14
+RETENTION_MIN_MEMBERSHIP_DAYS = 30
 
 BASE_HEALTH_MEMBER_STATUSES = {
     BASE_HEALTH_STATUS_WITH_VISIT,
@@ -109,14 +123,16 @@ BASE_HEALTH_MEMBER_STATUSES = {
     BASE_HEALTH_STATUS_FREQUENCY_GTE_3,
     BASE_HEALTH_STATUS_OTHER_ACTIVE_ACCESS,
     *BASE_HEALTH_ACTIVATION_STATUSES,
-    *MONTHLY_VISIT_BUCKETS,
+    *MONTHLY_VISIT_DETAIL_BUCKETS,
+    *RETENTION_BUCKETS,
 }
 
 BASE_HEALTH_MEMBER_TITLES = {
     **{
         status: f"Socios con {label} en el mes"
-        for status, label in MONTHLY_VISIT_BUCKETS.items()
+        for status, label in MONTHLY_VISIT_DETAIL_BUCKETS.items()
     },
+    **RETENTION_BUCKETS,
     BASE_HEALTH_STATUS_WITH_VISIT: (
         "Socios con visita"
     ),
@@ -252,6 +268,23 @@ def attendance_base_health(
         )
         _record_timing(timings, "visitas_mes", monthly_started)
 
+    retention_start = date_to - timedelta(days=RETENTION_WINDOW_DAYS - 1)
+    retention_state = state
+    if date_from != retention_start:
+        if month_start == retention_start:
+            retention_state = monthly_state
+        else:
+            retention_started = perf_counter()
+            retention_state, _ = _build_state(
+                scope,
+                date_from=retention_start,
+                date_to=date_to,
+                branch_id=branch_id,
+                region_key=region_key,
+                include_historical_visits=False,
+            )
+            _record_timing(timings, "prevencion_desercion", retention_started)
+
     metrics_started = perf_counter()
     eligible_ids = set(state.eligible_members)
     with_visit_ids = (
@@ -322,6 +355,15 @@ def attendance_base_health(
             "date_to": date_to.isoformat(),
             "distribution": _monthly_visit_distribution(monthly_state, date_to),
         }
+    retention_risk = None
+    if retention_state.snapshot_dates:
+        retention_risk = {
+            "date_from": retention_start.isoformat(),
+            "date_to": date_to.isoformat(),
+            "min_absence_days": RETENTION_MIN_ABSENCE_DAYS,
+            "min_membership_days": RETENTION_MIN_MEMBERSHIP_DAYS,
+            "distribution": _retention_distribution(retention_state, date_to),
+        }
     _record_timing(
         timings,
         "metricas",
@@ -382,6 +424,7 @@ def attendance_base_health(
             frequency["distribution"]
         ),
         "monthly_visits": monthly_visits,
+        "retention_risk": retention_risk,
         "recency_distribution": (
             recency["distribution"]
         ),
@@ -470,9 +513,12 @@ def attendance_base_health_members(
         MAX_MEMBER_PAGE_SIZE,
     )
 
-    if normalized_status in MONTHLY_VISIT_BUCKETS:
+    if normalized_status in MONTHLY_VISIT_DETAIL_BUCKETS:
         _validate_date_range(date_from, date_to)
         date_from = date_to.replace(day=1)
+    elif normalized_status in RETENTION_BUCKETS:
+        _validate_date_range(date_from, date_to)
+        date_from = date_to - timedelta(days=RETENTION_WINDOW_DAYS - 1)
 
     state, _ = _build_state(
         scope,
@@ -587,9 +633,12 @@ def attendance_base_health_members_export(
             "tariff sólo aplica a otros accesos activos."
         )
 
-    if normalized_status in MONTHLY_VISIT_BUCKETS:
+    if normalized_status in MONTHLY_VISIT_DETAIL_BUCKETS:
         _validate_date_range(date_from, date_to)
         date_from = date_to.replace(day=1)
+    elif normalized_status in RETENTION_BUCKETS:
+        _validate_date_range(date_from, date_to)
+        date_from = date_to - timedelta(days=RETENTION_WINDOW_DAYS - 1)
 
     state, _ = _build_state(
         scope,
@@ -721,11 +770,18 @@ def _member_matches_detail_status(
     date_from: date,
     date_to: date,
 ) -> bool:
-    if status in MONTHLY_VISIT_BUCKETS:
-        return (
-            _member_is_active_on(member, date_to)
-            and _monthly_visit_status(state.member_visit_stats.get(member.id_socio)) == status
-        )
+    if status in MONTHLY_VISIT_DETAIL_BUCKETS:
+        stats = state.member_visit_stats.get(member.id_socio)
+        count = stats.visit_count if stats else 0
+        if status == "MONTHLY_VISITS_0_2":
+            matches = 0 <= count <= 2
+        elif status == "MONTHLY_VISITS_3_9":
+            matches = 3 <= count <= 9
+        else:
+            matches = _monthly_visit_status(stats) == status
+        return _member_is_active_on(member, date_to) and matches
+    if status in RETENTION_BUCKETS:
+        return _retention_status(state, member, date_to) == status
 
     has_visit = (
         member.id_socio
@@ -2031,11 +2087,47 @@ def _serialize_member_export(
 
 def _monthly_visit_status(visit_stats: _MemberVisitStats | None) -> str:
     visit_count = visit_stats.visit_count if visit_stats is not None else 0
-    if visit_count <= 2:
-        return "MONTHLY_VISITS_0_2"
+    if visit_count == 0:
+        return "MONTHLY_VISITS_0"
+    if visit_count <= 3:
+        return "MONTHLY_VISITS_1_3"
     if visit_count <= 9:
-        return "MONTHLY_VISITS_3_9"
+        return "MONTHLY_VISITS_4_9"
     return "MONTHLY_VISITS_10_PLUS"
+
+
+def _retention_status(
+    state: _BaseHealthState, member: _EligibleMember, cutoff: date,
+) -> str | None:
+    stats = state.member_visit_stats.get(member.id_socio)
+    if not _member_is_active_on(member, cutoff) or not stats or not 1 <= stats.visit_count <= 3:
+        return None
+    if (
+        member.member_since is not None
+        and (cutoff - member.member_since).days >= RETENTION_MIN_MEMBERSHIP_DAYS
+        and member.member_since <= stats.last_visit_date <= cutoff
+        and (cutoff - stats.last_visit_date).days >= RETENTION_MIN_ABSENCE_DAYS
+    ):
+        return "RETENTION_CANDIDATE"
+    return "RETENTION_OBSERVATION"
+
+
+def _retention_distribution(state: _BaseHealthState, cutoff: date) -> list[dict[str, Any]]:
+    counts = dict.fromkeys(RETENTION_BUCKETS, 0)
+    for member in state.eligible_members.values():
+        status = _retention_status(state, member, cutoff)
+        if status is not None:
+            counts[status] += 1
+    total = sum(counts.values())
+    return [
+        {
+            "key": status,
+            "label": label,
+            "count": counts[status],
+            "pct": round(counts[status] * 100 / total, 1) if total else 0.0,
+        }
+        for status, label in RETENTION_BUCKETS.items()
+    ]
 
 
 def _monthly_visit_distribution(

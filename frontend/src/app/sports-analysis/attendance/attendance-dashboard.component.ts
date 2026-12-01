@@ -28,6 +28,7 @@ import {
   AttendanceDetailRequest,
   AttendanceInterval,
   AttendanceMonthlyVisitStatus,
+  AttendanceRetentionStatus,
   AttendanceTypeDistribution,
 } from './attendance.models';
 import { AttendanceBaseHealthDetailDialogComponent } from './attendance-base-health-detail-dialog.component';
@@ -142,8 +143,9 @@ export class AttendanceDashboardComponent implements OnInit {
   showAllOtherActiveAccessTariffs = false;
 
   readonly monthlyVisitActions: Record<AttendanceMonthlyVisitStatus, string> = {
-    MONTHLY_VISITS_0_2: 'Prevenir deserción',
-    MONTHLY_VISITS_3_9: 'Dar seguimiento',
+    MONTHLY_VISITS_0: 'Recuperar el hábito',
+    MONTHLY_VISITS_1_3: 'Baja asistencia',
+    MONTHLY_VISITS_4_9: 'Reforzar el hábito',
     MONTHLY_VISITS_10_PLUS: 'Felicitar por su constancia',
   };
 
@@ -535,6 +537,13 @@ export class AttendanceDashboardComponent implements OnInit {
     const monthlyVisits = this.baseHealth?.monthly_visits;
     if (monthlyVisits) {
       this.openBaseHealthDetail(status, undefined, monthlyVisits.date_from);
+    }
+  }
+
+  openRetentionDetail(status: AttendanceRetentionStatus): void {
+    const risk = this.baseHealth?.retention_risk;
+    if (risk) {
+      this.openBaseHealthDetail(status, undefined, risk.date_from);
     }
   }
 
