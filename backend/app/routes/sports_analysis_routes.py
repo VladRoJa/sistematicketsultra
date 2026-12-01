@@ -67,6 +67,7 @@ SERVER_TIMING_ORDER = (
     "hist_q7",
     "hist_q8",
     "visitas_mes",
+    "prevencion_desercion",
     "cohorte",
     "serializacion",
     "metricas",

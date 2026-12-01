@@ -161,8 +161,9 @@ export interface AttendanceBaseHealthDistributionBucket {
 }
 
 export type AttendanceMonthlyVisitStatus =
-  | 'MONTHLY_VISITS_0_2'
-  | 'MONTHLY_VISITS_3_9'
+  | 'MONTHLY_VISITS_0'
+  | 'MONTHLY_VISITS_1_3'
+  | 'MONTHLY_VISITS_4_9'
   | 'MONTHLY_VISITS_10_PLUS';
 
 export interface AttendanceMonthlyVisits {
@@ -171,6 +172,16 @@ export interface AttendanceMonthlyVisits {
   distribution: (AttendanceBaseHealthDistributionBucket & {
     key: AttendanceMonthlyVisitStatus;
   })[];
+}
+
+export type AttendanceRetentionStatus = 'RETENTION_CANDIDATE' | 'RETENTION_OBSERVATION';
+
+export interface AttendanceRetentionRisk {
+  date_from: string;
+  date_to: string;
+  min_absence_days: number;
+  min_membership_days: number;
+  distribution: (AttendanceBaseHealthDistributionBucket & { key: AttendanceRetentionStatus })[];
 }
 
 export interface AttendanceBaseHealthActivation {
@@ -205,6 +216,7 @@ export interface AttendanceBaseHealth {
   summary: AttendanceBaseHealthSummary;
   frequency_distribution: AttendanceBaseHealthDistributionBucket[];
   monthly_visits?: AttendanceMonthlyVisits | null;
+  retention_risk?: AttendanceRetentionRisk | null;
   recency_distribution: AttendanceBaseHealthDistributionBucket[];
   activation: AttendanceBaseHealthActivation;
   other_active_accesses: AttendanceBaseHealthOtherAccesses;
@@ -213,6 +225,7 @@ export interface AttendanceBaseHealth {
 
 export type AttendanceBaseHealthMemberStatus =
   | AttendanceMonthlyVisitStatus
+  | AttendanceRetentionStatus
   | 'WITH_VISIT'
   | 'WITHOUT_VISIT'
   | 'FOLLOW_UP'

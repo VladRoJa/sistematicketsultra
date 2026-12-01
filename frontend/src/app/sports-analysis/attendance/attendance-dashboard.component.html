@@ -543,13 +543,33 @@
           </div>
         </div>
 
-        <div class="activation-grid">
+        <div class="activation-grid monthly-visits-grid">
           <button
             type="button"
             class="activation-item"
             *ngFor="let bucket of monthlyVisits.distribution"
             (click)="openMonthlyVisitsDetail(bucket.key)">
             <span>{{ bucket.label }} · {{ monthlyVisitActions[bucket.key] }}</span>
+            <strong>{{ formatNumber(bucket.count) }}</strong>
+            <small>{{ formatPercent(bucket.pct) }} · Ver socios</small>
+          </button>
+        </div>
+      </mat-card>
+
+      <mat-card class="panel monthly-visits-panel" *ngIf="baseHealth.retention_risk as risk">
+        <div class="panel-heading">
+          <div>
+            <h2>Prevención de deserción</h2>
+            <small>{{ formatDate(risk.date_from) }} al {{ formatDate(risk.date_to) }}
+              · Socios vigentes con 1 a 3 visitas · Evaluación preliminar, sin envíos</small>
+          </div>
+        </div>
+        <small>Candidatos: al menos {{ risk.min_absence_days }} días sin venir y
+          {{ risk.min_membership_days }} días desde el alta. Los demás quedan en observación.</small>
+        <div class="activation-grid retention-grid">
+          <button type="button" class="activation-item"
+            *ngFor="let bucket of risk.distribution" (click)="openRetentionDetail(bucket.key)">
+            <span>{{ bucket.label }}</span>
             <strong>{{ formatNumber(bucket.count) }}</strong>
             <small>{{ formatPercent(bucket.pct) }} · Ver socios</small>
           </button>

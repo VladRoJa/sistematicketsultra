@@ -1169,7 +1169,7 @@ def test_monthly_visit_groups_match_summary_detail_and_excel(monkeypatch):
     month_start = date(2026, 9, 1)
     cutoff = date(2026, 9, 25)
     selected_start = date(2026, 8, 15)
-    visits = (0, 2, 3, 9, 10, 11)
+    visits = (0, 1, 2, 3, 4, 9, 10, 11)
     members = {
         str(count): _member(str(count), phone=f"68655501{count:02d}")
         for count in visits
@@ -1204,12 +1204,13 @@ def test_monthly_visit_groups_match_summary_detail_and_excel(monkeypatch):
     result = health.attendance_base_health(_scope(), **filters)
     monthly = result["monthly_visits"]
 
-    assert requested_starts == [selected_start, month_start]
+    assert requested_starts == [selected_start, month_start, date(2026, 8, 27)]
     assert monthly["date_from"] == "2026-09-01"
     assert monthly["date_to"] == "2026-09-25"
     groups = {
-        "MONTHLY_VISITS_0_2": {0, 2},
-        "MONTHLY_VISITS_3_9": {3, 9},
+        "MONTHLY_VISITS_0": {0},
+        "MONTHLY_VISITS_1_3": {1, 2, 3},
+        "MONTHLY_VISITS_4_9": {4, 9},
         "MONTHLY_VISITS_10_PLUS": {10, 11},
     }
     assert [bucket["key"] for bucket in monthly["distribution"]] == list(groups)
@@ -1217,8 +1218,8 @@ def test_monthly_visit_groups_match_summary_detail_and_excel(monkeypatch):
         status = bucket["key"]
         expected = groups[status]
         detail = health.attendance_base_health_members(_scope(), status=status, **filters)
-        assert detail["count"] == bucket["count"] == 2
-        assert bucket["pct"] == 33.3
+        assert detail["count"] == bucket["count"] == len(expected)
+        assert bucket["pct"] == round(len(expected) * 100 / len(visits), 1)
         assert {row["visit_count"] for row in detail["rows"]} == expected
 
         output, filename = health.attendance_base_health_members_export(
@@ -1234,7 +1235,11 @@ def test_monthly_visit_groups_match_summary_detail_and_excel(monkeypatch):
             f"68655501{count:02d}" for count in expected
         }
 
-    assert requested_starts == [selected_start, month_start] + [month_start] * 6
+    assert requested_starts == [selected_start, month_start, date(2026, 8, 27)] + [month_start] * 8
+    for status, expected in {"MONTHLY_VISITS_0_2": {0, 1, 2},
+                             "MONTHLY_VISITS_3_9": {3, 4, 9}}.items():
+        detail = health.attendance_base_health_members(_scope(), status=status, **filters)
+        assert {row["visit_count"] for row in detail["rows"]} == expected
 
 
 def test_other_active_access_export_includes_tariff_and_phone(
@@ -1705,3 +1710,51 @@ def test_historical_identity_deduplicates_keys_and_preserves_signup_date(
     )
     assert identity_calls == [{(first.pin, first.member_since), (second.pin, second.member_since)}]
     assert result == {"100": date(2026, 8, 31), "200": date(2026, 7, 1)}
+
+
+def test_retention_risk_rolling_window_summary_detail_and_export(monkeypatch):
+    cutoff = date(2026, 11, 15)
+    start = date(2026, 10, 17)
+    counts = {"1": 1, "2": 3, "3": 2, "4": 2, "5": 0, "6": 4, "7": 1, "8": 1}
+    members = {key: _member(key) for key in counts}
+    members["1"] = _member("1", member_since=date(2026, 10, 16))
+    members["4"] = _member("4", member_since=date(2026, 10, 25))
+    members["7"] = _member("7", expiration_date=date(2026, 11, 14))
+    members["8"] = _member("8", member_since=None)
+    last = {"1": date(2026, 11, 1), "2": date(2026, 10, 20),
+            "3": date(2026, 11, 2), "4": date(2026, 10, 30)}
+    state = replace(
+        _state(), eligible_members=members, snapshot_dates=(cutoff,),
+        visited_member_ids=frozenset(k for k, n in counts.items() if n),
+        member_visit_stats={
+            k: health._MemberVisitStats(n, last.get(k, date(2026, 11, 1)),
+                                        last.get(k, date(2026, 11, 1)))
+            for k, n in counts.items() if n
+        },
+    )
+    seen = []
+
+    def build_state(_scope, *, date_from, date_to, **kwargs):
+        seen.append(date_from)
+        assert date_to == cutoff
+        return state, (1,)
+
+    monkeypatch.setattr(health, "_build_state", build_state)
+    filters = dict(date_from=cutoff.replace(day=1), date_to=cutoff, branch_id=1, region_key=None)
+    risk = health.attendance_base_health(_scope(), **filters)["retention_risk"]
+    assert risk["date_from"] == start.isoformat()
+    assert risk["date_to"] == cutoff.isoformat()
+    expected = {"RETENTION_CANDIDATE": {"1", "2"}, "RETENTION_OBSERVATION": {"3", "4", "8"}}
+    for bucket in risk["distribution"]:
+        status = bucket["key"]
+        detail = health.attendance_base_health_members(_scope(), status=status, **filters)
+        assert detail["count"] == bucket["count"] == len(expected[status])
+        assert {row["id_socio"] for row in detail["rows"]} == expected[status]
+        output, filename = health.attendance_base_health_members_export(_scope(), status=status, **filters)
+        with output:
+            workbook = load_workbook(output)
+            header, *rows = workbook.active.values
+            workbook.close()
+        assert filename.endswith("2026-10-17_2026-11-15.xlsx")
+        assert len(rows) == len(expected[status])
+    assert seen == [cutoff.replace(day=1), start] + [start] * 4
