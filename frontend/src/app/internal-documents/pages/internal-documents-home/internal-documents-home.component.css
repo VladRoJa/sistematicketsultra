@@ -1890,68 +1890,35 @@ dd {
     width: 100%;
   }
 }
-/* Department libraries reuse the existing discovery panel and document list. */
-.discovery-mode {
+/* Compact library selector; optional type shortcuts stay collapsed. */
+.compact-library-navigation { padding: 12px 18px; }
+.library-navigation-row {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  align-self: flex-start;
-  padding: 3px;
-  background: #f3f4f6;
-  border: 1px solid #e5e7eb;
-  border-radius: 10px;
-}
-.discovery-mode button {
-  padding: 8px 12px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: #374151;
-  font: inherit;
-  font-weight: 700;
-  cursor: pointer;
-}
-.discovery-mode button.active {
-  background: #fff;
-  border-color: #e54525;
-  color: #a32c16;
-}
-.department-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
-  gap: 10px;
-}
-.department-grid .department-card {
-  min-height: 80px;
-  padding: 10px;
-  gap: 8px;
-  flex-direction: row;
-  align-items: center;
-  justify-content: flex-start;
-  text-align: left;
-}
-.department-card .discovery-icon { flex-shrink: 0; }
-.department-card .discovery-title { font-size: 13px; overflow-wrap: anywhere; }
-.department-context, .department-load-error {
-  display: flex;
-  align-items: center;
+  align-items: end;
   justify-content: space-between;
+  gap: 12px;
+}
+.library-department-field { flex: 0 1 340px; min-width: 0; }
+.library-department-field select { width: 100%; }
+.library-navigation-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.library-navigation-note { margin: 8px 0 0; color: #4b5563; font-size: 12px; }
+.library-type-access { margin-top: 12px; }
+.department-load-error {
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-  margin-top: 12px;
+  margin-top: 8px;
 }
 .department-editor { margin-top: 12px; }
 .department-editor button { align-self: flex-start; }
-.discovery-mode button:focus-visible, .department-card:focus-visible {
-  outline: 2px solid #e54525;
-  outline-offset: 2px;
-}
 @media (max-width: 760px) {
-  .discovery-heading { flex-direction: column; gap: 8px; }
-  .department-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .department-grid .department-card { min-height: 70px; }
-}
-@media (max-width: 360px) {
-  .department-grid { grid-template-columns: 1fr; }
+  .library-department-field { flex: 1 1 100%; }
+  .library-navigation-actions { width: 100%; }
 }

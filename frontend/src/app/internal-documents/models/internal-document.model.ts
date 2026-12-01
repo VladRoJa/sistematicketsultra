@@ -271,6 +271,7 @@ export interface InternalDocumentListFilters {
   status?: InternalDocumentStatus | 'ALL' | null;
   owner_department_id?: number | null;
   is_sensitive?: boolean | null;
+  include_department_counts?: boolean;
 
   period?: InternalDocumentPeriodFilter | null;
   date_from?: string | null;
@@ -284,6 +285,7 @@ export interface InternalDocumentListFilters {
 }
 
 export interface InternalDocumentListResponse {
+  department_counts?: Array<{ department_id: number | null; count: number }>;
   offset?: number;
   limit?: number;
   returned?: number;
