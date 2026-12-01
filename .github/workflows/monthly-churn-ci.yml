@@ -15,6 +15,13 @@ on:
       - 'backend/app/models/warehouse.py'
       - 'backend/app/models/marketing.py'
       - 'backend/migrations/versions/churnseq113026_contact.py'
+      - 'backend/migrations/versions/svid113026_episode.py'
+      - 'backend/app/services/marketing_reactivation_candidate_query.py'
+      - 'backend/app/services/marketing_campaign_v2_audience_service.py'
+      - 'backend/app/services/contact_center_member_payment_service.py'
+      - 'backend/tests/services/test_marketing_reactivation_candidate_query.py'
+      - 'backend/tests/marketing/test_marketing_campaign_v2_audience_service.py'
+      - 'backend/tests/contact_center/test_contact_center_member_payments.py'
       - 'backend/app/warehouse/services/socios_vencidos*'
       - 'backend/app/warehouse/services/gasca_single_report_runner_impl.py'
       - 'backend/tests/warehouse/test_gasca_single_report_runner_socios_vencidos.py'
@@ -85,4 +92,9 @@ jobs:
             tests/warehouse/test_socios_vencidos_repository.py \
             tests/warehouse/test_socios_vencidos_cartera.py \
             tests/warehouse/test_socios_vencidos_ingestion_service.py \
-            tests/warehouse/test_socios_vencidos_repository_batching.py
+            tests/warehouse/test_socios_vencidos_repository_batching.py \
+            tests/warehouse/test_socios_vencidos_current_status_resolver.py \
+            tests/services/test_marketing_reactivation_candidate_query.py \
+            tests/services/test_marketing_reactivation_campaign_service.py \
+            tests/marketing/test_marketing_campaign_v2_audience_service.py \
+            tests/contact_center/test_contact_center_member_payments.py

@@ -12,6 +12,9 @@ from sqlalchemy.orm import aliased
 
 from app.models import MarketingReactivationTariffORM
 from app.models.warehouse import SociosVencidosCarteraORM
+from app.warehouse.services.socios_vencidos_episode_identity import (
+    same_operational_member, unshadowed_legacy_or_identified,
+)
 
 
 DEFAULT_PAGE = 1
@@ -79,9 +82,7 @@ def build_latest_operational_episode_query(
     newer_episode_exists = (
         session.query(newer_episode.id)
         .filter(
-            newer_episode.sucursal_key
-            == SociosVencidosCarteraORM.sucursal_key,
-            newer_episode.pin == SociosVencidosCarteraORM.pin,
+            same_operational_member(newer_episode, SociosVencidosCarteraORM),
             or_(
                 newer_episode.fecha_vencimiento_date
                 > SociosVencidosCarteraORM.fecha_vencimiento_date,
@@ -102,6 +103,7 @@ def build_latest_operational_episode_query(
             date_to,
         ),
         ~newer_episode_exists,
+        unshadowed_legacy_or_identified(),
     )
     if allowed_sucursal_keys is not None:
         query = query.filter(

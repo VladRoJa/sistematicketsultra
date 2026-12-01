@@ -1178,11 +1178,21 @@ class SociosVencidosCarteraORM(db.Model):
             "first_seen_at <= last_seen_at",
             name="ck_socios_vencidos_cartera_seen_range",
         ),
-        db.UniqueConstraint(
-            "sucursal_key",
-            "pin",
-            "fecha_vencimiento_date",
-            name="uq_socios_vencidos_cartera_episode",
+        db.Index(
+            "uq_sv_cartera_member_episode", "sucursal_key", "id_socio",
+            "fecha_vencimiento_date", unique=True,
+            postgresql_where=db.text("id_socio IS NOT NULL"),
+            sqlite_where=db.text("id_socio IS NOT NULL"),
+        ),
+        db.Index(
+            "uq_sv_cartera_legacy_episode", "sucursal_key", "pin",
+            "fecha_vencimiento_date", unique=True,
+            postgresql_where=db.text("id_socio IS NULL"),
+            sqlite_where=db.text("id_socio IS NULL"),
+        ),
+        db.Index(
+            "ix_sv_cartera_member_latest", "sucursal_key", "id_socio",
+            fecha_vencimiento_date.desc(), id.desc(),
         ),
         db.Index(
             "ix_socios_vencidos_cartera_expiration_date",

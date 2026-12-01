@@ -417,3 +417,14 @@ def test_operator_search_returns_only_expected_fields(monkeypatch):
         assert status == 200
         assert response.json["count"] == 1
         assert response.json["rows"][0]["member_id"] == "12"
+
+
+def test_known_expired_id_never_gets_other_members_historical_payment_link():
+    row = SimpleNamespace(id=1,id_socio="111",nombre="ANA GARCIA",pin="789",
+                          sucursal_raw="A",telefono_raw="6861234567")
+    ref = SimpleNamespace(name_key="ANA GARCIA",pin_key="789",member_id="222")
+    batch = SimpleNamespace(id=11,cutoff_date=date(2026,10,31))
+    verified, unverified = payments._expired_member_candidates(
+        "789","PIN",session=_Session([],[],expired=[row],reference=[ref],batch=batch))
+    assert verified == []
+    assert len(unverified)==1 and unverified[0]["payment_url"] is None

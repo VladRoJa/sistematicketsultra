@@ -67,7 +67,7 @@ class _FakeSession:
         self.flush_calls = 0
 
     def add(self, value):
-        key = (value.sucursal_key, value.pin, value.fecha_vencimiento_date)
+        key = repository._cartera_episode_key(vars(value))
         self.store[key] = value
 
     def flush(self):
@@ -191,16 +191,17 @@ def test_same_pin_other_branch_or_expiration_creates_new_episode(cartera_store):
 
 
 def test_model_has_real_episode_unique_and_required_indexes():
-    episode_unique = next(
-        constraint
-        for constraint in SociosVencidosCarteraORM.__table__.constraints
-        if constraint.name == "uq_socios_vencidos_cartera_episode"
-    )
-    assert tuple(column.name for column in episode_unique.columns) == (
-        "sucursal_key",
-        "pin",
-        "fecha_vencimiento_date",
-    )
+    indexes = {index.name: index for index in SociosVencidosCarteraORM.__table__.indexes}
+    for name, identity, predicate in (
+        ("uq_sv_cartera_member_episode", "id_socio", "id_socio is not null"),
+        ("uq_sv_cartera_legacy_episode", "pin", "id_socio is null"),
+    ):
+        index = indexes[name]
+        assert index.unique
+        assert tuple(column.name for column in index.columns) == (
+            "sucursal_key", identity, "fecha_vencimiento_date",
+        )
+        assert predicate in str(CreateIndex(index).compile(dialect=postgresql.dialect())).lower()
     index_names = {index.name for index in SociosVencidosCarteraORM.__table__.indexes}
     assert {
         "ix_socios_vencidos_cartera_expiration_date",
@@ -663,23 +664,29 @@ def test_current_status_period_filters_cartera_in_sql(monkeypatch):
     assert result.total_rows == 1
     assert result.status_counts["ACTIVE_CONFIRMED"] == 1
 
-def test_member_id_updates_latest_episode_and_not_older_observation(cartera_store):
+def test_distinct_members_sharing_pin_do_not_overwrite_legacy_or_each_other(cartera_store):
     session = _FakeSession(cartera_store)
     observed = datetime(2026, 8, 24, tzinfo=timezone.utc)
-    repository._upsert_cartera_rows(
-        snapshot_id=1, observed_at=observed, rows=[_row()], session=session,
-    )
-    result = repository._upsert_cartera_rows(
-        snapshot_id=2, observed_at=datetime(2026, 8, 25, tzinfo=timezone.utc),
-        rows=[_row(id_socio="30311", row_hash="b" * 64)], session=session,
-    )
-    stored = next(iter(cartera_store.values()))
-    assert result["updated"] == 1
-    assert stored.id_socio == "30311"
-    assert stored.pin == "12345"
-    repository._upsert_cartera_rows(
-        snapshot_id=1, observed_at=observed,
-        rows=[_row(id_socio="123", row_hash="c" * 64)], session=session,
-    )
-    assert stored.id_socio == "30311"
-    assert len(cartera_store) == 1
+    repository._upsert_cartera_rows(snapshot_id=1, observed_at=observed,
+        rows=[_row()], session=session)
+    legacy = next(iter(cartera_store.values()))
+    later = datetime(2026, 8, 25, tzinfo=timezone.utc)
+    result = repository._upsert_cartera_rows(snapshot_id=2, observed_at=later,
+        rows=[_row(id_socio="30311", row_hash="b"*64),
+              _row(id_socio="123", row_hash="c"*64)], session=session)
+    assert result["inserted"] == 2
+    assert len(cartera_store) == 3
+    assert legacy.id_socio is None and legacy.last_source_snapshot_id == 1
+    first = next(row for row in cartera_store.values() if row.id_socio == "30311")
+    second = next(row for row in cartera_store.values() if row.id_socio == "123")
+    repository._upsert_cartera_rows(snapshot_id=3, observed_at=later,
+        rows=[{**_row(id_socio="30311", row_hash="d"*64), "pin":"98765"}], session=session)
+    assert first.pin == "98765" and first.last_source_snapshot_id == 3
+    assert second.pin == "12345" and second.last_source_snapshot_id == 2
+    repository._upsert_cartera_rows(snapshot_id=1, observed_at=observed,
+        rows=[_row(id_socio="30311", row_hash="e"*64)], session=session)
+    assert first.pin == "98765" and first.last_source_snapshot_id == 3
+    repository._upsert_cartera_rows(snapshot_id=4, observed_at=later,
+        rows=[_row(row_hash="f"*64)], session=session)
+    assert first.id_socio == "30311" and second.id_socio == "123"
+    assert legacy.id_socio is None and legacy.last_source_snapshot_id == 4

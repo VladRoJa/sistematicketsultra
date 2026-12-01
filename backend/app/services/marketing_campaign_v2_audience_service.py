@@ -11,6 +11,7 @@ from app.models.marketing import (
     MarketingCampaignV2TariffORM,
     MarketingCampaignV2TariffOverrideORM,
 )
+from app.warehouse.services.socios_vencidos_episode_identity import unshadowed_legacy_or_identified
 from app.models.warehouse import (
     SociosActivosSnapshotRowORM,
     SociosVencidosCarteraORM,
@@ -1565,7 +1566,10 @@ def _load_expired_source(
 ) -> _SourceLoadResult:
     rows = (
         session.query(SociosVencidosCarteraORM)
-        .filter(SociosVencidosCarteraORM.fecha_vencimiento_date.between(date_from, date_to))
+        .filter(
+            SociosVencidosCarteraORM.fecha_vencimiento_date.between(date_from, date_to),
+            unshadowed_legacy_or_identified(),
+        )
         .order_by(
             SociosVencidosCarteraORM.fecha_vencimiento_date.asc(),
             SociosVencidosCarteraORM.id.asc(),
@@ -1697,6 +1701,7 @@ def _expired_candidate(
         source_ref_id=int(getattr(row, "id")),
         phone_raw=phone_raw or phone_digits,
         phone_mx10=phone_mx10,
+        member_id=_optional_text(getattr(row, "id_socio", None)),
         member_pin=_optional_text(getattr(row, "pin", None)),
         member_name=_optional_text(getattr(row, "nombre", None)),
         sucursal=sucursal,

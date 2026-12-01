@@ -21,7 +21,7 @@ def _session_with_rows(rows):
             CREATE TABLE socios_vencidos_cartera (
                 id INTEGER PRIMARY KEY,
                 sucursal_raw VARCHAR(255), sucursal_key VARCHAR(255),
-                pin VARCHAR(64), nombre VARCHAR(255), genero VARCHAR(50),
+                pin VARCHAR(64), id_socio VARCHAR(64), nombre VARCHAR(255), genero VARCHAR(50),
                 edad_raw INTEGER, edad INTEGER, edad_status VARCHAR(32),
                 fecha_vencimiento_local DATETIME,
                 fecha_vencimiento_date DATE,
@@ -37,20 +37,21 @@ def _session_with_rows(rows):
             connection.execute(
                 text("""
                     INSERT INTO socios_vencidos_cartera (
-                        id, sucursal_raw, sucursal_key, pin, nombre,
+                        id, sucursal_raw, sucursal_key, pin, id_socio, nombre,
                         fecha_vencimiento_date
-                    ) VALUES (:id, :branch, :branch, :pin, :name, :expiration)
+                    ) VALUES (:id, :branch, :branch, :pin, :member, :name, :expiration)
                 """),
                 row,
             )
     return Session(engine)
 
 
-def _row(row_id, branch, pin, expiration):
+def _row(row_id, branch, pin, expiration, member=None):
     return {
         "id": row_id,
         "branch": branch,
         "pin": pin,
+        "member": member,
         "name": f"Socio {row_id}",
         "expiration": expiration,
     }
@@ -252,3 +253,17 @@ def test_phone_variant_filter_matches_mx10_52_and_521_forms():
     assert "6861234567" in sql
     assert "526861234567" in sql
     assert "5216861234567" in sql
+
+def test_identified_members_same_pin_and_legacy_shadow():
+    session = _session_with_rows([
+        _row(1, "TEC", "123", "2026-07-01", "1001"),
+        _row(2, "TEC", "123", "2026-07-01", "1002"),
+        _row(3, "TEC", "123", "2026-08-01"),
+        _row(4, "TEC", "456", "2026-08-01", "1001"),
+        _row(5, "TEC", "789", "2026-08-01"),
+    ])
+    rows = build_latest_operational_episode_query(
+        session=session, date_from=date(2026,1,1), date_to=date(2026,12,31),
+    ).all()
+    assert {row.id for row in rows} == {2,4,5}
+    assert session.execute(text("SELECT count(*) FROM socios_vencidos_cartera")).scalar() == 5

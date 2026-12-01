@@ -472,3 +472,24 @@ def test_no_candidates_is_not_found():
         == resolver.STATUS_NOT_FOUND
     )
     assert result.active_id_socio is None
+
+
+def test_exact_id_is_authoritative_despite_changed_pin_and_branch():
+    row = _expired(pin="100")
+    row.id_socio = "111"
+    result, session = _resolve_directed(row, [
+        _active(id_socio="111", branch="OTHER", pin="999"),
+        _active(id_socio="222", pin="100"),
+    ])
+    assert result.status == resolver.STATUS_ACTIVE_CONFIRMED
+    assert result.active_id_socio == "111"
+    assert result.matched_signals == (resolver.SIGNAL_MEMBER_ID,)
+    assert any("id_socio" in str(criterion) for criterion in session.query_value.criteria)
+
+
+def test_same_pin_different_known_id_is_not_recovery():
+    row = _expired(pin="100")
+    row.id_socio = "111"
+    result, _ = _resolve_directed(row, [_active(id_socio="222",pin="100")])
+    assert result.status == resolver.STATUS_IDENTIFIER_CONFLICT
+    assert result.active_id_socio is None
