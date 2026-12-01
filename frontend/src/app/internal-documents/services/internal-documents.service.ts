@@ -72,6 +72,10 @@ export class InternalDocumentsService {
       );
     }
 
+    if (filters.include_department_counts) {
+      params = params.set('include_department_counts', 'true');
+    }
+
     if (filters.is_sensitive !== undefined && filters.is_sensitive !== null) {
       params = params.set('is_sensitive', String(filters.is_sensitive));
     }

@@ -28,7 +28,7 @@
       <button
         type="button"
         class="secondary-action"
-        (click)="loadDocuments()"
+        (click)="refreshLibrary()"
         [disabled]="loading || saving"
       >
         Actualizar
@@ -36,50 +36,44 @@
     </div>
   </header>
 
-  <section class="discovery-panel">
-  <div class="discovery-heading">
-    <div>
-      <p class="eyebrow">Accesos rápidos</p>
-      <h2>¿Qué necesitas consultar?</h2>
+  <section class="discovery-panel compact-library-navigation">
+  <div class="library-navigation-row">
+    <div class="field library-department-field">
+      <label for="library-department">Biblioteca departamental</label>
+      <select id="library-department"
+        [ngModel]="filters.owner_department_id ?? null"
+        (ngModelChange)="selectDepartment($event)"
+        [disabled]="loading || saving || departmentsLoading || departmentCountsLoading || departmentsError || departmentCountsError">
+        <option [ngValue]="null">Todos los documentos</option>
+        <option *ngFor="let department of visibleDepartments" [ngValue]="department.id">
+          {{ department.nombre }} ({{ getDepartmentCount(department.id) }})
+        </option>
+        <option *ngIf="activeDepartmentName && (departmentsError || departmentCountsError)"
+          [ngValue]="filters.owner_department_id ?? null">{{ activeDepartmentName }}</option>
+      </select>
     </div>
-    <div class="discovery-mode" role="group" aria-label="Explorar documentos por">
-      <button type="button" [class.active]="discoveryMode === 'departments'"
-        [attr.aria-pressed]="discoveryMode === 'departments'" (click)="setDiscoveryMode('departments')">
-        Por departamento
+    <div class="library-navigation-actions">
+      <button type="button" class="ghost-action"
+        [attr.aria-expanded]="discoveryMode === 'types'"
+        (click)="setDiscoveryMode(discoveryMode === 'types' ? 'departments' : 'types')">
+        {{ discoveryMode === 'types' ? 'Ocultar tipos de documento' : 'Explorar por tipo de documento' }}
       </button>
-      <button type="button" [class.active]="discoveryMode === 'types'"
-        [attr.aria-pressed]="discoveryMode === 'types'" (click)="setDiscoveryMode('types')">
-        Por tipo de documento
+      <button *ngIf="activeDepartmentName" type="button" class="ghost-action"
+        (click)="selectDepartment(null)" [disabled]="loading || saving">
+        Volver a todos
       </button>
     </div>
   </div>
-
-  <ng-container *ngIf="discoveryMode === 'departments'; else documentTypes">
-    <div class="department-grid">
-      <button type="button" class="discovery-card department-card"
-        [class.active]="filters.owner_department_id == null"
-        [attr.aria-pressed]="filters.owner_department_id == null"
-        (click)="selectDepartment(null)" [disabled]="loading || saving">
-        <span class="discovery-icon">TOD</span>
-        <span class="discovery-title">Todos los documentos</span>
-      </button>
-      <button type="button" class="discovery-card department-card"
-        *ngFor="let department of departments"
-        [class.active]="filters.owner_department_id === department.id"
-        [attr.aria-pressed]="filters.owner_department_id === department.id"
-        (click)="selectDepartment(department.id)" [disabled]="loading || saving">
-        <span class="discovery-icon">{{ getDepartmentInitials(department) }}</span>
-        <span class="discovery-title">{{ department.nombre }}</span>
-      </button>
-    </div>
-    <p *ngIf="departmentsLoading" role="status">Cargando departamentos...</p>
-    <div *ngIf="departmentsError" class="department-load-error" role="alert">
-      No se pudieron cargar los departamentos.
-      <button type="button" class="ghost-action compact" (click)="loadDepartments()">Reintentar</button>
-    </div>
-  </ng-container>
-
-  <ng-template #documentTypes>
+  <p *ngIf="departmentsLoading || departmentCountsLoading" class="library-navigation-note" role="status">Cargando bibliotecas...</p>
+  <div *ngIf="departmentsError || departmentCountsError" class="department-load-error" role="alert">
+    No se pudieron cargar las bibliotecas.
+    <button type="button" class="ghost-action compact" (click)="retryDepartmentLibrary()">Reintentar</button>
+  </div>
+  <p *ngIf="canManage && unassignedDocumentCount" class="library-navigation-note">
+    {{ unassignedDocumentCount }} documentos sin departamento asignado. Puedes clasificarlos desde su ficha documental.
+  </p>
+  <ng-container *ngIf="discoveryMode === 'types'">
+  <div class="library-type-access">
   <div class="discovery-grid">
     <button
       type="button"
@@ -129,13 +123,8 @@
     </button>
   </div>
 </div>
-  </ng-template>
-  <div class="department-context" *ngIf="activeDepartmentName">
-    <span>Biblioteca: <strong>{{ activeDepartmentName }}</strong></span>
-    <button type="button" class="ghost-action compact" (click)="selectDepartment(null)" [disabled]="loading || saving">
-      Volver a todos
-    </button>
   </div>
+  </ng-container>
 </section>
 
 <div class="alert success" *ngIf="successMessage && !isCreatePanelOpen">
@@ -519,7 +508,7 @@
 
         <div class="document-meta">
         <span>{{ getCategoryName(document.category_id) }}</span>
-        <span *ngIf="document.owner_department?.nombre">{{ document.owner_department?.nombre }}</span>
+        <span *ngIf="document.owner_department?.nombre || canManage">{{ document.owner_department?.nombre || 'Sin departamento' }}</span>
         <span>{{ getFileTypeLabel(document) }}</span>
         <span *ngIf="shouldShowVersionLabel()">Versión {{ getCurrentVersionLabel(document) }}</span>
         <span *ngIf="shouldShowDocumentVisibility()">{{ getVisibilityLabel(document.visibility_mode) }}</span>

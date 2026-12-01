@@ -191,6 +191,16 @@ class _ListQuery:
     def count(self):
         return len(self._matching())
 
+    def enable_eagerloads(self, _enabled):
+        return self
+
+    def with_entities(self, *_columns):
+        from collections import Counter
+        counts = Counter(doc.owner_department_id for doc in self._matching())
+        return SimpleNamespace(
+            group_by=lambda *_: SimpleNamespace(all=lambda: list(counts.items()))
+        )
+
     def all(self):
         result = self._matching()[self.offset_value:]
         return result if self.limit_value is None else result[:self.limit_value]
@@ -202,7 +212,8 @@ def _setup_list(monkeypatch, docs):
     monkeypatch.setattr(routes, "InternalDocumentORM", SimpleNamespace(
         query=q, title=column("title", String()),
         status=column("status", String()),
-        created_at=_Sort(), id=_Sort(),
+        owner_department_id=column("owner_department_id"),
+        created_at=_Sort(), id=column("id"),
         category=object(), current_version=object(),
         owner_user=object(), owner_department=object(),
     ))
@@ -263,3 +274,45 @@ def test_a13_http_jwt_admicorp_keeps_special_listing(monkeypatch):
     assert result.status_code == 200
     assert result.get_json()["total"] == 1
     assert result.get_json()["items"][0]["id"] == 900
+
+
+def test_department_counts_manager_respects_special_visibility_and_full_page(monkeypatch):
+    restricted = _document(900, "Consolidado de agregadoras")
+    restricted.owner_department_id = 7
+    ordinary = _document(901, "Manual operativo")
+    ordinary.owner_department_id = 2
+    another = _document(902, "Formato operativo")
+    another.owner_department_id = 2
+    unassigned = _document(903, "Manual sin clasificación")
+    unassigned.owner_department_id = None
+    app = _setup_list(monkeypatch, [restricted, ordinary, another, unassigned])
+    result = app.test_client().get(
+        "/api/internal-documents?period=all&limit=1&include_department_counts=true",
+        headers=_headers(app, 88),
+    )
+    assert result.status_code == 200
+    payload = result.get_json()
+    assert payload["total"] == 3
+    assert len(payload["items"]) == 1
+    assert {row["department_id"]: row["count"] for row in payload["department_counts"]} == {2: 2, None: 1}
+
+
+def test_department_counts_reader_only_counts_authorized_published_documents(monkeypatch):
+    visible = _document(901, "Visible")
+    visible.owner_department_id = 2
+    hidden = _document(902, "Oculto")
+    hidden.owner_department_id = 7
+    draft = _document(903, "Borrador")
+    draft.status = access.InternalDocumentStatus.DRAFT
+    draft.owner_department_id = 2
+    app = _setup_list(monkeypatch, [visible, hidden, draft])
+    monkeypatch.setattr(routes, "can_manage_internal_documents", lambda _ctx: False)
+    monkeypatch.setattr(routes, "can_view_internal_document", lambda doc, _ctx: doc.id == 901)
+    result = app.test_client().get(
+        "/api/internal-documents?period=all&limit=1&include_department_counts=true",
+        headers=_headers(app, 99),
+    )
+    assert result.status_code == 200
+    payload = result.get_json()
+    assert payload["total"] == 1
+    assert payload["department_counts"] == [{"department_id": 2, "count": 1}]

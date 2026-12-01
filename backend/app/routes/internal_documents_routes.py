@@ -1154,6 +1154,9 @@ def list_internal_documents():
         offset = (page - 1) * page_size
 
     limit = requested_limit
+    include_department_counts = _parse_bool(
+        request.args.get("include_department_counts"), default=False
+    )
 
     query = InternalDocumentORM.query.options(
         joinedload(InternalDocumentORM.category),
@@ -1195,6 +1198,22 @@ def list_internal_documents():
 
     if can_manage:
         total = query.count()
+        department_counts = []
+        if include_department_counts:
+            # Aggregate the authorized query before pagination.
+            department_counts = [
+                {"department_id": department_id, "count": count}
+                for department_id, count in (
+                    query.enable_eagerloads(False)
+                    .order_by(None)
+                    .with_entities(
+                        InternalDocumentORM.owner_department_id,
+                        func.count(InternalDocumentORM.id),
+                    )
+                    .group_by(InternalDocumentORM.owner_department_id)
+                    .all()
+                )
+            ]
         items = query.offset(offset).limit(limit).all()
 
         payload = _build_pagination_response(
@@ -1210,12 +1229,16 @@ def list_internal_documents():
             period_filter=period_filter,
         )
 
+        if include_department_counts:
+            payload["department_counts"] = department_counts
+
         return jsonify(payload), 200
 
     candidate_limit = max(limit * 4, 100)
     candidate_offset = 0
     visible_items: list[InternalDocumentORM] = []
     total_visible = 0
+    visible_department_counts: dict[int | None, int] = {}
 
     while True:
         candidates = (
@@ -1234,6 +1257,11 @@ def list_internal_documents():
                     visible_items.append(item)
 
                 total_visible += 1
+                if include_department_counts:
+                    department_id = item.owner_department_id
+                    visible_department_counts[department_id] = (
+                        visible_department_counts.get(department_id, 0) + 1
+                    )
 
         candidate_offset += candidate_limit
 
@@ -1252,6 +1280,12 @@ def list_internal_documents():
         limit=limit,
         period_filter=period_filter,
     )
+
+    if include_department_counts:
+        payload["department_counts"] = [
+            {"department_id": department_id, "count": count}
+            for department_id, count in visible_department_counts.items()
+        ]
 
     return jsonify(payload), 200
 

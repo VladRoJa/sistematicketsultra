@@ -14,7 +14,10 @@ function setup() {
   const requests = [];
   const updates = [];
   const service = {
-    listDocuments: filters => { requests.push(filters); return of({items: [], total: 0, total_pages: 0}); },
+    listDocuments: filters => { requests.push(filters); return of({
+      items: [], total: 0, total_pages: 0,
+      ...(filters.include_department_counts ? {department_counts: [{department_id: 7, count: 3}, {department_id: null, count: 2}]} : {}),
+    }); },
     updateDocument: (id, payload) => { updates.push({id, payload}); return of({ item: {id, owner_department_id: payload.owner_department_id}, message: 'Actualizado' }); },
   };
   const component = new Component(service, {}, { obtenerDepartamentos: () => of({departamentos: [{id: 7, nombre: 'Sistemas'}, {id: 5, nombre: 'Recursos Humanos'}]}) });
@@ -86,4 +89,27 @@ test('late list response cannot overwrite another department', () => {
   first.next({items: [], total: 100, total_pages: 4});
   assert.equal(c.total, 0);
   assert.equal(c.activeDepartmentName, 'Recursos Humanos');
+});
+
+test('selector uses global authorized counts, not current page or all catalogue entries', () => {
+  const {component: c, requests} = setup();
+  c.loadDepartmentCounts();
+  assert.deepEqual(c.visibleDepartments.map(d => d.id), [7]);
+  assert.equal(c.getDepartmentCount(7), 3);
+  assert.equal(c.unassignedDocumentCount, 2);
+  assert.equal(c.departments.length, 2);
+  const facet = requests.at(-1);
+  assert.equal(facet.include_department_counts, true);
+  assert.equal(facet.period, 'all');
+  assert.equal(facet.limit, 1);
+  assert.equal(facet.owner_department_id, undefined);
+});
+test('failed counts do not advertise empty or unauthorized libraries', () => {
+  const {component: c, service} = setup();
+  c.loadDepartmentCounts();
+  service.listDocuments = () => throwError(() => Error('offline'));
+  c.loadDepartmentCounts();
+  assert.deepEqual(c.visibleDepartments, []);
+  assert.equal(c.departmentCountsError, true);
+  assert.equal(c.unassignedDocumentCount, null);
 });

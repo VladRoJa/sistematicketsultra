@@ -63,6 +63,11 @@ export class InternalDocumentsHomeComponent implements OnInit, OnDestroy {
   departmentsLoading = false;
   departmentsError = false;
   discoveryMode: 'departments' | 'types' = 'departments';
+  departmentCounts = new Map<number, number>();
+  unassignedDocumentCount: number | null = null;
+  departmentCountsLoading = false;
+  departmentCountsError = false;
+  private departmentCountsRequestId = 0;
   departmentEditId: number | null = null;
   private listRequestId = 0;
 
@@ -287,12 +292,14 @@ readonly discoveryCards: InternalDocumentDiscoveryCard[] = [
     this.loadAccess();
     this.loadCategories();
     this.loadDepartments();
+    this.loadDepartmentCounts();
     this.loadDocuments();
   }
 
   ngOnDestroy(): void {
     this.cancelScheduledSearchReload();
     this.listRequestId++;
+    this.departmentCountsRequestId++;
     this.revokePreviewObjectUrl();
   }
 
@@ -349,6 +356,67 @@ readonly discoveryCards: InternalDocumentDiscoveryCard[] = [
     });
   }
 
+  loadDepartmentCounts(): void {
+    const requestId = ++this.departmentCountsRequestId;
+    this.departmentCountsLoading = true;
+    this.departmentCountsError = false;
+    // Independent of the current search, category and page; existing list ACL applies.
+    this.internalDocumentsService.listDocuments({
+      period: 'all', page: 1, page_size: 1, offset: 0, limit: 1,
+      include_department_counts: true,
+    }).subscribe({
+      next: (response) => {
+        if (requestId !== this.departmentCountsRequestId) { return; }
+        this.departmentCountsLoading = false;
+        if (!Array.isArray(response.department_counts)) {
+          this.departmentCountsError = true;
+          this.departmentCounts.clear();
+          this.unassignedDocumentCount = null;
+          return;
+        }
+        this.departmentCounts = new Map<number, number>(
+          response.department_counts
+            .filter(item => item.department_id !== null && item.count > 0)
+            .map(item => [item.department_id as number, item.count] as [number, number])
+        );
+        this.unassignedDocumentCount = response.department_counts
+          .find(item => item.department_id === null)?.count ?? 0;
+        const selectedId = this.filters.owner_department_id;
+        if (selectedId != null && !this.departmentCounts.has(selectedId)) {
+          this.selectDepartment(null);
+        }
+      },
+      error: () => {
+        if (requestId !== this.departmentCountsRequestId) { return; }
+        this.departmentCountsLoading = false;
+        this.departmentCountsError = true;
+        this.departmentCounts.clear();
+        this.unassignedDocumentCount = null;
+      },
+    });
+  }
+
+  get visibleDepartments(): LibraryDepartment[] {
+    return this.departments.filter(department => this.departmentCounts.has(department.id));
+  }
+
+  getDepartmentCount(id: number): number {
+    return this.departmentCounts.get(id) ?? 0;
+  }
+
+  refreshLibrary(): void {
+    this.resetListCache();
+    this.loadDepartmentCounts();
+    this.loadDocuments();
+  }
+
+  retryDepartmentLibrary(): void {
+    if (this.departmentsError) {
+      this.loadDepartments();
+    }
+    this.loadDepartmentCounts();
+  }
+
   setDiscoveryMode(mode: 'departments' | 'types'): void {
     this.discoveryMode = mode;
     this.expandedDiscoveryCardKey = null;
@@ -383,12 +451,6 @@ readonly discoveryCards: InternalDocumentDiscoveryCard[] = [
     this.externalResources = [];
     this.resetListCache();
     this.loadDocuments();
-  }
-
-  getDepartmentInitials(department: LibraryDepartment): string {
-    return department.nombre.trim().split(/\s+/).slice(0, 2).map(word =>
-      word.length > 0 ? word[0].toUpperCase() : ''
-    ).join('');
   }
 
   loadDocuments(): void {
@@ -725,10 +787,11 @@ private normalizeDiscoveryText(value: string | null | undefined): string {
           this.saving = false;
           this.successMessage = response.message || 'Documento creado.';
           this.selectedDocument = createdDocument;
+          this.departmentEditId = createdDocument.owner_department_id;
           this.externalResources = [];
           this.resetCreateForm();
           this.closeCreatePanel();
-          this.loadDocuments();
+          this.refreshLibrary();
           return;
         }
 
@@ -740,20 +803,22 @@ private normalizeDiscoveryText(value: string | null | undefined): string {
             this.saving = false;
             this.successMessage = 'Documento creado y video registrado.';
             this.selectedDocument = createdDocument;
+            this.departmentEditId = createdDocument.owner_department_id;
             this.externalResources = resourceResponse.item ? [resourceResponse.item] : [];
             this.resetCreateForm();
             this.closeCreatePanel();
-            this.loadDocuments();
+            this.refreshLibrary();
           },
           error: (error) => {
             this.saving = false;
             this.selectedDocument = createdDocument;
+            this.departmentEditId = createdDocument.owner_department_id;
             this.successMessage = 'Documento creado, pero no se pudo registrar el video.';
             this.errorMessage = this.resolveErrorMessage(
               error,
               'No se pudo registrar el video externo.'
             );
-            this.loadDocuments();
+            this.refreshLibrary();
           },
         });
       },
@@ -813,7 +878,7 @@ private normalizeDiscoveryText(value: string | null | undefined): string {
         this.saving = false;
         this.successMessage = response.message || 'Visibilidad actualizada.';
         this.applyDocumentUpdateToCurrentList(response.item);
-        this.loadDocuments();
+        this.refreshLibrary();
       },
       error: (error) => {
         this.saving = false;
@@ -838,7 +903,7 @@ private normalizeDiscoveryText(value: string | null | undefined): string {
         this.saving = false;
         this.successMessage = response.message || 'Documento publicado.';
         this.applyDocumentUpdateToCurrentList(response.item);
-        this.loadDocuments();
+        this.refreshLibrary();
       },
       error: (error) => {
         this.saving = false;
@@ -871,7 +936,8 @@ private normalizeDiscoveryText(value: string | null | undefined): string {
         this.saving = false;
         this.successMessage = response.message || 'Documento archivado.';
         this.selectedDocument = response.item;
-        this.loadDocuments();
+        this.departmentEditId = response.item.owner_department_id;
+        this.refreshLibrary();
       },
       error: (error) => {
         this.saving = false;
@@ -1522,7 +1588,7 @@ openDocumentVideo(document: InternalDocument): void {
             this.externalResources = [];
           }
         }
-        this.loadDocuments();
+        this.refreshLibrary();
         this.successMessage = response.message || 'Departamento actualizado.';
       },
       error: (error) => {
