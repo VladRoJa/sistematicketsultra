@@ -535,3 +535,77 @@ def test_current_kpi_fallback_postgresql():
     if not url:
         pytest.skip("Dedicated synthetic PostgreSQL CI connection required")
     check_current_kpi_fallback(url)
+
+def check_footer_reconciliation_transaction(url="sqlite:///:memory:"):
+    """Real ORM metadata + audit transaction, with isolated synthetic RAW."""
+    from hashlib import sha256
+    from io import BytesIO
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    import pandas as pd
+    from app.models.warehouse import WarehouseAuditLogORM as Audit
+    from app.warehouse.services.socios_activos_parser import (
+        EXPECTED_SOCIOS_ACTIVOS_COLUMNS, parse_socios_activos_xlsx,
+    )
+    from app.warehouse.services.socios_activos_repository import _normalize_parsed_snapshot
+    from scripts.ops import reconcile_socios_activos_footer as repair
+
+    buffer=BytesIO()
+    pd.DataFrame([
+        list(EXPECTED_SOCIOS_ACTIVOS_COLUMNS),
+        [1,123,"Synthetic",date(2026,11,1),date(2026,12,1),"A","MENSUAL",
+         599,date(2026,1,1),686,"6861000001",date(2026,1,1),"Si","a@example.com",987654],
+        ["Reporte generado: 30/11/2026"]+[None]*14,
+    ]).to_excel(buffer,index=False,header=False)
+    raw=buffer.getvalue()
+    expected,_=_normalize_parsed_snapshot(parse_socios_activos_xlsx(file_bytes=raw))
+    with synthetic_session(url) as session:
+        connection=session.connection()
+        Audit.__table__.create(connection)
+        connection.exec_driver_sql("INSERT INTO users VALUES (1)")
+        session.execute(sa.insert(ActiveSnapshot.__table__).values(
+            id=1,warehouse_upload_id=1,report_type_key="socios_activos",
+            cutoff_date=TODAY,captured_at=NOW,snapshot_kind="daily",is_canonical=True,
+            row_count_detected=2,row_count_valid=1,row_count_rejected=1,
+            created_at=NOW,updated_at=NOW))
+        session.execute(sa.insert(ActiveRow.__table__).values(
+            id=1,snapshot_id=1,created_at=NOW,updated_at=NOW,**expected[0]))
+        session.flush()
+        original_get=session.get
+        upload=SimpleNamespace(id=1,file_hash_sha256=sha256(raw).hexdigest())
+        def get(model,*args,**kwargs):
+            return upload if model is repair.Upload else original_get(model,*args,**kwargs)
+        def audit(**kwargs):
+            # Supply explicit ID for SQLite BigInteger/Integer PK portability.
+            session.add(Audit(id=1,**kwargs))
+        doc=SimpleNamespace(report_type_key="socios_activos",cutoff_date=TODAY,file_bytes=raw)
+        with patch.object(repair,"db",SimpleNamespace(session=session)), patch.object(
+                session,"get",side_effect=get), patch.object(
+                repair,"_load_upload_document",return_value=doc), patch.object(
+                repair,"log_warehouse_audit",side_effect=audit):
+            assert repair.reconcile_snapshot(1)["status"]=="DRY_RUN_READY"
+            assert original_get(ActiveSnapshot,1).row_count_rejected==1
+            assert session.query(Audit).count()==0
+            with session.begin_nested() as savepoint:
+                assert repair.reconcile_snapshot(1,apply=True,actor_id=1)["status"]=="RECONCILED"
+                session.flush()
+                assert original_get(ActiveSnapshot,1).row_count_rejected==0
+                assert session.query(Audit).count()==1
+                assert original_get(ActiveRow,1).row_hash==expected[0]["row_hash"]
+                assert repair.reconcile_snapshot(1,apply=True,actor_id=1)["status"]=="ALREADY_RECONCILED"
+                savepoint.rollback()
+            assert original_get(ActiveSnapshot,1).row_count_rejected==1
+            assert session.query(Audit).count()==0
+            assert session.query(ActiveRow).count()==1
+
+
+def test_footer_reconciliation_transaction_sqlite():
+    check_footer_reconciliation_transaction()
+
+
+def test_footer_reconciliation_transaction_postgresql():
+    import pytest
+    url=os.getenv("CHURN_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("Dedicated synthetic PostgreSQL CI connection required")
+    check_footer_reconciliation_transaction(url)

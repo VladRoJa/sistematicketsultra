@@ -164,7 +164,7 @@ def test_parse_socios_activos_rejects_unknown_aplica_kpi():
     )
 
 
-def test_parse_socios_activos_rejects_generated_footer():
+def test_parse_socios_activos_ignores_generated_footer():
     footer = [
         None,
         "Reporte generado: 25/08/2026",
@@ -180,14 +180,11 @@ def test_parse_socios_activos_rejects_generated_footer():
         )
     )
 
-    assert result.row_count_detected == 2
+    assert result.row_count_detected == 1
     assert result.row_count_valid == 1
-    assert result.row_count_rejected == 1
-
-    assert (
-        result.rejected_rows[0].reason
-        == "empty_or_generated_business_row"
-    )
+    assert result.row_count_rejected == 0
+    assert not result.rejected_rows
+    assert result.data_quality_counts["ignored_non_business_rows"] == 1
 
 
 def test_parse_socios_activos_requires_exact_contractual_layout():
@@ -206,3 +203,29 @@ def test_parse_socios_activos_requires_exact_contractual_layout():
                 headers=headers,
             )
         )
+
+def test_only_blank_and_standalone_footer_are_ignored():
+    width=len(EXPECTED_SOCIOS_ACTIVOS_COLUMNS)
+    blank=[None]*width
+    footer=["  REPORTE GENERADO: 30/11/2026  "]+[None]*(width-1)
+    partial=[None]*width
+    partial[0]=2  # source row number alone is still a malformed business row
+    mixed=footer.copy()
+    mixed[-1]=123456
+    malformed=_valid_row(row_number=3,aplica_kpi="Tal vez")
+    result=parse_socios_activos_xlsx(file_bytes=_build_xlsx_bytes([
+        _valid_row(),blank,footer,partial,mixed,malformed,
+    ]))
+    assert result.row_count_detected==4
+    assert result.row_count_valid==1 and result.row_count_rejected==3
+    assert result.data_quality_counts["ignored_non_business_rows"]==2
+    assert result.row_count_detected==result.row_count_valid+result.row_count_rejected
+    assert "invalid_aplica_kpi" in {r.reason for r in result.rejected_rows}
+
+
+def test_footer_text_in_a_valid_member_row_does_not_drop_member():
+    member=_valid_row()
+    member[2]="Reporte generado: nombre sintetico"
+    result=parse_socios_activos_xlsx(file_bytes=_build_xlsx_bytes([member]))
+    assert result.row_count_valid==1 and result.row_count_rejected==0
+    assert "ignored_non_business_rows" not in result.data_quality_counts

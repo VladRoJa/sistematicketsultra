@@ -22,6 +22,9 @@ on:
       - 'backend/tests/services/test_marketing_reactivation_candidate_query.py'
       - 'backend/tests/marketing/test_marketing_campaign_v2_audience_service.py'
       - 'backend/tests/contact_center/test_contact_center_member_payments.py'
+      - 'backend/app/warehouse/services/socios_activos*'
+      - 'backend/tests/warehouse/test_socios_activos*'
+      - 'backend/scripts/ops/reconcile_socios_activos_footer.py'
       - 'backend/app/warehouse/services/socios_vencidos*'
       - 'backend/app/warehouse/services/gasca_single_report_runner_impl.py'
       - 'backend/tests/warehouse/test_gasca_single_report_runner_socios_vencidos.py'
@@ -88,6 +91,10 @@ jobs:
             tests/services/test_marketing_churn_operational.py \
             tests/marketing/test_marketing_campaign_v2_excel_import.py \
             tests/warehouse/test_gasca_single_report_runner_socios_vencidos.py \
+            tests/warehouse/test_socios_activos_parser.py \
+            tests/warehouse/test_socios_activos_repository.py \
+            tests/warehouse/test_socios_activos_ingestion_service.py \
+            tests/warehouse/test_socios_activos_footer_reconciliation.py \
             tests/warehouse/test_socios_vencidos_parser.py \
             tests/warehouse/test_socios_vencidos_repository.py \
             tests/warehouse/test_socios_vencidos_cartera.py \
