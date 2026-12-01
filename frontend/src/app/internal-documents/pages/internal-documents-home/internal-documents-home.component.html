@@ -42,8 +42,44 @@
       <p class="eyebrow">Accesos rápidos</p>
       <h2>¿Qué necesitas consultar?</h2>
     </div>
+    <div class="discovery-mode" role="group" aria-label="Explorar documentos por">
+      <button type="button" [class.active]="discoveryMode === 'departments'"
+        [attr.aria-pressed]="discoveryMode === 'departments'" (click)="setDiscoveryMode('departments')">
+        Por departamento
+      </button>
+      <button type="button" [class.active]="discoveryMode === 'types'"
+        [attr.aria-pressed]="discoveryMode === 'types'" (click)="setDiscoveryMode('types')">
+        Por tipo de documento
+      </button>
+    </div>
   </div>
 
+  <ng-container *ngIf="discoveryMode === 'departments'; else documentTypes">
+    <div class="department-grid">
+      <button type="button" class="discovery-card department-card"
+        [class.active]="filters.owner_department_id == null"
+        [attr.aria-pressed]="filters.owner_department_id == null"
+        (click)="selectDepartment(null)" [disabled]="loading || saving">
+        <span class="discovery-icon">TOD</span>
+        <span class="discovery-title">Todos los documentos</span>
+      </button>
+      <button type="button" class="discovery-card department-card"
+        *ngFor="let department of departments"
+        [class.active]="filters.owner_department_id === department.id"
+        [attr.aria-pressed]="filters.owner_department_id === department.id"
+        (click)="selectDepartment(department.id)" [disabled]="loading || saving">
+        <span class="discovery-icon">{{ getDepartmentInitials(department) }}</span>
+        <span class="discovery-title">{{ department.nombre }}</span>
+      </button>
+    </div>
+    <p *ngIf="departmentsLoading" role="status">Cargando departamentos...</p>
+    <div *ngIf="departmentsError" class="department-load-error" role="alert">
+      No se pudieron cargar los departamentos.
+      <button type="button" class="ghost-action compact" (click)="loadDepartments()">Reintentar</button>
+    </div>
+  </ng-container>
+
+  <ng-template #documentTypes>
   <div class="discovery-grid">
     <button
       type="button"
@@ -93,6 +129,13 @@
     </button>
   </div>
 </div>
+  </ng-template>
+  <div class="department-context" *ngIf="activeDepartmentName">
+    <span>Biblioteca: <strong>{{ activeDepartmentName }}</strong></span>
+    <button type="button" class="ghost-action compact" (click)="selectDepartment(null)" [disabled]="loading || saving">
+      Volver a todos
+    </button>
+  </div>
 </section>
 
 <div class="alert success" *ngIf="successMessage && !isCreatePanelOpen">
@@ -176,7 +219,7 @@
           </div>
 
           <div class="field">
-            <label for="new-owner-user">Owner user id</label>
+            <label for="new-owner-user">Usuario responsable (ID)</label>
             <input
               id="new-owner-user"
               type="number"
@@ -186,13 +229,15 @@
           </div>
 
           <div class="field">
-            <label for="new-owner-department">Owner department id</label>
-            <input
-              id="new-owner-department"
-              type="number"
-              [(ngModel)]="form.owner_department_id"
-              placeholder="Opcional"
-            />
+            <label for="new-owner-department">Departamento responsable</label>
+            <select id="new-owner-department" [(ngModel)]="form.owner_department_id"
+              [disabled]="departmentsLoading || departmentsError || saving">
+              <option [ngValue]="null">Sin departamento asignado</option>
+              <option *ngFor="let department of departments" [ngValue]="department.id">
+                {{ department.nombre }}
+              </option>
+            </select>
+            <small *ngIf="departmentsError">Catálogo no disponible. Reintenta desde Accesos rápidos.</small>
           </div>
 
           <div class="field">
@@ -474,6 +519,7 @@
 
         <div class="document-meta">
         <span>{{ getCategoryName(document.category_id) }}</span>
+        <span *ngIf="document.owner_department?.nombre">{{ document.owner_department?.nombre }}</span>
         <span>{{ getFileTypeLabel(document) }}</span>
         <span *ngIf="shouldShowVersionLabel()">Versión {{ getCurrentVersionLabel(document) }}</span>
         <span *ngIf="shouldShowDocumentVisibility()">{{ getVisibilityLabel(document.visibility_mode) }}</span>
@@ -602,6 +648,10 @@
               <dt>Dueño</dt>
               <dd>{{ getOwnerLabel(selectedDocument) }}</dd>
             </div>
+            <div>
+              <dt>Departamento responsable</dt>
+              <dd>{{ selectedDocument.owner_department?.nombre || 'Sin asignar' }}</dd>
+            </div>
             <div *ngIf="shouldShowDocumentVisibility()">
               <dt>Visibilidad</dt>
               <dd>{{ getVisibilityLabel(selectedDocument.visibility_mode) }}</dd>
@@ -619,6 +669,17 @@
               <dd>{{ getDateTimeLabel(selectedDocument.published_at, 'No publicado') }}</dd>
             </div>
           </dl>
+          <div class="department-editor field" *ngIf="canChangeDocumentDepartment(selectedDocument)">
+            <label for="edit-owner-department">Clasificar en biblioteca</label>
+            <select id="edit-owner-department" [(ngModel)]="departmentEditId"
+              [disabled]="saving || departmentsLoading || departmentsError">
+              <option [ngValue]="null" [disabled]="!selectedDocument.owner_user_id">Sin asignar</option>
+              <option *ngFor="let department of departments" [ngValue]="department.id">{{ department.nombre }}</option>
+            </select>
+            <button type="button" class="secondary-action compact"
+              [disabled]="!canSaveDocumentDepartment(selectedDocument)"
+              (click)="saveDocumentDepartment(selectedDocument)">Guardar departamento</button>
+          </div>
         </section>
       </ng-container>
 

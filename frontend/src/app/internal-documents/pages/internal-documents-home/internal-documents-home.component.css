@@ -1890,3 +1890,68 @@ dd {
     width: 100%;
   }
 }
+/* Department libraries reuse the existing discovery panel and document list. */
+.discovery-mode {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  padding: 3px;
+  background: #f3f4f6;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+}
+.discovery-mode button {
+  padding: 8px 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: #374151;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.discovery-mode button.active {
+  background: #fff;
+  border-color: #e54525;
+  color: #a32c16;
+}
+.department-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+  gap: 10px;
+}
+.department-grid .department-card {
+  min-height: 80px;
+  padding: 10px;
+  gap: 8px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  text-align: left;
+}
+.department-card .discovery-icon { flex-shrink: 0; }
+.department-card .discovery-title { font-size: 13px; overflow-wrap: anywhere; }
+.department-context, .department-load-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+.department-editor { margin-top: 12px; }
+.department-editor button { align-self: flex-start; }
+.discovery-mode button:focus-visible, .department-card:focus-visible {
+  outline: 2px solid #e54525;
+  outline-offset: 2px;
+}
+@media (max-width: 760px) {
+  .discovery-heading { flex-direction: column; gap: 8px; }
+  .department-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .department-grid .department-card { min-height: 70px; }
+}
+@media (max-width: 360px) {
+  .department-grid { grid-template-columns: 1fr; }
+}
