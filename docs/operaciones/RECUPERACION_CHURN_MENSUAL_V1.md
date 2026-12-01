@@ -372,3 +372,28 @@ El audit del run y el freeze reutilizan sources. El worker recalcula
 el mismo selector y bloquea cualquier cambio o ausencia de evidencia
 KPI_CLASSIFICATION_CHANGED. Sin cambios de esquema, permisos, etapas,
 dependencia, fuentes de vencidos, ni activacion de SEND.
+
+
+### Conciliacion de pies de reporte de Socios Activos (1-dic-2026)
+
+El fallback quedo bloqueado por un rechazo en cada snapshot: 56
+(34231 filas validas) y 168 (34615). En ambos RAW verificados por
+SHA-256 se confirmo una sola celda ocupada con Reporte generado,
+sin datos de socio. El parser de activos ignora solo filas totalmente
+vacias o un pie independiente; filas parciales o con otras celdas
+ocupadas se procesan por las validaciones normales. Se informa
+ignored_non_business_rows sin alterar el invariante detectadas =
+validas + rechazadas. No se relajan los gates KPI o de frescura.
+
+La utilidad de operador es de solo lectura por defecto:
+python -m scripts.ops.reconcile_socios_activos_footer --snapshot-id 56 --snapshot-id 168
+Requiere RAW verificable, snapshot diario canonico, mismas fechas,
+conteos exactos, cero rechazos reales y equivalencia de todos los
+campos normalizados de cada fila persistida con el RAW. Solo tras
+autorizacion, agregar --apply: transaccion unica, actualiza conteos
+detectados/rechazados y updated_at, conserva IDs, fechas y filas,
+registra ACTIVOS_FOOTER_RECONCILED con SHA y antes/despues, usa el
+actor interno Warehouse configurado. Idempotente y sin cambios si
+alguna comprobacion falla. No reemplaza datos historicos faltantes.
+No ejecutar preview noviembre con frescura del dia 1-dic; el
+cierre 168 sera referencia KPI para el nuevo mes.
