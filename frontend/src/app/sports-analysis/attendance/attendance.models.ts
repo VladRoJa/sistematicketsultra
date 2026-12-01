@@ -184,6 +184,23 @@ export interface AttendanceRetentionRisk {
   distribution: (AttendanceBaseHealthDistributionBucket & { key: AttendanceRetentionStatus })[];
 }
 
+export type AttendanceRetentionCohortStatus =
+  | 'COHORT_NO_RETURN'
+  | 'COHORT_RETURN_LOW'
+  | 'COHORT_RETURN_4_PLUS'
+  | 'COHORT_OUTSIDE_BASE';
+
+export interface AttendanceRetentionCohort {
+  date_from: string;
+  date_to: string;
+  total: number;
+  detection_snapshot_date: string;
+  evaluation_snapshot_date: string;
+  visits_checked: number;
+  visits_resolved: number;
+  distribution: (AttendanceBaseHealthDistributionBucket & { key: AttendanceRetentionCohortStatus })[];
+}
+
 export interface AttendanceBaseHealthActivation {
   new_members: number;
   distribution: AttendanceBaseHealthDistributionBucket[];
@@ -226,6 +243,7 @@ export interface AttendanceBaseHealth {
 export type AttendanceBaseHealthMemberStatus =
   | AttendanceMonthlyVisitStatus
   | AttendanceRetentionStatus
+  | AttendanceRetentionCohortStatus
   | 'WITH_VISIT'
   | 'WITHOUT_VISIT'
   | 'FOLLOW_UP'
@@ -261,6 +279,8 @@ export interface AttendanceBaseHealthMemberRow {
   days_since_last_visit: number | null;
   frequency_per_week: number;
   tariff: string | null;
+  cohort_initial_visits?: number;
+  cohort_initial_last_visit?: string;
 }
 
 export interface AttendanceBaseHealthMembersRequest

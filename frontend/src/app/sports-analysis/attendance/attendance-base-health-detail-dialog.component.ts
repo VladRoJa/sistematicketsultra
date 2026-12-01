@@ -55,6 +55,10 @@ export class AttendanceBaseHealthDetailDialogComponent
     return this.data.status === 'OTHER_ACTIVE_ACCESS';
   }
 
+  get isCohortDetail(): boolean {
+    return this.data.status.startsWith('COHORT_');
+  }
+
   get detailCountLabel(): string {
     return this.isOtherActiveAccessDetail
       ? 'accesos'
