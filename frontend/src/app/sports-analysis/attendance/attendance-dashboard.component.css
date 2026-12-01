@@ -1180,3 +1180,62 @@ td {
     justify-content: flex-start;
   }
 }
+
+/* Retention uses compact, independent dates rather than global form fields. */
+.filters-grid.retention-scope-grid {
+  grid-template-columns: repeat(2, minmax(180px, 320px));
+  justify-content: start;
+}
+.retention-panel .cohort-controls {
+  align-items: flex-end;
+  gap: 12px;
+  margin: 0 0 8px;
+}
+.retention-date {
+  display: grid;
+  gap: 5px;
+  width: 180px;
+  max-width: 100%;
+  font-size: 12px;
+  font-weight: 600;
+}
+.retention-date input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  padding: 5px 8px;
+  background: #fff;
+  color: #334155;
+  font: inherit;
+}
+.retention-panel .activation-item {
+  padding: 8px 12px;
+  min-height: 0;
+}
+.retention-panel .activation-item strong {
+  margin-top: 6px;
+  font-size: 24px;
+}
+.retention-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+}
+.retention-note, .retention-error, .retention-source, .base-population-label {
+  font-size: 12px;
+  margin: 8px 0;
+}
+.retention-error { color: #b42318; }
+.retention-source summary { cursor: pointer; }
+.base-population-label {
+  max-width: 1500px;
+  margin: 0 auto 8px;
+  color: #475569;
+}
+@media (max-width: 760px) {
+  .filters-grid.retention-scope-grid { grid-template-columns: 1fr; }
+  .retention-date { width: 100%; }
+}

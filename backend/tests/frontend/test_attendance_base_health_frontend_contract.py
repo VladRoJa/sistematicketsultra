@@ -204,3 +204,27 @@ def test_base_health_detail_can_export_excel():
     assert "URL.createObjectURL(blob)" in component
     assert "Exportar Excel" in template
     assert '[disabled]="loading || exporting || !detail"' in template
+
+
+def test_retention_has_independent_view_and_cutoffs():
+    models = _read("attendance.models.ts")
+    service = _read("attendance.service.ts")
+    component = _read("attendance-dashboard.component.ts")
+    template = _read("attendance-dashboard.component.html")
+    assert "'retention'" in models
+    assert "setView('retention')" in template
+    health, retention = template.split('<ng-container *ngIf="isRetentionView">')
+    assert "Visitas en el mes" in health
+    assert "Seguimiento de cohortes" not in health
+    assert "Detecci\u00f3n de candidatos" not in health
+    assert "Visitas en el mes" not in retention
+    assert '[ngModel]="riskDate"' in retention
+    assert '[ngModel]="cohortDate"' in retention
+    assert '[ngModel]="cohortEndDate"' in retention
+    assert "cohortValidation" in retention
+    assert "getRetentionRisk(" in service
+    assert ".set('retention_only', '1')" in service
+    assert ".set('include_retention', '0')" in service
+    assert "this.retentionRequest(this.cohortDate, this.cohortEndDate)" in component
+    assert "this.riskFilters = filters" in component
+    assert "this.cohortFilters = filters" in component

@@ -123,6 +123,7 @@ export interface AttendanceDashboard {
 export type AttendanceDashboardView =
   | 'summary'
   | 'base-health'
+  | 'retention'
   | 'operations';
 
 export interface AttendanceBaseHealthRequest {

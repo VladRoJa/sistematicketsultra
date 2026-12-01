@@ -8,15 +8,17 @@
       </p>
     </div>
 
-    <div class="period-chip" *ngIf="dateFrom && dateTo">
+    <div class="period-chip" *ngIf="!isRetentionView && dateFrom && dateTo">
       <span>Periodo</span>
       <strong>{{ periodLabel }}</strong>
     </div>
   </header>
 
   <mat-card class="filters-card">
-    <div class="filters-grid">
+    <p class="retention-note" *ngIf="isRetentionView">Región y sucursal aplican a ambas consultas de retención.</p>
+    <div class="filters-grid" [class.retention-scope-grid]="isRetentionView">
       <app-suite-date-range-selector
+        *ngIf="!isRetentionView"
         class="date-range-filter"
         [(dateFrom)]="dateFrom"
         [(dateTo)]="dateTo"
@@ -55,7 +57,7 @@
         <mat-hint>Filtra una sucursal específica.</mat-hint>
       </mat-form-field>
 
-      <mat-form-field appearance="fill">
+      <mat-form-field appearance="fill" *ngIf="!isRetentionView">
         <mat-label>Público</mat-label>
         <mat-select
           [(ngModel)]="selectedAttendanceType"
@@ -72,6 +74,7 @@
       <button
         mat-flat-button
         class="apply-button"
+        *ngIf="!isRetentionView"
         type="button"
         [disabled]="loading"
         (click)="applyFilters()">
@@ -101,7 +104,10 @@
         (click)="setView('base-health')">
         Salud de la base
       </button>
-
+      <button type="button" [class.active]="isRetentionView"
+        [attr.aria-pressed]="isRetentionView" (click)="setView('retention')">
+        Retención
+      </button>
     </div>
   </div>
 
@@ -467,6 +473,8 @@
     </div>
 
     <ng-container *ngIf="hasBaseHealthSource">
+      <div class="base-population-label">Socios elegibles durante el periodo:
+        <strong>{{ formatNumber(baseHealth.summary.eligible_members) }}</strong></div>
       <section class="kpi-grid base-health-kpi-grid">
         <button
           type="button"
@@ -538,7 +546,7 @@
             <h2>Visitas en el mes</h2>
             <small>
               {{ formatDate(monthlyVisits.date_from) }} al {{ formatDate(monthlyVisits.date_to) }}
-              · Socios vigentes al corte
+              · Socios vigentes al corte ({{ formatNumber(monthlyVisitTotal) }})
             </small>
           </div>
         </div>
@@ -549,66 +557,11 @@
             class="activation-item"
             *ngFor="let bucket of monthlyVisits.distribution"
             (click)="openMonthlyVisitsDetail(bucket.key)">
-            <span>{{ bucket.label }} · {{ monthlyVisitActions[bucket.key] }}</span>
-            <strong>{{ formatNumber(bucket.count) }}</strong>
-            <small>{{ formatPercent(bucket.pct) }} · Ver socios</small>
-          </button>
-        </div>
-      </mat-card>
-
-      <mat-card class="panel monthly-visits-panel" *ngIf="baseHealth.retention_risk as risk">
-        <div class="panel-heading">
-          <div>
-            <h2>Prevención de deserción</h2>
-            <small>{{ formatDate(risk.date_from) }} al {{ formatDate(risk.date_to) }}
-              · Socios vigentes con 1 a 3 visitas · Evaluación preliminar, sin envíos</small>
-          </div>
-        </div>
-        <small>Candidatos: al menos {{ risk.min_absence_days }} días sin venir y
-          {{ risk.min_membership_days }} días desde el alta. Los demás quedan en observación.</small>
-        <div class="activation-grid retention-grid">
-          <button type="button" class="activation-item"
-            *ngFor="let bucket of risk.distribution" (click)="openRetentionDetail(bucket.key)">
             <span>{{ bucket.label }}</span>
             <strong>{{ formatNumber(bucket.count) }}</strong>
             <small>{{ formatPercent(bucket.pct) }} · Ver socios</small>
           </button>
         </div>
-      </mat-card>
-
-      <mat-card class="panel monthly-visits-panel">
-        <div class="panel-heading">
-          <div>
-            <h2>Seguimiento de prevención de deserción</h2>
-            <small>Cohorte histórica reconstruida · Evaluación al {{ formatDate(baseHealth.filters.date_to) }} · Sin envíos</small>
-          </div>
-        </div>
-        <div class="cohort-controls">
-          <mat-form-field appearance="outline">
-            <mat-label>Corte de detección</mat-label>
-            <input matInput type="date" [ngModel]="cohortDate" (ngModelChange)="setCohortDate($event)"
-              [max]="baseHealth.filters.date_to">
-          </mat-form-field>
-          <button mat-flat-button type="button" color="primary" [disabled]="!canLoadCohort"
-            (click)="loadRetentionCohort()">{{ cohortLoading ? 'Consultando...' : 'Consultar seguimiento' }}</button>
-        </div>
-        <small>Seleccione un corte entre 1 y 30 días antes de la evaluación. Se cuentan solo visitas posteriores a la detección.</small>
-        <p *ngIf="cohortError" role="alert">{{ cohortError }}</p>
-        <ng-container *ngIf="cohort as result">
-          <p><strong>{{ formatNumber(result.total) }} socios detectados</strong> ·
-            {{ formatDate(result.date_from) }} al {{ formatDate(result.date_to) }}</p>
-          <small>Snapshots: {{ formatDate(result.detection_snapshot_date) }} y {{ formatDate(result.evaluation_snapshot_date) }}.
-            Asistencias identificadas en el ámbito autorizado: {{ formatNumber(result.visits_resolved) }} / {{ formatNumber(result.visits_checked) }}.</small>
-          <div class="activation-grid monthly-visits-grid">
-            <button type="button" class="activation-item" *ngFor="let bucket of result.distribution"
-              (click)="openRetentionCohortDetail(bucket.key)">
-              <span>{{ bucket.label }}</span>
-              <strong>{{ formatNumber(bucket.count) }}</strong>
-              <small>{{ formatPercent(bucket.pct) }} · Ver socios</small>
-            </button>
-          </div>
-          <small>La ausencia de registro no confirma inasistencia; estar fuera de la base del filtro no confirma vencimiento. La sucursal corresponde al corte de detección.</small>
-        </ng-container>
       </mat-card>
 
       <section class="base-health-grid">
@@ -770,6 +723,85 @@
         </div>
       </mat-card>
     </ng-container>
+  </ng-container>
+
+  <ng-container *ngIf="isRetentionView">
+    <mat-card class="panel monthly-visits-panel retention-panel">
+      <div class="panel-heading">
+        <div>
+          <h2>Detección de candidatos</h2>
+          <small>Socios vigentes con 1 a 3 visitas en los últimos 30 días · Sin envíos</small>
+        </div>
+      </div>
+      <div class="cohort-controls">
+        <label class="retention-date">Corte de detección
+          <input type="date" [ngModel]="riskDate" (ngModelChange)="setRiskDate($event)"
+            [max]="catalogs?.latest_business_date ?? ''">
+        </label>
+        <button mat-flat-button type="button" color="primary" [disabled]="!canLoadRisk"
+          (click)="loadRetentionRisk()">{{ riskLoading ? 'Consultando...' : 'Consultar candidatos' }}</button>
+      </div>
+      <div class="retention-progress" *ngIf="riskLoading" role="status">
+        <mat-spinner diameter="20"></mat-spinner><span>Consultando candidatos...</span>
+      </div>
+      <p *ngIf="riskError" role="alert" class="retention-error">{{ riskError }}</p>
+      <p *ngIf="riskLoaded && !risk">No hay cortes de socios activos para la consulta.</p>
+      <ng-container *ngIf="risk as result">
+        <p class="retention-note">{{ formatDate(result.date_from) }} al {{ formatDate(result.date_to) }}.
+          Candidatos: al menos {{ result.min_absence_days }} días sin venir y {{ result.min_membership_days }} desde el alta.</p>
+        <div class="retention-grid activation-grid">
+          <button type="button" class="activation-item" *ngFor="let bucket of result.distribution"
+            (click)="openRetentionDetail(bucket.key)">
+            <span>{{ bucket.label }}</span><strong>{{ formatNumber(bucket.count) }}</strong>
+            <small>{{ formatPercent(bucket.pct) }} · Ver socios</small>
+          </button>
+        </div>
+      </ng-container>
+    </mat-card>
+    <mat-card class="panel monthly-visits-panel retention-panel">
+      <div class="panel-heading">
+        <div>
+          <h2>Seguimiento de cohortes</h2>
+          <small>Cohorte histórica reconstruida · Visitas posteriores a la detección</small>
+        </div>
+      </div>
+      <div class="cohort-controls">
+        <label class="retention-date">Corte de detección
+          <input type="date" [ngModel]="cohortDate" (ngModelChange)="setCohortDate($event)"
+            [max]="catalogs?.latest_business_date ?? ''">
+        </label>
+        <label class="retention-date">Corte de evaluación
+          <input type="date" [ngModel]="cohortEndDate" (ngModelChange)="setCohortEndDate($event)"
+            [max]="catalogs?.latest_business_date ?? ''">
+        </label>
+        <button mat-flat-button type="button" color="primary" [disabled]="!canLoadCohort"
+          (click)="loadRetentionCohort()">{{ cohortLoading ? 'Consultando...' : 'Consultar seguimiento' }}</button>
+      </div>
+      <p class="retention-error" *ngIf="cohortValidation" role="status">{{ cohortValidation }}</p>
+      <p class="retention-note" *ngIf="!cohortValidation">Periodo de seguimiento: {{ cohortDays }} días.</p>
+      <div class="retention-progress" *ngIf="cohortLoading" role="status">
+        <mat-spinner diameter="20"></mat-spinner><span>Consultando asistencias de la cohorte...</span>
+      </div>
+      <p *ngIf="cohortError" role="alert" class="retention-error">{{ cohortError }}</p>
+      <ng-container *ngIf="cohort as result">
+        <p class="retention-note"><strong>{{ formatNumber(result.total) }} socios detectados</strong> ·
+          {{ formatDate(result.date_from) }} al {{ formatDate(result.date_to) }}</p>
+        <div class="activation-grid monthly-visits-grid">
+          <button type="button" class="activation-item" *ngFor="let bucket of result.distribution"
+            (click)="openRetentionCohortDetail(bucket.key)">
+            <span>{{ bucket.label }}</span><strong>{{ formatNumber(bucket.count) }}</strong>
+            <small>{{ formatPercent(bucket.pct) }} · Ver socios</small>
+          </button>
+        </div>
+        <details class="retention-source">
+          <summary>Fuentes y calidad de datos</summary>
+          <p>Snapshots: {{ formatDate(result.detection_snapshot_date) }} y {{ formatDate(result.evaluation_snapshot_date) }}.
+            Asistencias identificadas: {{ formatNumber(result.visits_resolved) }} / {{ formatNumber(result.visits_checked) }}.</p>
+          <p>La ausencia de registro no confirma inasistencia; estar fuera de la base del filtro no confirma vencimiento.
+            La sucursal corresponde al corte de detección.</p>
+        </details>
+      </ng-container>
+    </mat-card>
   </ng-container>
 
   <div

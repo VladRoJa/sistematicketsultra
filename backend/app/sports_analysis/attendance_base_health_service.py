@@ -251,6 +251,7 @@ def attendance_base_health(
     branch_id: int | None,
     region_key: str | None,
     timings: dict[str, float] | None = None,
+    include_retention: bool = True,
 ) -> dict[str, Any]:
     total_started = perf_counter()
     state, effective_branch_ids = _build_state(
@@ -278,7 +279,7 @@ def attendance_base_health(
 
     retention_start = date_to - timedelta(days=RETENTION_WINDOW_DAYS - 1)
     retention_state = state
-    if date_from != retention_start:
+    if include_retention and date_from != retention_start:
         if month_start == retention_start:
             retention_state = monthly_state
         else:
@@ -363,15 +364,10 @@ def attendance_base_health(
             "date_to": date_to.isoformat(),
             "distribution": _monthly_visit_distribution(monthly_state, date_to),
         }
-    retention_risk = None
-    if retention_state.snapshot_dates:
-        retention_risk = {
-            "date_from": retention_start.isoformat(),
-            "date_to": date_to.isoformat(),
-            "min_absence_days": RETENTION_MIN_ABSENCE_DAYS,
-            "min_membership_days": RETENTION_MIN_MEMBERSHIP_DAYS,
-            "distribution": _retention_distribution(retention_state, date_to),
-        }
+    retention_risk = (
+        _retention_risk_payload(retention_state, retention_start, date_to)
+        if include_retention else None
+    )
     _record_timing(
         timings,
         "metricas",
@@ -2239,6 +2235,34 @@ def _serialize_cohort_member(
     # of a detection-time expiration date that could have been renewed.
     row["frequency_per_week"] = round(row["visit_count"] * 7 / ((date_to - date_from).days + 1), 2)
     return row
+
+
+def _retention_risk_payload(
+    state: _BaseHealthState, date_from: date, date_to: date,
+) -> dict[str, Any] | None:
+    if not state.snapshot_dates:
+        return None
+    return {
+        "date_from": date_from.isoformat(),
+        "date_to": date_to.isoformat(),
+        "min_absence_days": RETENTION_MIN_ABSENCE_DAYS,
+        "min_membership_days": RETENTION_MIN_MEMBERSHIP_DAYS,
+        "distribution": _retention_distribution(state, date_to),
+    }
+
+
+def attendance_retention_risk(
+    scope: SportsAnalysisScope, *, date_from: date, date_to: date,
+    branch_id: int | None, region_key: str | None,
+) -> dict[str, Any] | None:
+    _validate_date_range(date_from, date_to)
+    start = date_to - timedelta(days=RETENTION_WINDOW_DAYS - 1)
+    state, _ = _build_state(
+        scope, date_from=start, date_to=date_to,
+        branch_id=branch_id, region_key=region_key,
+        include_historical_visits=False,
+    )
+    return _retention_risk_payload(state, start, date_to)
 
 
 def _retention_distribution(state: _BaseHealthState, cutoff: date) -> list[dict[str, Any]]:

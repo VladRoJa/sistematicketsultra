@@ -7,6 +7,8 @@ on:
       - 'backend/app/routes/sports_analysis_routes.py'
       - 'backend/tests/sports_analysis/**'
       - 'frontend/src/app/sports-analysis/**'
+      - 'frontend/tests/retention-browser-e2e.cjs'
+      - 'backend/tests/frontend/test_attendance_base_health_frontend_contract.py'
       - '.github/workflows/sports-analysis-base-health-ci.yml'
   workflow_dispatch:
 
@@ -36,7 +38,7 @@ jobs:
       - run: python -m pip install -r requirements.txt pytest==8.3.5
       - run: python -m pytest -q --tb=short -o addopts= tests/sports_analysis tests/frontend/test_attendance_base_health_frontend_contract.py
   angular:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     defaults:
       run:
@@ -51,3 +53,10 @@ jobs:
       - run: npm ci --legacy-peer-deps --no-audit --no-fund
       - run: npx tsc --noEmit --project tsconfig.app.json
       - run: npm run build -- --configuration production
+      - name: Install isolated browser test tooling
+        run: |
+          npm install --prefix "$RUNNER_TEMP/retention-browser" --no-save --package-lock=false --no-audit --no-fund playwright@1.54.0
+          "$RUNNER_TEMP/retention-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Validate independent retention view in Chromium
+        run: |
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/retention-browser/node_modules/playwright" node tests/retention-browser-e2e.cjs
