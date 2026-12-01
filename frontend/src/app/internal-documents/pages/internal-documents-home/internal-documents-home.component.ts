@@ -22,6 +22,9 @@ import {
   InternalDocumentExternalResourcePayload,
 } from '../../models/internal-document.model';
 import { InternalDocumentsService } from '../../services/internal-documents.service';
+import { DepartamentoService } from '../../../services/departamento.service';
+
+interface LibraryDepartment { id: number; nombre: string; }
 
 interface InternalDocumentDiscoveryCard {
   key: string;
@@ -56,6 +59,12 @@ export class InternalDocumentsHomeComponent implements OnInit, OnDestroy {
 
   documents: InternalDocument[] = [];
   categories: InternalDocumentCategory[] = [];
+  departments: LibraryDepartment[] = [];
+  departmentsLoading = false;
+  departmentsError = false;
+  discoveryMode: 'departments' | 'types' = 'departments';
+  departmentEditId: number | null = null;
+  private listRequestId = 0;
 
   visiblePublishedCount = 0;
   visibleDraftCount = 0;
@@ -68,7 +77,7 @@ export class InternalDocumentsHomeComponent implements OnInit, OnDestroy {
     q: '',
     category_id: null,
     status: 'ALL',
-    period: 'today',
+    period: 'all',
     date_from: null,
     date_to: null,
     page: 1,
@@ -271,16 +280,19 @@ readonly discoveryCards: InternalDocumentDiscoveryCard[] = [
   constructor(
     private internalDocumentsService: InternalDocumentsService,
     private sanitizer: DomSanitizer,
+    private departamentoService: DepartamentoService,
   ) {}
 
   ngOnInit(): void {
     this.loadAccess();
     this.loadCategories();
+    this.loadDepartments();
     this.loadDocuments();
   }
 
   ngOnDestroy(): void {
     this.cancelScheduledSearchReload();
+    this.listRequestId++;
     this.revokePreviewObjectUrl();
   }
 
@@ -315,13 +327,79 @@ readonly discoveryCards: InternalDocumentDiscoveryCard[] = [
     });
   }
 
+  loadDepartments(): void {
+    this.departmentsLoading = true;
+    this.departmentsError = false;
+    this.departamentoService.obtenerDepartamentos().subscribe({
+      next: (response) => {
+        if (!Array.isArray(response?.departamentos)) {
+          this.departmentsError = true;
+          this.departmentsLoading = false;
+          return;
+        }
+        this.departments = [...response.departamentos].sort(
+          (a: LibraryDepartment, b: LibraryDepartment) => a.nombre.localeCompare(b.nombre, 'es')
+        );
+        this.departmentsLoading = false;
+      },
+      error: () => {
+        this.departmentsError = true;
+        this.departmentsLoading = false;
+      },
+    });
+  }
+
+  setDiscoveryMode(mode: 'departments' | 'types'): void {
+    this.discoveryMode = mode;
+    this.expandedDiscoveryCardKey = null;
+  }
+
+  get activeDepartmentName(): string | null {
+    const id = this.filters.owner_department_id;
+    if (id == null) {
+      return null;
+    }
+    return this.departments.find(department => department.id === id)?.nombre || 'Departamento seleccionado';
+  }
+
+  selectDepartment(id: number | null): void {
+    this.cancelScheduledSearchReload();
+    this.searchForcedAllPeriod = false;
+    this.expandedDiscoveryCardKey = null;
+    this.filters = {
+      ...this.filters,
+      owner_department_id: id,
+      q: '',
+      category_id: null,
+      status: this.canManage ? 'ALL' : null,
+      period: 'all',
+      date_from: null,
+      date_to: null,
+      page: 1,
+      offset: 0,
+    };
+    this.page = 1;
+    this.selectedDocument = null;
+    this.externalResources = [];
+    this.resetListCache();
+    this.loadDocuments();
+  }
+
+  getDepartmentInitials(department: LibraryDepartment): string {
+    return department.nombre.trim().split(/\s+/).slice(0, 2).map(word =>
+      word.length > 0 ? word[0].toUpperCase() : ''
+    ).join('');
+  }
+
   loadDocuments(): void {
+    const requestId = ++this.listRequestId;
     const requestFilters = this.buildFilters();
     const requestOffset = requestFilters.offset || 0;
     const requestSignature = this.buildListSignature(requestFilters);
 
     if (this.canUseCachedBlock(requestSignature, requestOffset)) {
       this.applyCachedBlock(requestOffset);
+      this.loading = false;
       return;
     }
 
@@ -330,6 +408,7 @@ readonly discoveryCards: InternalDocumentDiscoveryCard[] = [
 
     this.internalDocumentsService.listDocuments(requestFilters).subscribe({
       next: (response) => {
+        if (requestId !== this.listRequestId) { return; }
         const blockItems = response.items || [];
         const responseOffset = response.offset ?? requestOffset;
 
@@ -345,6 +424,7 @@ readonly discoveryCards: InternalDocumentDiscoveryCard[] = [
         this.loading = false;
       },
       error: () => {
+        if (requestId !== this.listRequestId) { return; }
         this.loading = false;
         this.errorMessage = 'No se pudieron cargar los documentos.';
       },
@@ -352,6 +432,7 @@ readonly discoveryCards: InternalDocumentDiscoveryCard[] = [
   }
 
   applyFilters(): void {
+    this.cancelScheduledSearchReload();
     this.filters.page = 1;
     this.resetListCache();
     this.loadDocuments();
@@ -359,13 +440,17 @@ readonly discoveryCards: InternalDocumentDiscoveryCard[] = [
 
   clearFilters(): void {
     this.cancelScheduledSearchReload();
+    this.expandedDiscoveryCardKey = null;
+    this.selectedDocument = null;
+    this.externalResources = [];
+    this.page = 1;
     this.searchForcedAllPeriod = false;
     
     this.filters = {
       q: '',
       category_id: null,
       status: this.canManage ? 'ALL' : null,
-      period: 'today',
+      period: 'all',
       date_from: null,
       date_to: null,
       page: 1,
@@ -503,6 +588,9 @@ private normalizeDiscoveryText(value: string | null | undefined): string {
     }
 
     this.isCreatePanelOpen = !this.isCreatePanelOpen;
+    if (this.isCreatePanelOpen && this.form.owner_department_id == null) {
+      this.form.owner_department_id = this.filters.owner_department_id ?? null;
+    }
   }
 
   closeCreatePanel(): void {
@@ -552,6 +640,7 @@ private normalizeDiscoveryText(value: string | null | undefined): string {
     this.internalDocumentsService.getDocument(document.id).subscribe({
       next: (item) => {
         this.selectedDocument = item;
+        this.departmentEditId = item.owner_department_id;
         this.externalResources = [];
         this.loadExternalResourcesForSelectedDocument();
         this.loading = false;
@@ -692,7 +781,7 @@ private normalizeDiscoveryText(value: string | null | undefined): string {
       }
     } else if (this.searchForcedAllPeriod) {
       this.searchForcedAllPeriod = false;
-      this.filters.period = 'today';
+      this.filters.period = 'all';
       this.filters.date_from = null;
       this.filters.date_to = null;
     }
@@ -1238,7 +1327,7 @@ openDocumentVideo(document: InternalDocument): void {
 
   getPeriodLabel(period: string | null | undefined = this.filters.period): string {
     const option = this.periodOptions.find((item) => item.value === period);
-    return option?.label || 'Hoy';
+    return option?.label || 'Todo';
   }
 
   getLibraryContextLabel(): string {
@@ -1274,6 +1363,9 @@ openDocumentVideo(document: InternalDocument): void {
   }
 
   getLibraryTitle(): string {
+    if (this.activeDepartmentName) {
+      return `Biblioteca · ${this.activeDepartmentName}`;
+    }
     return this.canManage ? 'Explorar documentos' : 'Buscar documentos';
   }
 
@@ -1394,6 +1486,50 @@ openDocumentVideo(document: InternalDocument): void {
     }
 
     return 'DOC';
+  }
+
+  canChangeDocumentDepartment(document: InternalDocument): boolean {
+    return this.canShowAdminActions(document) && document.status !== 'ARCHIVADO';
+  }
+
+  canSaveDocumentDepartment(document: InternalDocument): boolean {
+    return this.canChangeDocumentDepartment(document) && !this.saving &&
+      !this.departmentsLoading && !this.departmentsError &&
+      this.departmentEditId !== document.owner_department_id &&
+      (this.departmentEditId === null
+        ? document.owner_user_id !== null
+        : this.departments.some(department => department.id === this.departmentEditId));
+  }
+
+  saveDocumentDepartment(document: InternalDocument): void {
+    if (!this.canSaveDocumentDepartment(document)) {
+      return;
+    }
+    this.saving = true;
+    this.clearMessages();
+    this.internalDocumentsService.updateDocument(document.id, {
+      owner_department_id: this.departmentEditId,
+    }).subscribe({
+      next: (response) => {
+        this.saving = false;
+        this.resetListCache();
+        if (this.selectedDocument?.id === document.id) {
+          this.selectedDocument = response.item;
+          this.departmentEditId = response.item.owner_department_id;
+          const activeId = this.filters.owner_department_id;
+          if (activeId != null && response.item.owner_department_id !== activeId) {
+            this.selectedDocument = null;
+            this.externalResources = [];
+          }
+        }
+        this.loadDocuments();
+        this.successMessage = response.message || 'Departamento actualizado.';
+      },
+      error: (error) => {
+        this.saving = false;
+        this.errorMessage = this.resolveErrorMessage(error, 'No se pudo actualizar el departamento.');
+      },
+    });
   }
 
   getSelectedDocumentFilename(): string {
@@ -1792,7 +1928,7 @@ private resetExternalResourceForm(): void {
       return 'all';
     }
 
-    return this.filters.period || 'today';
+    return this.filters.period || 'all';
   }
 
   private buildFilters(): InternalDocumentListFilters {
@@ -1844,7 +1980,7 @@ private resetExternalResourceForm(): void {
       status: filters.status || null,
       owner_department_id: filters.owner_department_id || null,
       is_sensitive: filters.is_sensitive ?? null,
-      period: filters.period || 'today',
+      period: filters.period || 'all',
       date_from: filters.date_from || null,
       date_to: filters.date_to || null,
     });
@@ -1953,7 +2089,7 @@ private resetExternalResourceForm(): void {
       category_id: this.categories[0]?.id || null,
       document_type: '',
       owner_user_id: this.currentUserId,
-      owner_department_id: null,
+      owner_department_id: this.filters.owner_department_id ?? null,
       is_sensitive: false,
       version_label: '1.0',
       change_notes: 'Versión inicial',
