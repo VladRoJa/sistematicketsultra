@@ -51,3 +51,9 @@ jobs:
       - run: npm ci --legacy-peer-deps --no-audit --no-fund
       - run: npx tsc --noEmit --project tsconfig.app.json
       - run: npm run build -- --configuration production
+      - name: Install isolated browser test tooling
+        run: |
+          npm install --no-save --package-lock=false --legacy-peer-deps --no-audit --no-fund playwright@1.54.0
+          npx playwright install --with-deps chromium
+      - name: Validate independent retention view in Chromium
+        run: node tests/retention-browser-e2e.cjs

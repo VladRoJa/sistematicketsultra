@@ -1850,3 +1850,42 @@ def test_retention_cohort_does_not_classify_no_source_as_absence(monkeypatch):
     monkeypatch.setattr(health, "_load_member_visit_stats", lambda *a, **k: ({}, 0, 0))
     with pytest.raises(SportsAnalysisValidationError, match="asistencia"):
         health.attendance_retention_cohort(_scope(), **filters)
+
+
+def test_retention_only_matches_legacy_summary_without_historical_load(monkeypatch):
+    from datetime import timedelta
+    cutoff = date(2026, 11, 15)
+    start = date(2026, 10, 17)
+    last = cutoff - timedelta(days=15)
+    state = replace(
+        _state(), snapshot_dates=(cutoff,), eligible_members={"100": _member("100")},
+        visited_member_ids=frozenset({"100"}),
+        member_visit_stats={"100": health._MemberVisitStats(2, last, last)},
+    )
+    calls = []
+    def fake_build(scope, **kwargs):
+        calls.append(kwargs)
+        return state, (1,)
+    monkeypatch.setattr(health, "_build_state", fake_build)
+    filters = dict(date_from=cutoff.replace(day=1), date_to=cutoff, branch_id=1, region_key="region-uno")
+    old = health.attendance_base_health(_scope(), **filters)
+    assert len(calls) == 2
+    calls.clear()
+    new = health.attendance_base_health(_scope(), include_retention=False, **filters)
+    assert len(calls) == 1
+    assert new == {**old, "retention_risk": None}
+    calls.clear()
+    risk = health.attendance_retention_risk(_scope(), **filters)
+    assert calls == [dict(date_from=start, date_to=cutoff, branch_id=1, region_key="region-uno",
+                          include_historical_visits=False)]
+    assert risk == old["retention_risk"]
+    assert risk["distribution"][0]["count"] == 1
+
+
+def test_retention_only_missing_source_returns_none(monkeypatch):
+    monkeypatch.setattr(health, "_build_state",
+                        lambda *a, **kw: (replace(_state(), snapshot_dates=()), (1,)))
+    assert health.attendance_retention_risk(
+        _scope(), date_from=date(2026, 11, 30), date_to=date(2026, 11, 30),
+        branch_id=1, region_key=None,
+    ) is None

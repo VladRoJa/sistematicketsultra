@@ -29,6 +29,8 @@ import {
   AttendanceInterval,
   AttendanceMonthlyVisitStatus,
   AttendanceRetentionStatus,
+  AttendanceRetentionRisk,
+  AttendanceBaseHealthRequest,
   AttendanceRetentionCohort,
   AttendanceRetentionCohortStatus,
   AttendanceTypeDistribution,
@@ -144,17 +146,19 @@ export class AttendanceDashboardComponent implements OnInit {
   distributionMetric: DistributionMetric = 'visits';
   showAllOtherActiveAccessTariffs = false;
 
-  readonly monthlyVisitActions: Record<AttendanceMonthlyVisitStatus, string> = {
-    MONTHLY_VISITS_0: 'Recuperar el hábito',
-    MONTHLY_VISITS_1_3: 'Baja asistencia',
-    MONTHLY_VISITS_4_9: 'Reforzar el hábito',
-    MONTHLY_VISITS_10_PLUS: 'Felicitar por su constancia',
-  };
-
   private readonly numberFormatter = new Intl.NumberFormat('es-MX');
   private activeViewRequestId = 0;
   private cohortRequestId = 0;
+  private riskRequestId = 0;
+  private cohortFilters: AttendanceBaseHealthRequest | null = null;
+  private riskFilters: AttendanceBaseHealthRequest | null = null;
+  riskDate = '';
+  risk: AttendanceRetentionRisk | null = null;
+  riskLoading = false;
+  riskError = '';
+  riskLoaded = false;
   cohortDate = '';
+  cohortEndDate = '';
   cohort: AttendanceRetentionCohort | null = null;
   cohortLoading = false;
   cohortError = '';
@@ -180,6 +184,14 @@ export class AttendanceDashboardComponent implements OnInit {
 
   get isBaseHealthView(): boolean {
     return this.activeView === 'base-health';
+  }
+
+  get isRetentionView(): boolean {
+    return this.activeView === 'retention';
+  }
+
+  get monthlyVisitTotal(): number {
+    return this.baseHealth?.monthly_visits?.distribution.reduce((total, bucket) => total + bucket.count, 0) ?? 0;
   }
 
   get hasBaseHealthSource(): boolean {
@@ -396,7 +408,7 @@ export class AttendanceDashboardComponent implements OnInit {
             catalogs.latest_business_date,
           );
           this.dateTo = catalogs.latest_business_date;
-          this.loadDashboard();
+          this.loadActiveView();
           return;
         }
 
@@ -440,6 +452,7 @@ export class AttendanceDashboardComponent implements OnInit {
         this.selectedAttendanceType;
     }
 
+    this.clearRetentionResults();
     this.activeView = view;
     this.selectedAttendanceType =
       view === 'summary'
@@ -451,6 +464,7 @@ export class AttendanceDashboardComponent implements OnInit {
 
   onRegionChange(regionKey: string | null): void {
     this.selectedRegionKey = regionKey || null;
+    if (this.isRetentionView) { this.clearRetentionResults(); }
 
     if (
       this.selectedBranchId !== null
@@ -465,6 +479,7 @@ export class AttendanceDashboardComponent implements OnInit {
   onBranchChange(branchId: number | null): void {
     this.selectedBranchId =
       branchId === null ? null : Number(branchId);
+    if (this.isRetentionView) { this.clearRetentionResults(); }
   }
 
   openFrequencyBucket(key: string): void {
@@ -547,64 +562,131 @@ export class AttendanceDashboardComponent implements OnInit {
     }
   }
 
-  openRetentionDetail(status: AttendanceRetentionStatus): void {
-    const risk = this.baseHealth?.retention_risk;
-    if (risk) {
-      this.openBaseHealthDetail(status, undefined, risk.date_from);
-    }
+  private clearRisk(): void {
+    ++this.riskRequestId;
+    this.risk = null;
+    this.riskFilters = null;
+    this.riskLoading = false;
+    this.riskLoaded = false;
+    this.riskError = '';
   }
 
-  setCohortDate(value: string): void {
-    this.cohortDate = value;
+  private clearCohort(): void {
     ++this.cohortRequestId;
     this.cohort = null;
+    this.cohortFilters = null;
     this.cohortLoading = false;
     this.cohortError = '';
   }
 
-  get canLoadCohort(): boolean {
-    const end = this.baseHealth?.filters.date_to;
-    if (!end || !this.cohortDate) {
-      return false;
+  private clearRetentionResults(): void {
+    this.clearRisk();
+    this.clearCohort();
+  }
+
+  setRiskDate(value: string): void {
+    this.riskDate = value;
+    this.clearRisk();
+  }
+
+  setCohortDate(value: string): void {
+    this.cohortDate = value;
+    this.clearCohort();
+  }
+
+  setCohortEndDate(value: string): void {
+    this.cohortEndDate = value;
+    this.clearCohort();
+  }
+
+  private isAvailableCutoff(value: string): boolean {
+    const latest = this.catalogs?.latest_business_date;
+    return Boolean(latest && /^\d{4}-\d{2}-\d{2}$/.test(value)
+      && Number.isFinite(Date.parse(value)) && value <= latest);
+  }
+
+  get canLoadRisk(): boolean {
+    return this.isRetentionView && this.isAvailableCutoff(this.riskDate) && !this.riskLoading;
+  }
+
+  get cohortDays(): number {
+    return (Date.parse(this.cohortEndDate) - Date.parse(this.cohortDate)) / 86400000;
+  }
+
+  get cohortValidation(): string {
+    if (!this.isAvailableCutoff(this.cohortDate) || !this.isAvailableCutoff(this.cohortEndDate)) {
+      return 'Selecciona dos cortes con datos disponibles.';
     }
-    const days = (Date.parse(end) - Date.parse(this.cohortDate)) / 86400000;
-    return days >= 1 && days <= 30 && !this.cohortLoading && !this.loading;
+    if (this.cohortDays < 1 || this.cohortDays > 30) {
+      return 'La evaluación debe estar entre 1 y 30 días después de la detección.';
+    }
+    return '';
+  }
+
+  get canLoadCohort(): boolean {
+    return this.isRetentionView && !this.cohortValidation && !this.cohortLoading;
+  }
+
+  private retentionRequest(dateFrom: string, dateTo: string): AttendanceBaseHealthRequest {
+    return {dateFrom, dateTo, branchId: this.selectedBranchId, regionKey: this.selectedRegionKey};
+  }
+
+  loadRetentionRisk(): void {
+    if (!this.canLoadRisk) { return; }
+    this.clearRisk();
+    const requestId = this.riskRequestId;
+    const filters = this.retentionRequest(this.riskDate, this.riskDate);
+    this.riskLoading = true;
+    this.attendanceService.getRetentionRisk(filters).subscribe({
+      next: (risk) => {
+        if (requestId !== this.riskRequestId || !this.isRetentionView) { return; }
+        this.risk = risk;
+        this.riskFilters = filters;
+        this.riskLoaded = true;
+        this.riskLoading = false;
+      },
+      error: (error) => {
+        if (requestId !== this.riskRequestId || !this.isRetentionView) { return; }
+        this.riskLoading = false;
+        this.riskError = error?.error?.detail || 'No fue posible consultar candidatos.';
+      },
+    });
   }
 
   loadRetentionCohort(): void {
-    const filters = this.baseHealth?.filters;
-    if (!filters || !this.canLoadCohort) {
-      return;
-    }
-    const requestId = ++this.cohortRequestId;
-    const viewId = this.activeViewRequestId;
-    this.cohort = null;
+    if (!this.canLoadCohort) { return; }
+    this.clearCohort();
+    const requestId = this.cohortRequestId;
+    const filters = this.retentionRequest(this.cohortDate, this.cohortEndDate);
     this.cohortLoading = true;
-    this.cohortError = '';
-    this.attendanceService.getRetentionCohort({
-      dateFrom: this.cohortDate, dateTo: filters.date_to,
-      branchId: filters.branch_id, regionKey: filters.region_key,
-    }).subscribe({
+    this.attendanceService.getRetentionCohort(filters).subscribe({
       next: (cohort) => {
-        if (requestId !== this.cohortRequestId || viewId !== this.activeViewRequestId) {
-          return;
-        }
+        if (requestId !== this.cohortRequestId || !this.isRetentionView) { return; }
         this.cohort = cohort;
+        this.cohortFilters = filters;
         this.cohortLoading = false;
       },
       error: (error) => {
-        if (requestId !== this.cohortRequestId || viewId !== this.activeViewRequestId) {
-          return;
-        }
+        if (requestId !== this.cohortRequestId || !this.isRetentionView) { return; }
         this.cohortLoading = false;
         this.cohortError = error?.error?.detail || 'No fue posible consultar la cohorte.';
       },
     });
   }
 
+  openRetentionDetail(status: AttendanceRetentionStatus): void {
+    if (this.risk && this.riskFilters) {
+      this.openScopedHealthDetail(status, {
+        ...this.riskFilters, dateFrom: this.risk.date_from, dateTo: this.risk.date_to,
+      });
+    }
+  }
+
   openRetentionCohortDetail(status: AttendanceRetentionCohortStatus): void {
-    if (this.cohort) {
-      this.openBaseHealthDetail(status, undefined, this.cohort.date_from);
+    if (this.cohort && this.cohortFilters) {
+      this.openScopedHealthDetail(status, {
+        ...this.cohortFilters, dateFrom: this.cohort.date_from, dateTo: this.cohort.date_to,
+      });
     }
   }
 
@@ -634,6 +716,17 @@ export class AttendanceDashboardComponent implements OnInit {
       return;
     }
 
+    this.openScopedHealthDetail(status, {
+      dateFrom: dateFrom ?? filters.date_from, dateTo: filters.date_to,
+      branchId: filters.branch_id, regionKey: filters.region_key,
+    }, tariff);
+  }
+
+  private openScopedHealthDetail(
+    status: AttendanceBaseHealthMemberStatus,
+    filters: AttendanceBaseHealthRequest,
+    tariff?: string,
+  ): void {
     this.dialog.open(
       AttendanceBaseHealthDetailDialogComponent,
       {
@@ -641,10 +734,7 @@ export class AttendanceDashboardComponent implements OnInit {
         maxWidth: '1200px',
         height: '82vh',
         data: {
-          dateFrom: dateFrom ?? filters.date_from,
-          dateTo: filters.date_to,
-          branchId: filters.branch_id,
-          regionKey: filters.region_key,
+          ...filters,
           status,
           tariff: tariff ?? null,
         },
@@ -850,6 +940,18 @@ export class AttendanceDashboardComponent implements OnInit {
   }
 
   private loadActiveView(): void {
+    if (this.isRetentionView) {
+      ++this.activeViewRequestId;
+      this.loading = false;
+      const latest = this.catalogs?.latest_business_date;
+      if (latest) {
+        this.riskDate ||= latest;
+        this.cohortEndDate ||= latest;
+        this.cohortDate ||= this.previousCohortDate(this.cohortEndDate);
+      }
+      this.loadRetentionRisk();
+      return;
+    }
     if (this.activeView === 'base-health') {
       this.loadBaseHealth();
       return;
@@ -859,7 +961,6 @@ export class AttendanceDashboardComponent implements OnInit {
   }
 
   private loadBaseHealth(): void {
-    this.setCohortDate('');
     const requestId = ++this.activeViewRequestId;
     this.loading = true;
     this.errorMessage = '';
@@ -876,7 +977,6 @@ export class AttendanceDashboardComponent implements OnInit {
         }
 
         this.baseHealth = baseHealth;
-        this.setCohortDate(this.previousCohortDate(baseHealth.filters.date_to));
         this.showAllOtherActiveAccessTariffs = false;
         this.loading = false;
       },

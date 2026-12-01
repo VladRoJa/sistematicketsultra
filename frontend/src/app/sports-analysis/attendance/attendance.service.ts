@@ -9,6 +9,7 @@ import {
   AttendanceBaseHealthMembersResponse,
   AttendanceBaseHealthRequest,
   AttendanceRetentionCohort,
+  AttendanceRetentionRisk,
   AttendanceCatalogs,
   AttendanceDashboard,
   AttendanceDashboardRequest,
@@ -141,7 +142,8 @@ export class AttendanceService {
   ): Observable<AttendanceBaseHealth> {
     let params = new HttpParams()
       .set('date_from', filters.dateFrom)
-      .set('date_to', filters.dateTo);
+      .set('date_to', filters.dateTo)
+      .set('include_retention', '0');
 
     if (filters.branchId !== null) {
       params = params.set(
@@ -161,6 +163,20 @@ export class AttendanceService {
       `${this.baseUrl}/attendance/base-health`,
       { params },
     );
+  }
+
+  getRetentionRisk(filters: AttendanceBaseHealthRequest): Observable<AttendanceRetentionRisk | null> {
+    let params = new HttpParams()
+      .set('retention_only', '1')
+      .set('date_from', filters.dateFrom)
+      .set('date_to', filters.dateTo);
+    if (filters.branchId !== null) {
+      params = params.set('branch_id', String(filters.branchId));
+    }
+    if (filters.regionKey) {
+      params = params.set('region_key', filters.regionKey);
+    }
+    return this.http.get<AttendanceRetentionRisk | null>(this.baseUrl + '/attendance/base-health', { params });
   }
 
   getRetentionCohort(filters: AttendanceBaseHealthRequest): Observable<AttendanceRetentionCohort> {
