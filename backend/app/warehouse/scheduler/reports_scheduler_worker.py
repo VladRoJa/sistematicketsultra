@@ -1072,6 +1072,39 @@ def _run_churn_monday_if_due(now: datetime) -> None:
                     now=now, retry_minutes=30, reason="churn_not_ready")
 
 
+def _run_retention_preview_if_due(now: datetime) -> None:
+    if os.getenv("RETENTION_IVENTAS_MODE", "OFF").strip().upper() == "OFF":
+        return
+    now = now.astimezone(ZoneInfo("America/Tijuana"))
+    job_key = "retention_iventas_preview"
+    key = _job_date_key(job_key, now.date())
+    if (key in _COMPLETED_BY_JOB_AND_DATE
+            or now < _scheduled_datetime(now=now, hour_env="RETENTION_IVENTAS_RUN_HOUR",
+                                         minute_env="RETENTION_IVENTAS_RUN_MINUTE",
+                                         default_hour=10, default_minute=0)
+            or (key in _NEXT_RETRY_BY_JOB_AND_DATE and now < _NEXT_RETRY_BY_JOB_AND_DATE[key])):
+        return
+    if get_secondary_job_block_reason(now) is not None:
+        return
+    from app.warehouse.jobs.retention_preview_job import run_retention_preview_day
+    from app.services.marketing_retention_preview_service import RetentionPreviewBlocked
+    try:
+        result = run_retention_preview_day(now=now)
+        if result["status"] in {"OFF", "NOT_DUE", "PREVIEW_DAY_COMPLETED"}:
+            _mark_job_as_completed(job_key, now.date())
+            logger.info("%s status=%s", job_key, result["status"])
+            return
+        logger.info("%s seguimiento pendiente", job_key)
+    except RetentionPreviewBlocked as exc:
+        db.session.rollback()
+        logger.info("%s diferido: %s", job_key, str(exc))
+    except Exception as exc:
+        db.session.rollback()
+        logger.error("%s bloqueado: %s", job_key, type(exc).__name__)
+    _schedule_retry(job_key=job_key, business_date=now.date(), now=now,
+                    retry_minutes=30, reason="retention_preview_not_ready")
+
+
 def _resolved_schedule_snapshot() -> dict:
     """Use the same flag/time resolvers used for real reports decisions."""
     now = _now_local()
@@ -1172,6 +1205,7 @@ def run_scheduler_loop() -> None:
             _run_reactivation_outcomes_if_due(now)
             _run_cobranza_recurrente_if_due(now)
             _run_churn_monday_if_due(now)
+            _run_retention_preview_if_due(now)
             _run_commercial_daily_reports_if_due(now)
             _run_iventas_activity_if_due(now)
 
