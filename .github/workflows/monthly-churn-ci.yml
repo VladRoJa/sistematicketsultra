@@ -5,6 +5,9 @@ on:
     paths:
       - 'backend/app/services/marketing_churn_*'
       - 'backend/app/services/marketing_retention_preview_service.py'
+      - 'backend/app/services/marketing_retention_campaign_plan.py'
+      - 'backend/scripts/plan_retention_campaign.py'
+      - 'backend/tests/services/test_marketing_retention_campaign_plan.py'
       - 'backend/app/warehouse/jobs/retention_preview_job.py'
       - 'backend/scripts/preview_retention.py'
       - 'backend/migrations/versions/retprev120126_cohorts.py'
@@ -88,6 +91,7 @@ jobs:
         run: |
           python -m pytest -q --tb=short -o addopts= \
             tests/services/test_marketing_retention_preview.py \
+            tests/services/test_marketing_retention_campaign_plan.py \
             tests/services/test_marketing_churn_eligibility.py \
             tests/services/test_marketing_churn_preview_db.py \
             tests/services/test_marketing_churn_sequence.py \
