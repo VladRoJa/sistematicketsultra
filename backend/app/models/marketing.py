@@ -3109,3 +3109,31 @@ class MarketingChurnContactORM(db.Model):
         db.Index("ix_churn_contact_member_history", "member_id", "business_date"),
         db.Index("ix_churn_contact_episode_segment", "episode_id", "segment"),
     )
+
+class MarketingRetentionPreviewRunORM(db.Model):
+    """Frozen detection evidence only; not a campaign or send reservation."""
+    __tablename__ = "marketing_retention_preview_runs"
+
+    id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
+    cutoff_date = db.Column(db.Date, nullable=False, unique=True)
+    actor_id = db.Column(db.Integer, nullable=False)
+    evidence = db.Column(_JSON_DOCUMENT, nullable=False)
+    followups = db.Column(_JSON_DOCUMENT, nullable=False, default=dict)
+    created_at = db.Column(db.DateTime(timezone=True), nullable=False, server_default=db.text("CURRENT_TIMESTAMP"))
+
+
+class MarketingRetentionPreviewMemberORM(db.Model):
+    __tablename__ = "marketing_retention_preview_members"
+
+    run_id = db.Column(db.BigInteger, db.ForeignKey("marketing_retention_preview_runs.id", ondelete="RESTRICT"), primary_key=True)
+    member_id = db.Column(db.String(64), primary_key=True)
+    branch_id = db.Column(db.Integer, nullable=False)
+    visit_count = db.Column(db.Integer, nullable=False)
+    last_visit_date = db.Column(db.Date, nullable=False)
+    exclusion = db.Column(db.String(48), nullable=True)
+    followups = db.Column(_JSON_DOCUMENT, nullable=False, default=dict)
+
+    __table_args__ = (
+        db.CheckConstraint("visit_count BETWEEN 1 AND 3", name="ck_retention_preview_visits"),
+        db.Index("ix_retention_preview_member_history", "member_id"),
+    )
