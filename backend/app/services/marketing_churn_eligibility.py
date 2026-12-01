@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+import hashlib
+import json
 import re
 from typing import Any, Iterable
 
@@ -28,6 +30,60 @@ def classify_tariffs(rows: Iterable[tuple[Any, Any]]) -> dict[str, str]:
     return {
         key: next(iter(values)) if len(values) == 1 else CONFLICT
         for key, values in by_tariff.items()
+    }
+
+
+
+KPI_POLICY = "PRIOR_MONTH_WITH_CURRENT_ABSENT_FALLBACK_V1"
+
+
+def resolve_tariff_classification(
+    prior_rows: Iterable[tuple[Any, Any]],
+    current_rows: Iterable[tuple[Any, Any]],
+    *,
+    fallback_allowed: bool,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Prior closing is mandatory; current may fill absence, never override it.
+
+    A disagreement between observed classifications is fail-closed, as is
+    an invalid or mixed classification in either consulted source.
+    Rejected source rows disable the absence-based fallback.
+    """
+    prior = classify_tariffs(prior_rows)
+    current = classify_tariffs(current_rows)
+    result = dict(prior)
+    provenance = {key: "PRIOR_MONTH" for key in prior}
+    for key, status in current.items():
+        if key in prior:
+            if prior[key] != status:
+                result[key] = CONFLICT
+                provenance[key] = "CROSS_SOURCE_CONFLICT"
+        elif fallback_allowed:
+            result[key] = status
+            provenance[key] = "CURRENT_DAY"
+    return result, provenance
+
+
+def tariff_classification_evidence(
+    status: dict[str, str], provenance: dict[str, str], *, fallback_allowed: bool,
+) -> dict[str, Any]:
+    """Compact, deterministic audit contract; source IDs are stored alongside."""
+    entries = [(key, status[key], provenance[key]) for key in sorted(status)]
+    digest = hashlib.sha256(json.dumps(
+        entries, ensure_ascii=False, separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
+    return {
+        "policy": KPI_POLICY,
+        "fallback_allowed": fallback_allowed,
+        "classification_sha256": digest,
+        "tariffs_by_source": dict(sorted(Counter(provenance.values()).items())),
+        "current_day_tariffs": {
+            key: status[key] for key in sorted(status)
+            if provenance[key] == "CURRENT_DAY"
+        },
+        "cross_source_conflicts": [
+            key for key in sorted(status) if provenance[key] == "CROSS_SOURCE_CONFLICT"
+        ],
     }
 
 

@@ -11,6 +11,7 @@ from app.services.marketing_churn_operational_gates import (
     fresh_monthly_snapshots, verified_source_branches,
 )
 from app.services.marketing_churn_preview_service import evaluate_monthly_churn
+from app.services.marketing_churn_eligibility import KPI_POLICY
 from app.services.marketing_churn_template_plan import inspect_template_cohorts
 from app.services.marketing_campaign_v2_dispatch_branch_service import CampaignV2DispatchBranchResolver
 from app.services.marketing_phone import normalize_phone
@@ -56,6 +57,12 @@ def verify_churn_worker_claim(*, campaign: Any, child: Any, actor_id: int,
         raise ChurnOperationalBlocked("KPI_REFERENCE_CHANGED")
     if sources.get("current_active_snapshot_id") != frozen.get("current_active_snapshot_id"):
         raise ChurnOperationalBlocked("CURRENT_ACTIVE_SNAPSHOT_CHANGED")
+    classification = sources.get("kpi_classification")
+    if (not isinstance(classification, dict)
+            or classification.get("policy") != KPI_POLICY
+            or not classification.get("classification_sha256")
+            or classification != frozen.get("kpi_classification")):
+        raise ChurnOperationalBlocked("KPI_CLASSIFICATION_CHANGED")
     if branch not in verified_source_branches(now=now, settings=settings, session=session, sources=sources):
         raise ChurnOperationalBlocked("BRANCH_SOURCES_UNVERIFIED")
     contacts = session.query(Contact).filter(Contact.campaign_id == campaign.id).all()
