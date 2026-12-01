@@ -1,0 +1,29 @@
+{
+  "version": "1.0.0",
+  "status": "PREPARED_NOT_UPLOADED",
+  "payload": {
+    "name": "prevencion_desercion_v1",
+    "message": "¡Hola, Ana! 💪\n\nSabemos que a veces la rutina diaria complica encontrar tiempo para entrenar.\n\nNo necesitas empezar de cero, solo dar el siguiente paso. Retoma tus objetivos y sigue construyendo tu mejor versión.\n\n¡Te esperamos en Ultra Gym Mexicali Centro! Hoy es un buen día para volver. 🔥",
+    "category": "MARKETING",
+    "fields": [
+      {
+        "start": 7,
+        "end": 10
+      },
+      {
+        "start": 241,
+        "end": 256
+      }
+    ],
+    "buttons": [],
+    "catalog": {
+      "purpose": "ACTIVE_MEMBERS",
+      "sources": [
+        "first_name",
+        "branch"
+      ],
+      "file_url": ""
+    }
+  },
+  "expected_fingerprint": "ce5e743cd7ade6712134b7220e4918e61565679e4e6d09a748777c8575d17d95"
+}

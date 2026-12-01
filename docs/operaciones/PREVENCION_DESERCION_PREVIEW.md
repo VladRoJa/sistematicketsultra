@@ -47,3 +47,44 @@ El primer corte del ejemplo se procesa desde el 16 de diciembre tras disponibili
 - Resultados a 7/15/30 dias son comportamiento observado sin contacto de esta automatizacion; fuera de la base exacta no implica vencimiento confirmado.
 - Sin envio ni costos. No se implementa SEND, congelamiento en Campaign V2, revalidacion en tiempo real, verificacion de consentimiento, cooldown de envios ni certificacion de plantilla. Esos controles deben completarse y probarse antes de autorizar el primer envio. No hay inferencia de consentimiento por tener telefono o no estar en blacklist.
 - El estado del scheduler se registra en logs y tablas PREVIEW; no se incorpora una nueva pantalla ni catalogo de Automation Control en este paquete.
+
+
+## Paquete 2 ? Plantilla y plan de Campaign V2
+
+Plantilla preparada: PREVENCION_DESERCION_PLANTILLA_V1.json, nombre
+prevencion_desercion_v1, categoria MARKETING, proposito ACTIVE_MEMBERS,
+variables first_name y branch. Sin descuentos, botones ni imagen. El payload
+se valida con el cargador oficial y tiene fingerprint exacto de contenido.
+No se ha cargado ni aprobado en iVentas.
+
+Consulta de solo lectura para identificar canales efectivos y preparar el
+payload de carga del modulo existente de plantillas:
+
+    python -m scripts.plan_retention_campaign --actor-id 47 --template-only
+
+La salida payload incluye los branch_ids de las cuentas de carga configuradas
+para los canales efectivos, sin duplicar canal compartido. Verificar las
+sucursales sin canal, canales sin destino de carga y el fingerprint. Usar el
+cargador existente con ese contenido y sus variables; no crear asociaciones
+manuales sin evidencia de aprobacion. El registro del catalogo se verifica
+por contenido, estado, variables, proposito y canal explicito, no wildcard.
+
+Plan historico de Campaign V2 sin escrituras:
+
+    python -m scripts.plan_retention_campaign --actor-id 47 --cutoff 2026-11-30
+
+Plan actualizado (solo hasta dos dias despues del corte y con el snapshot
+canonico de activos de hoy capturado en los ultimos 120 minutos):
+
+    python -m scripts.plan_retention_campaign --actor-id 47 --cutoff 2026-11-30 --live
+
+El segundo modo intersecta la cohorte congelada con el clasificador de
+retencion de la ultima asistencia diaria cerrada y la membresia vigente
+de hoy; excluye cambios de identidad, telefono, sucursal, contactos compartidos
+y blacklist. No verifica asistencia del dia abierto. Las exclusiones
+historicas se conservan. Los canales con plantilla compatible pasan por
+preview_excel_campaign, con CSV exclusivamente en memoria y conteos exactos.
+No se devuelve PII de socios ni se persiste una campana. El resultado
+IMPORT_PREVIEW_MATCH no autoriza despacho. No sustituye el futuro gate de
+consentimiento, cooldown y revalidacion final; no existe SEND en este paquete.
+No hay migracion adicional ni activacion del scheduler.
