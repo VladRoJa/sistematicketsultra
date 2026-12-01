@@ -492,3 +492,46 @@ def test_member_episode_migration_and_reingest_postgresql(monkeypatch):
         # Database constraints, not just the Python lookup, reject duplicate identities.
         with pytest.raises(sa.exc.IntegrityError), session.begin_nested():
             conn.exec_driver_sql("UPDATE socios_vencidos_cartera SET id_socio='1001' WHERE id_socio='2001'")
+
+def check_current_kpi_fallback(url="sqlite:///:memory:"):
+    with synthetic_session(url) as session:
+        seed(session)
+        # Introduce a tariff only in the exact current canonical roster.
+        session.execute(sa.update(ActiveRow.__table__).where(ActiveRow.id==4).values(tarifa="ESTUDIANTE SC"))
+        session.execute(sa.update(Episode.__table__).where(Episode.id.in_([1,2,3])).values(tarifa="ESTUDIANTE SC"))
+        result=preview_monthly_churn(business_date=TODAY,date_to=END,session=session)
+        assert result["potential"]==2 and result["counts"]["ACTIVE_CONFIRMED"]==1
+        assert result["sources"]["kpi_snapshot_id"]==1
+        assert result["sources"]["current_active_snapshot_id"]==2
+        evidence=result["sources"]["kpi_classification"]
+        assert evidence["current_day_tariffs"]=={"ESTUDIANTE SC":"ELIGIBLE"}
+        assert result["kpi_episodes_by_source"]["CURRENT_DAY"]=={"ELIGIBLE":3}
+        assert result["send_authorized"] is False
+        # A previously unknown tariff is excluded if current evidence is incomplete.
+        session.execute(sa.update(ActiveSnapshot.__table__).where(ActiveSnapshot.id==2)
+                        .values(row_count_detected=3,row_count_rejected=1))
+        result=preview_monthly_churn(business_date=TODAY,date_to=END,session=session)
+        assert result["potential"]==0 and result["counts"]["KPI_UNCLASSIFIED"]==3
+        assert not result["sources"]["kpi_classification"]["fallback_allowed"]
+        # Contradictory evidence across snapshots excludes even a prior KPI YES.
+        session.execute(sa.update(ActiveSnapshot.__table__).where(ActiveSnapshot.id==2)
+                        .values(row_count_detected=2,row_count_rejected=0))
+        session.execute(sa.update(ActiveRow.__table__).where(ActiveRow.id==1)
+                        .values(tarifa="ESTUDIANTE SC",aplica_kpi=True))
+        session.execute(sa.update(ActiveRow.__table__).where(ActiveRow.id==4).values(aplica_kpi=False))
+        result=preview_monthly_churn(business_date=TODAY,date_to=END,session=session)
+        assert result["counts"]["KPI_CONFLICT"]==3 and result["potential"]==0
+        assert result["sources"]["kpi_classification"]["cross_source_conflicts"]==["ESTUDIANTE SC"]
+        assert result["kpi_episodes_by_source"]["CROSS_SOURCE_CONFLICT"]=={"CONFLICT":3}
+
+
+def test_current_kpi_fallback_sqlite():
+    check_current_kpi_fallback()
+
+
+def test_current_kpi_fallback_postgresql():
+    import pytest
+    url=os.getenv("CHURN_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("Dedicated synthetic PostgreSQL CI connection required")
+    check_current_kpi_fallback(url)

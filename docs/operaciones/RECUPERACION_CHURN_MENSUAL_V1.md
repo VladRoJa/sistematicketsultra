@@ -342,3 +342,33 @@ paquete; el archivo no formaba parte del CI de churn y no se incorpora.
 Se incorpora el contrato SQL de candidatos, resolucion de estado,
 audience, pagos Contact Center, y las pruebas de campanas de reactivacion.
 La DDL y sus guardas se validan en CI PostgreSQL aislado.
+
+
+### Ajuste aprobado de clasificacion KPI (noviembre 2026)
+
+La simulacion del 30-nov identifico 1001 episodios sin clasificar.
+El snapshot canonico actual 168 contiene seis tarifas KPI SI (997
+episodios) y una KPI NO (1 episodio) ausentes del cierre 56. Tres
+episodios siguen sin clasificacion. El aumento de 997 es un techo,
+no una cantidad elegible: se vuelven a aplicar todos los filtros.
+
+Se modifica exclusivamente la regla de clasificacion de la seccion 4:
+el cierre canonico exacto sigue siendo obligatorio y primario. Para
+tarifas ausentes, usar el snapshot canonico exacto del dia actual
+solo si ambos snapshots tienen cero rechazos y sus conteos coinciden.
+Si ambas fuentes discrepan, o una tarifa tiene dato invalido/mezcla,
+clasificar CONFLICT; nunca promover un NO o conflicto previo a SI.
+Si el cierre falta, no sustituirlo. No inferir por nombre ni usar
+catalogos manuales. Si hay rechazos, deshabilitar el fallback (las
+clasificaciones contradictorias observadas siguen bloqueadas).
+
+La simulacion expone conteos KPI por procedencia antes de los demas
+filtros. Se conserva la evidencia determinista en sources:
+kpi_classification.policy, fallback_allowed, classification_sha256,
+tariffs_by_source, current_day_tariffs y cross_source_conflicts,
+junto a los IDs y fechas de los dos snapshots ya existentes. La
+huella incluye clave normalizada, estado y procedencia por tarifa.
+El audit del run y el freeze reutilizan sources. El worker recalcula
+el mismo selector y bloquea cualquier cambio o ausencia de evidencia
+KPI_CLASSIFICATION_CHANGED. Sin cambios de esquema, permisos, etapas,
+dependencia, fuentes de vencidos, ni activacion de SEND.

@@ -119,7 +119,10 @@ def test_worker_revalidates_active_members_and_monday(monkeypatch):
     configure(monkeypatch)
     settings=gates.churn_settings(DAY)
     tid=settings.template_ids["A1"]
-    sources={"fresh_expired_snapshot_ids":[3,4],"current_active_snapshot_id":2,"kpi_snapshot_id":1}
+    from app.services.marketing_churn_eligibility import KPI_POLICY
+    classification={"policy":KPI_POLICY,"classification_sha256":"a"*64}
+    sources={"fresh_expired_snapshot_ids":[3,4],"current_active_snapshot_id":2,"kpi_snapshot_id":1,
+             "kpi_classification":classification}
     campaign=NS(id=101,source="EXCEL_IMPORT",created_by_user_id=47,
         name="RECUPERACION CHURN - 2026-11-30 - A - A1",
         audience_definition_json={"source_metadata":{
@@ -156,6 +159,16 @@ def test_worker_revalidates_active_members_and_monday(monkeypatch):
     monkeypatch.setattr(worker,"evaluate_monthly_churn",lambda **kw:(
         {"sources":{**sources,"current_active_snapshot_id":99}},(ChurnCandidate(1,"1001","A","A"),)))
     with pytest.raises(gates.ChurnOperationalBlocked, match="CURRENT_ACTIVE_SNAPSHOT_CHANGED"):
+        worker.verify_churn_worker_claim(**args,now=NOW)
+    monkeypatch.setattr(worker,"evaluate_monthly_churn",lambda **kw:(
+        {"sources":{**sources,"kpi_classification":{**classification,"classification_sha256":"b"*64}}},
+        (ChurnCandidate(1,"1001","A","A"),)))
+    with pytest.raises(gates.ChurnOperationalBlocked,match="KPI_CLASSIFICATION_CHANGED"):
+        worker.verify_churn_worker_claim(**args,now=NOW)
+    monkeypatch.setattr(worker,"evaluate_monthly_churn",lambda **kw:(
+        {"sources":{k:v for k,v in sources.items() if k!="kpi_classification"}},
+        (ChurnCandidate(1,"1001","A","A"),)))
+    with pytest.raises(gates.ChurnOperationalBlocked,match="KPI_CLASSIFICATION_CHANGED"):
         worker.verify_churn_worker_claim(**args,now=NOW)
     monkeypatch.setattr(worker,"evaluate_monthly_churn",lambda **kw:(
         {"sources":sources},(ChurnCandidate(1,"1001","A","A"),)))
