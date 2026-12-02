@@ -45,6 +45,51 @@ def test_same_day_positive_pins_and_scope_coverage(monkeypatch):
         evidence.evaluate_attendance_capture(NS(visits=(visit("A","001"),visit("B",None)),rejections=[],source_rows=2),**args)
 
 
+@pytest.mark.parametrize(
+    "branch_id, wall_hour, expected_utc_hour",
+    [(1, 10, 18), (6, 11, 18), (14, 11, 18), (20, 11, 18),
+     (19, 12, 18), (24, 12, 18), (26, 12, 18), (25, 12, 18)],
+)
+def test_same_day_branch_local_clock(monkeypatch, branch_id, wall_hour, expected_utc_hour):
+    from app.routine_control.pipeline import branch_resolver
+    monkeypatch.setattr(branch_resolver, "resolve_gasca_branch_id",
+                        lambda raw, **kw: branch_id)
+    # Match the actual shared parser: naive wall-clock labeled Tijuana.
+    wall = datetime(2026, 12, 2, wall_hour, 0, tzinfo=evidence.TIJUANA)
+    visit = NS(business_date=DAY, entered_at_utc=wall.astimezone(timezone.utc),
+               attendance_type="SOCIO", source_branch_name="A", member_pin="001")
+    assert evidence._entry_in_utc(visit, branch_id) == NOW.replace(hour=expected_utc_hour)
+    parsed = NS(visits=(visit,), rejections=[], source_rows=1)
+    args = dict(day=DAY, captured_at=NOW, source_sha256="a"*64,
+                scope=NS(allowed_branch_ids=(branch_id,)), session=object())
+    pins, summary = evidence.evaluate_attendance_capture(parsed, **args)
+    assert pins == {"001"}
+    assert summary["entry_time_basis"] == "GASCA_BRANCH_LOCAL_IANA_V1"
+    visit.entered_at_utc += timedelta(minutes=15)
+    evidence.evaluate_attendance_capture(parsed, **args)
+    visit.entered_at_utc += timedelta(seconds=1)
+    with pytest.raises(svc.Blocked, match="SAME_DAY_ATTENDANCE_DATE_INVALID"):
+        evidence.evaluate_attendance_capture(parsed, **args)
+
+
+def test_same_day_branch_timezone_unknown_and_dst():
+    assert set(evidence._BRANCH_TIMEZONES) == set(range(1, 27))
+    summer = datetime(2026, 7, 2, 10, tzinfo=evidence.TIJUANA)
+    visit = NS(business_date=summer.date(), entered_at_utc=summer.astimezone(timezone.utc))
+    assert evidence._entry_in_utc(visit, 1) == datetime(2026, 7, 2, 17, tzinfo=timezone.utc)
+    assert evidence._entry_in_utc(visit, 6) == datetime(2026, 7, 2, 17, tzinfo=timezone.utc)
+    assert evidence._entry_in_utc(visit, 19) == datetime(2026, 7, 2, 16, tzinfo=timezone.utc)
+    with pytest.raises(svc.Blocked, match="BRANCH_TIMEZONE_UNKNOWN"):
+        evidence._entry_in_utc(visit, 27)
+    visit.business_date = DAY
+    with pytest.raises(svc.Blocked, match="DATE_INVALID"):
+        evidence._entry_in_utc(visit, 1)
+    visit.business_date = summer.date()
+    visit.entered_at_utc = summer.replace(tzinfo=None)
+    with pytest.raises(svc.Blocked, match="DATE_INVALID"):
+        evidence._entry_in_utc(visit, 1)
+
+
 def test_identity_digest_and_global_budget():
     first=("100",PHONE,"001","Ana","Mensual","2026-12-31")
     second=("200",OTHER,"002","Beto","Mensual","2026-12-31")
