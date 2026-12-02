@@ -2,10 +2,48 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from app.services.marketing_retention_preview_service import TIJUANA, RetentionPreviewBlocked
 
 ATTENDANCE_MAX_AGE = timedelta(minutes=15)
+
+# Canonical Track branch IDs. Gasca reports branch-local wall-clock times,
+# while the shared historical parser labels them America/Tijuana.
+# Keep the conversion specific to the same-day retention validator.
+# IDs 23-26 follow canonicalization a7d4e2c91f63.
+_BRANCH_TIMEZONES = {
+    **dict.fromkeys((1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13), "America/Tijuana"),
+    6: "America/Hermosillo",
+    **dict.fromkeys((14, 15, 16, 20), "America/Mazatlan"),
+    19: "America/Chihuahua",
+    **dict.fromkeys((17, 18, 24, 26), "America/Monterrey"),
+    **dict.fromkeys((21, 22, 23, 25), "America/Mexico_City"),
+}
+
+
+def _entry_in_utc(visit, branch_id):
+    zone_name = _BRANCH_TIMEZONES.get(branch_id)
+    if zone_name is None:
+        raise RetentionPreviewBlocked("SAME_DAY_ATTENDANCE_BRANCH_TIMEZONE_UNKNOWN")
+    if visit.entered_at_utc.tzinfo is None or visit.entered_at_utc.utcoffset() is None:
+        raise RetentionPreviewBlocked("SAME_DAY_ATTENDANCE_DATE_INVALID")
+    # Recover the civil timestamp from the parser's Tijuana interpretation.
+    wall_clock = visit.entered_at_utc.astimezone(TIJUANA).replace(tzinfo=None)
+    if wall_clock.date() != visit.business_date:
+        raise RetentionPreviewBlocked("SAME_DAY_ATTENDANCE_DATE_INVALID")
+    zone = ZoneInfo(zone_name)
+    possible = set()
+    for fold in (0, 1):
+        utc = wall_clock.replace(tzinfo=zone, fold=fold).astimezone(timezone.utc)
+        if utc.astimezone(zone).replace(tzinfo=None) == wall_clock:
+            possible.add(utc)
+    if not possible:
+        raise RetentionPreviewBlocked("SAME_DAY_ATTENDANCE_DATE_INVALID")
+    # For an ambiguous clock during a DST rollback, use the later instant
+    # to avoid admitting a possibly future record.
+    return max(possible)
+
 
 
 def fresh(value, now, age):
@@ -26,14 +64,18 @@ def evaluate_attendance_capture(parsed, *, day, captured_at, source_sha256, scop
         raise RetentionPreviewBlocked("SAME_DAY_ATTENDANCE_INVALID")
     pins, covered, resolved = set(), set(), {}
     for visit in parsed.visits:
-        if visit.business_date != day or visit.entered_at_utc > captured_at + timedelta(minutes=15):
+        if visit.business_date != day:
             raise RetentionPreviewBlocked("SAME_DAY_ATTENDANCE_DATE_INVALID")
-        if visit.attendance_type != "SOCIO":
-            continue
         key = visit.source_branch_name
         if key not in resolved:
             resolved[key] = resolve_gasca_branch_id(key, session=session)
         branch_id = resolved[key]
+        if branch_id is None:
+            raise RetentionPreviewBlocked("SAME_DAY_ATTENDANCE_IDENTITY_UNVERIFIED")
+        if _entry_in_utc(visit, branch_id) > captured_at + timedelta(minutes=15):
+            raise RetentionPreviewBlocked("SAME_DAY_ATTENDANCE_DATE_INVALID")
+        if visit.attendance_type != "SOCIO":
+            continue
         pin = str(visit.member_pin or "").strip()
         if branch_id is None or not pin:
             raise RetentionPreviewBlocked("SAME_DAY_ATTENDANCE_IDENTITY_UNVERIFIED")
@@ -46,6 +88,7 @@ def evaluate_attendance_capture(parsed, *, day, captured_at, source_sha256, scop
         "source_sha256": source_sha256, "source_rows": parsed.source_rows,
         "covered_branch_ids": sorted(covered), "observed_pins": len(pins),
         "coverage_kind": "PARTIAL_DAY_REPORT_OBSERVED_BRANCHES_NOT_PROVIDER_CERTIFIED",
+        "entry_time_basis": "GASCA_BRANCH_LOCAL_IANA_V1",
     }
 
 
