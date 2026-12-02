@@ -45,6 +45,39 @@ def test_same_day_positive_pins_and_scope_coverage(monkeypatch):
         evidence.evaluate_attendance_capture(NS(visits=(visit("A","001"),visit("B",None)),rejections=[],source_rows=2),**args)
 
 
+def test_same_day_non_member_rows_do_not_require_branch_or_pin(monkeypatch):
+    from app.routine_control.pipeline import branch_resolver
+    resolve = MagicMock(side_effect=lambda raw, **kw: {"A": 1, "B": 2}.get(raw))
+    monkeypatch.setattr(branch_resolver, "resolve_gasca_branch_id", resolve)
+
+    def visit(branch, pin, kind="SOCIO"):
+        return NS(business_date=DAY, entered_at_utc=NOW-timedelta(minutes=5),
+                  attendance_type=kind, source_branch_name=branch, member_pin=pin)
+
+    members = (visit("A", "001"), visit("B", "002"))
+    staff = (visit("CORP CDMX", None, "DIR GEN OP"),
+             visit("CORP CDMX", "003", "DIR. CIUDAD"),
+             visit("A", "004", "EMPLEADO"))
+    args = dict(day=DAY, captured_at=NOW, source_sha256="a"*64,
+                scope=NS(allowed_branch_ids=(1, 2)), session=object())
+
+    def evaluate(rows):
+        return evidence.evaluate_attendance_capture(
+            NS(visits=rows, rejections=[], source_rows=len(rows)), **args)
+
+    pins, summary = evaluate(members + staff)
+    assert pins == {"001", "002"}
+    assert summary["covered_branch_ids"] == [1, 2]
+    assert summary["source_rows"] == 5
+    assert [call.args[0] for call in resolve.call_args_list] == ["A", "B"]
+    with pytest.raises(svc.Blocked, match="BRANCH_COVERAGE_MISSING"):
+        evaluate((members[0], visit("B", "005", "EMPLEADO")) + staff)
+    with pytest.raises(svc.Blocked, match="IDENTITY_UNVERIFIED"):
+        evaluate(members + (visit("CORP CDMX", "006"),))
+    with pytest.raises(svc.Blocked, match="IDENTITY_UNVERIFIED"):
+        evaluate(members + (visit("A", None),))
+
+
 @pytest.mark.parametrize(
     "branch_id, wall_hour, expected_utc_hour",
     [(1, 10, 18), (6, 11, 18), (14, 11, 18), (20, 11, 18),
