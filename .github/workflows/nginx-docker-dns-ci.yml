@@ -98,7 +98,15 @@ jobs:
           wait_for_backend first
           docker rm -f suite-dns-backend
           start_backend 172.30.246.11 second
+          # Workers cache DNS independently. A successful request may hit a
+          # fresh worker while another still has the previous IP for up to 5s.
+          # Allow all pre-replacement DNS entries to expire before a write.
+          sleep 6
           wait_for_backend second
+          for attempt in $(seq 1 12); do
+            request > "$lab/result.json"
+            jq -e '.instance == "second" and .method == "GET" and .path == "/api/auth/session-info?filter=a%2Fb&limit=5"' "$lab/result.json"
+          done
           test "$proxy_id" = "$(docker inspect -f '{{.Id}} {{.State.StartedAt}}' suite-dns-proxy)"
           request -H 'Content-Type: application/json' --data '{"probe":true}' > "$lab/result.json"
           jq -e '.instance == "second" and .method == "POST" and .path == "/api/auth/session-info?filter=a%2Fb&limit=5" and .authorization == "Bearer synthetic-test" and .body == "{\"probe\":true}"' "$lab/result.json"
