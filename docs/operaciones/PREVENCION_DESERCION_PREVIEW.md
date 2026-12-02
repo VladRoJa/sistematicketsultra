@@ -88,3 +88,38 @@ No se devuelve PII de socios ni se persiste una campana. El resultado
 IMPORT_PREVIEW_MATCH no autoriza despacho. No sustituye el futuro gate de
 consentimiento, cooldown y revalidacion final; no existe SEND en este paquete.
 No hay migracion adicional ni activacion del scheduler.
+
+
+## Paquete 3: rotacion y cooldown de prevencion (solo preview)
+
+Los cuatro textos coinciden con los payloads registrados y sus fingerprints.
+La opcion --template-only --stage 1|2|3|4 comprueba cada uno por canal.
+Las solicitudes 52-55 fueron registradas en produccion; no implican aprobacion
+de todos los canales.
+
+La planeacion consulta el historial persistente de Campaign V2 (campana,
+destinatarios y child provider), incluyendo cualquier uso de estas cuatro
+plantillas, sin duplicar tablas. La aceptacion exige SUBMITTED, referencia
+provider, fecha valida, snapshot de peticion y correspondencia exacta de
+telefonos e identidades congeladas. No equivale a entrega o lectura.
+Un rechazo determinista confirmado no avanza la secuencia. Los intentos
+inciertos y los congelados no resueltos bloquean la identidad correspondiente
+hasta conciliar. No se debe purgar este historial mientras sea fuente de
+rotacion. Una plantilla ausente o canal sin aprobacion bloquea ese grupo
+sucursal/etapa, sin sustituir mensaje ni impedir planificar otros grupos.
+
+Cooldown de 30 dias completos desde max(submitted_at, scheduled_for), por
+id socio o telefono, entre contactos de prevencion. Un cambio de sucursal
+o telefono no reinicia la etapa del mismo socio. La secuencia por socio
+es 1,2,3,4 y vuelve a 1; inconsistencias quedan bloqueadas. El historial
+se evalua a la hora actual incluso al consultar una cohorte historica.
+La salida agregada incluye stage, template_id y estado por grupo.
+cooldown_preview_checked no representa una autorizacion concurrente de
+envio. cooldown_verified y send_authorized siguen false.
+
+El gate comun de salida bloquea las campanas identificadas como prevencion
+y cualquier uso de sus plantillas mientras no exista un mandato de worker
+con revalidacion final. No hay congelacion, reservas, despacho ni cambios
+de flags en este paquete. El siguiente paquete necesita admission bajo
+el lock comun, consentimiento y fuentes actuales, persistencia de vinculo
+cohorte-campana y reconciliacion del resultado; no activar SEND antes.

@@ -32,32 +32,33 @@ from app.services.marketing_campaign_v2_blacklist_service import get_blacklisted
 from app.services.marketing_phone import normalize_phone
 from app.services import marketing_retention_preview_service as retention
 
-NAME = "prevencion_desercion_v1"
-PURPOSE = "ACTIVE_MEMBERS"
-MESSAGE = (
-    "\u00a1Hola, Ana! \U0001f4aa\n\n"
-    "Sabemos que a veces la rutina diaria complica encontrar tiempo para entrenar.\n\n"
-    "No necesitas empezar de cero, solo dar el siguiente paso. Retoma tus objetivos y sigue construyendo tu mejor versi\u00f3n.\n\n"
-    "\u00a1Te esperamos en Ultra Gym Mexicali Centro! Hoy es un buen d\u00eda para volver. \U0001f525"
+from app.services.marketing_retention_sequence import (
+    TEMPLATE_NAMES, MESSAGES, CAMPAIGN_PREFIX, next_contact,
 )
+from app.services.marketing_retention_contact_history import load_history
+
+NAME = TEMPLATE_NAMES[1]
+PURPOSE = "ACTIVE_MEMBERS"
+MESSAGE = MESSAGES[1]
 VARIABLES = {"1": "first_name", "2": "branch"}
 MAX_AGE_MINUTES = 120
 
 
-def template_payload():
+def template_payload(stage=1):
+    message = MESSAGES[stage]
     def field(example):
-        start = MESSAGE.index(example)
-        return {"start": len(MESSAGE[:start].encode("utf-16-le")) // 2,
-                "end": len(MESSAGE[:start + len(example)].encode("utf-16-le")) // 2}
+        start = message.index(example)
+        return {"start": len(message[:start].encode("utf-16-le")) // 2,
+                "end": len(message[:start + len(example)].encode("utf-16-le")) // 2}
     return {
-        "name": NAME, "message": MESSAGE, "category": "MARKETING",
+        "name": TEMPLATE_NAMES[stage], "message": message, "category": "MARKETING",
         "fields": [field("Ana"), field("Mexicali Centro")], "buttons": [],
         "catalog": {"purpose": PURPOSE, "sources": list(VARIABLES.values()), "file_url": ""},
     }
 
 
-def expected_fingerprint():
-    checked = validate_template(template_payload())
+def expected_fingerprint(stage=1):
+    checked = validate_template(template_payload(stage))
     material = {k: checked[k] for k in ("name", "message", "category", "fields", "buttons")}
     material.update(variables=checked["catalog"]["variables"], file_url="", image_sha256=None)
     # Same canonical material as create_upload; no hand-entered provider identifier.
@@ -72,12 +73,12 @@ def _scope(actor_id):
     return scope
 
 
-def _template_status(template, channel):
+def _template_status(template, channel, stage=1):
     if template is None:
         return "TEMPLATE_NOT_UPLOADED"
     if not template.is_active:
         return "TEMPLATE_INACTIVE"
-    if (template.template_name != NAME or template.upload_fingerprint != expected_fingerprint()
+    if (template.template_name != TEMPLATE_NAMES[stage] or template.upload_fingerprint != expected_fingerprint(stage)
             or dict(template.variables_json or {}) != VARIABLES
             or PURPOSE not in (template.purposes_json or ())
             or (template.metadata_json or {}).get("file_url")):
@@ -87,9 +88,9 @@ def _template_status(template, channel):
     return "CATALOG_APPROVED_PRECHECK_ONLY"
 
 
-def _inspect_templates(scope):
+def _inspect_templates(scope, stage=1):
     session = db.session
-    template = session.query(Template).filter_by(provider="IVENTAS", template_name=NAME).one_or_none()
+    template = session.query(Template).filter_by(provider="IVENTAS", template_name=TEMPLATE_NAMES[stage]).one_or_none()
     catalog = session.query(TrackBranchCatalogORM).filter(
         TrackBranchCatalogORM.sucursal_id.in_(scope.allowed_branch_ids),
         TrackBranchCatalogORM.is_track_active.is_(True),
@@ -119,7 +120,7 @@ def _inspect_templates(scope):
                         else:
                             channel = str(outbound.provider_channel_id)
                             row["outbound_channel_id"] = channel
-                            row["status"] = _template_status(template, channel)
+                            row["status"] = _template_status(template, channel, stage)
                 except (MarketingCampaignV2DispatchConfigError, CampaignV2SenderRoutingConflict):
                     row["status"] = "CHANNEL_INVALID"
         entries[branch_id] = row
@@ -131,16 +132,16 @@ def _inspect_templates(scope):
             by_channel[str(target["provider_channel_id"])].append(target["sucursal_id"])
     required = {r["outbound_channel_id"] for r in entries.values() if "outbound_channel_id" in r}
     upload_ids = sorted(min(by_channel[c]) for c in required if by_channel.get(c))
-    payload = {**template_payload(), "branch_ids": upload_ids}
+    payload = {**template_payload(stage), "branch_ids": upload_ids}
     return template, entries, payload, sorted(required - set(by_channel))
 
 
-def template_plan(*, actor_id: int):
+def template_plan(*, actor_id: int, stage: int = 1):
     scope = _scope(actor_id)
-    template, entries, payload, unmapped = _inspect_templates(scope)
+    template, entries, payload, unmapped = _inspect_templates(scope, stage)
     return {
         "status": "TEMPLATE_PRECHECK", "template_id": int(template.id) if template else None,
-        "expected_fingerprint": expected_fingerprint(), "payload": payload,
+        "expected_fingerprint": expected_fingerprint(stage), "payload": payload, "stage": stage,
         "branches": list(entries.values()), "unmapped_upload_channels": unmapped,
         "counts": dict(Counter(v["status"] for v in entries.values())),
         "provider_requests": 0, "send_authorized": False,
@@ -205,7 +206,13 @@ def campaign_plan(*, cutoff: date, actor_id: int, live: bool = False, now: datet
         raise retention.RetentionPreviewBlocked("FROZEN_ACTIVE_SOURCE_CHANGED")
     original, phones = retention._row_index(rows)
     resolver = CampaignV2DispatchBranchResolver(session=session)
-    template, entries, _, _ = _inspect_templates(scope)
+    history = load_history(session=session)
+    by_member_history, by_phone_history = defaultdict(list), defaultdict(list)
+    for event in history:
+        if event.member_id:
+            by_member_history[event.member_id].append(event)
+        if event.phone:
+            by_phone_history[event.phone].append(event)
     fresh_evidence = None
     if live:
         day = at.astimezone(retention.TIJUANA).date()
@@ -281,12 +288,23 @@ def campaign_plan(*, cutoff: date, actor_id: int, live: bool = False, now: datet
         elif phone in blacklist:
             excluded["BLACKLISTED"] += 1
             continue
-        grouped[member.branch_id].append((row, branch.sucursal_canon))
+        relevant = set(by_member_history[member.member_id]) | set(by_phone_history[normalize_phone(row.telefono_digits)])
+        decision = next_contact(member_id=member.member_id, phone=normalize_phone(row.telefono_digits),
+                                history=relevant, now=at)
+        if decision.stage is None:
+            excluded[decision.reason] += 1
+            continue
+        grouped[(member.branch_id, decision.stage)].append((row, branch.sucursal_canon))
     reports = []
-    for branch_id, items in sorted(grouped.items()):
+    inspections = {stage: _inspect_templates(scope, stage)
+                   for stage in sorted({stage for _, stage in grouped})}
+    for (branch_id, stage), items in sorted(grouped.items()):
+        template, entries, _, _ = inspections[stage]
         route = entries[branch_id]
         report = {**route, "potential_recipients": len(items),
-                  "campaign_name": f"PREVENCION DESERCION - {cutoff.isoformat()} - {route.get('branch', branch_id)}"}
+                  "stage": stage, "template_name": TEMPLATE_NAMES[stage],
+                  "template_id": int(template.id) if template else None,
+                  "campaign_name": f"{CAMPAIGN_PREFIX}{cutoff.isoformat()} - {route.get('branch', branch_id)} - {stage}"}
         if route["status"] == "CATALOG_APPROVED_PRECHECK_ONLY":
             canon = route["branch"]
             try:
@@ -316,7 +334,12 @@ def campaign_plan(*, cutoff: date, actor_id: int, live: bool = False, now: datet
     return {
         "status": "CAMPAIGN_PLAN_READ_ONLY", "run_id": int(run.id), "cutoff_date": cutoff.isoformat(),
         "mode": "LIVE_CLOSED_ATTENDANCE_PREVIEW" if live else "HISTORICAL_PREVIEW",
-        "template_id": int(template.id) if template else None, "template_name": NAME,
+        "template_names": TEMPLATE_NAMES,
+        "template_id": reports[0]["template_id"] if len(inspections) == 1 else None,
+        "template_name": reports[0]["template_name"] if len(inspections) == 1 else None,
+        "history_as_of": at.isoformat(),
+        "history_events": len(history), "rotation_policy": "CYCLE_1_2_3_4",
+        "cooldown_preview_checked": True,
         "candidate_count": len(members), "potential_recipients": sum(len(v) for v in grouped.values()),
         "excluded": dict(excluded), "branches": reports,
         "import_matched_recipients": sum(r["potential_recipients"] for r in reports if r["status"] == "IMPORT_PREVIEW_MATCH"),

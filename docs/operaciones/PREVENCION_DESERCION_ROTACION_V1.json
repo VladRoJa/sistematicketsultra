@@ -1,0 +1,97 @@
+{
+  "version": "1.0.0",
+  "status": "PREPARED_NOT_UPLOADED",
+  "first_template": "prevencion_desercion_v1",
+  "templates": [
+    {
+      "stage": 2,
+      "theme": "habit",
+      "status": "PREPARED_NOT_UPLOADED",
+      "payload": {
+        "name": "prevencion_desercion_v2",
+        "message": "¡Hola, Ana! 🙌\n\nLos grandes cambios comienzan con pequeños pasos. No tienes que recuperar todos los entrenamientos que te perdiste; basta con retomar el de hoy.\n\nEn Ultra Gym Mexicali Centro te esperamos para seguir avanzando a tu ritmo. ¡Hazlo por ti! 💪",
+        "category": "MARKETING",
+        "fields": [
+          {
+            "start": 7,
+            "end": 10
+          },
+          {
+            "start": 175,
+            "end": 190
+          }
+        ],
+        "buttons": [],
+        "catalog": {
+          "purpose": "ACTIVE_MEMBERS",
+          "sources": [
+            "first_name",
+            "branch"
+          ],
+          "file_url": ""
+        }
+      },
+      "expected_fingerprint": "89cf5581f915eb64825991e796c660978174b2595f75127df4e08a130e783d7d"
+    },
+    {
+      "stage": 3,
+      "theme": "support",
+      "status": "PREPARED_NOT_UPLOADED",
+      "payload": {
+        "name": "prevencion_desercion_v3",
+        "message": "¡Hola, Ana!\n\nRetomar el entrenamiento puede ser más fácil cuando tienes apoyo. Si necesitas orientación para volver a tu rutina, acércate a nuestros entrenadores.\n\nEn Ultra Gym Mexicali Centro queremos acompañarte en cada paso de tu progreso. ¡Vamos juntos! 💪",
+        "category": "MARKETING",
+        "fields": [
+          {
+            "start": 7,
+            "end": 10
+          },
+          {
+            "start": 177,
+            "end": 192
+          }
+        ],
+        "buttons": [],
+        "catalog": {
+          "purpose": "ACTIVE_MEMBERS",
+          "sources": [
+            "first_name",
+            "branch"
+          ],
+          "file_url": ""
+        }
+      },
+      "expected_fingerprint": "f1fc06b6eab7aa51bcf2fb6e3450665dfa7b6bb4a6363b35fed3b2d201b221dc"
+    },
+    {
+      "stage": 4,
+      "theme": "wellbeing",
+      "status": "PREPARED_NOT_UPLOADED",
+      "payload": {
+        "name": "prevencion_desercion_v4",
+        "message": "¡Hola, Ana! ✨\n\nEntrenar es regalarte un momento para ti, liberar el estrés y recuperar energía.\n\nDate ese espacio que mereces. En Ultra Gym Mexicali Centro te esperamos para seguir trabajando en tu bienestar. ¡Hoy es un buen día para entrenar!",
+        "category": "MARKETING",
+        "fields": [
+          {
+            "start": 7,
+            "end": 10
+          },
+          {
+            "start": 140,
+            "end": 155
+          }
+        ],
+        "buttons": [],
+        "catalog": {
+          "purpose": "ACTIVE_MEMBERS",
+          "sources": [
+            "first_name",
+            "branch"
+          ],
+          "file_url": ""
+        }
+      },
+      "expected_fingerprint": "cbbcaebead01ac637bf076a7ace85e18b6ad8b25b2253fe9bd216abd2abb1257"
+    }
+  ]
+}
