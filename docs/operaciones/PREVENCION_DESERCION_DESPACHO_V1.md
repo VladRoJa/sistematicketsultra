@@ -56,8 +56,9 @@ Antes de modificar flags, con backend desplegado:
     docker compose exec -T reports-scheduler python -m scripts.dispatch_retention --actor-id 47 --attendance-only
 
 Devuelve solo agregados, sha256 y cobertura observada. Rechazos de
-parseo, falta de PIN SOCIO, sucursal no resuelta o alguna sucursal del
-alcance ausente bloquean todo el informe (las visitas pueden ocurrir en
+parseo, falta de PIN SOCIO o sucursal no resuelta bloquean todo el informe;
+una sucursal sin registros SOCIO queda omitida (si ninguna tiene cobertura,
+se bloquea todo el informe) (las visitas pueden ocurrir en
 sucursales distintas de la titular). Frescura de captura: 15 minutos
 desde inicio de descarga; decision conservadora para el despacho, no
 garantia de tiempo real. Fuente cerrada y activos del dia se revalidan,
@@ -120,20 +121,39 @@ datos de proveedor. Desactivar switches de retencion si hay incidente.
 
 ### Cobertura parcial por sucursal
 
-El reporte de asistencias del d?a puede carecer de registros SOCIO en una
+El reporte de asistencias del dia puede carecer de registros SOCIO en una
 sucursal (cierre operativo, contingencia o falta de datos). No se interpreta
-como cero visitas verificadas. Con un reporte v?lido y al menos una sucursal
-autorizada observada, la captura devuelve la partici?n exacta del alcance:
+como cero visitas verificadas. Con un reporte valido y al menos una sucursal
+autorizada observada, la captura devuelve la particion exacta del alcance:
 `covered_branch_ids`, `omitted_branch_ids`, `coverage_status` y
 `coverage_policy=OBSERVED_MEMBER_BRANCHES_V1`. El PREVIEW excluye los candidatos
 de las sucursales omitidas antes de preparar grupos, y muestra su ID, motivo y
-conteo de candidatos excluidos despu?s de los dem?s filtros. Los PIN observados
-en cualquier sucursal siguen excluyendo visitas del d?a.
+conteo de candidatos excluidos despues de los demas filtros. Los PIN observados
+en cualquier sucursal siguen excluyendo visitas del dia.
 
-El mandato conserva el alcance nacional original, la partici?n y las omisiones.
-La preparaci?n y el worker comprueban que todos los grupos est?n dentro del
-subconjunto cubierto. Un reporte inv?lido, sin ninguna sucursal cubierta,
+El mandato conserva el alcance nacional original, la particion y las omisiones.
+La preparacion y el worker comprueban que todos los grupos esten dentro del
+subconjunto cubierto. Un reporte invalido, sin ninguna sucursal cubierta,
 identidades SOCIO inv?lidas o evidencia vencida sigue bloqueando todo. No se
-relajan los controles sobre fuentes hist?ricas/padr?n actual, presupuesto,
-lista negra, autorizaci?n, cuotas o duplicados. Una omisi?n no autoriza un
-segundo mandato ni un reenv?o autom?tico del mismo corte.
+relajan los controles sobre fuentes historicas/padron actual, presupuesto,
+lista negra, autorizacion, cuotas o duplicados. Una omision no autoriza un
+segundo mandato ni un reenvio automatico del mismo corte.
+
+
+### Operacion recurrente y monitoreo
+
+El job reports.retention_iventas se publica en el heartbeat de reports-scheduler
+con horario nominal y modo automatico o solo preview. Control de Automatizaciones
+lee mandatos, simulaciones y bloqueos observados; las solicitudes aceptadas por
+iVentas no acreditan entrega. El horario de envio es condicional a fuentes,
+autorizacion, prioridad Track y ventana. El seguimiento 7/15/30 corresponde al
+corte de deteccion, no al dia de contacto. Los mandatos anteriores conservan
+sus agregados, sin inventar detalle de grupos retenidos que no se guardo.
+
+Configuracion persistente para scheduler y worker (solo tras autorizacion y QA):
+RETENTION_IVENTAS_MODE=SEND, RETENTION_IVENTAS_DISPATCH_ENABLED=true,
+RETENTION_IVENTAS_AUTO_SEND_ENABLED=true, RETENTION_IVENTAS_START_CUTOFF=2026-11-15
+(incluye seguimiento de la primera cohorte), RETENTION_IVENTAS_OPERATOR_ID=47,
+RETENTION_IVENTAS_MAX_RUN_USD=150, RETENTION_IVENTAS_RUN_HOUR=10,
+RETENTION_IVENTAS_RUN_MINUTE=0. Mantener flags Campaign V2 vigentes.
+No hay catch-up de SEND fuera del dia posterior al corte.

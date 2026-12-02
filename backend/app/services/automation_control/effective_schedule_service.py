@@ -19,6 +19,7 @@ _TZ = re.compile(r"^[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)*$")
 _KINDS = frozenset({
     "DAILY_SLOTS", "DAILY_TIME", "HOURLY_WINDOW", "INTERVAL_CHECK",
     "INTERVAL", "CONDITIONAL", "PENDING_REQUEST", "NIGHTLY_WINDOW",
+    "RETENTION_AUTO_SEND", "RETENTION_PREVIEW",
 })
 
 
@@ -64,6 +65,10 @@ def validate_schedule_snapshot(worker_key: str, source: object) -> dict:
             raise ValueError("Interval outside supported bounds")
         if kind in {"DAILY_SLOTS", "DAILY_TIME", "HOURLY_WINDOW"} and enabled and not slots:
             raise ValueError("Enabled scheduled job requires valid slots")
+        if kind in {"RETENTION_AUTO_SEND", "RETENTION_PREVIEW"} and (
+            job_key != "reports.retention_iventas" or len(slots) != 1 or not conditional
+        ):
+            raise ValueError("Retention schedule requires one conditional slot")
         if kind == "INTERVAL" and enabled and interval is None:
             raise ValueError("Enabled interval job requires interval")
         accepted[job_key] = {

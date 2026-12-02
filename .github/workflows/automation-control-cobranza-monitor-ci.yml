@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'backend/app/services/automation_control/cobranza_multibranch_observation_service.py'
+      - 'backend/app/services/automation_control/retention_observation_service.py'
+      - 'backend/app/warehouse/jobs/retention_preview_job.py'
       - 'backend/app/services/automation_control/job_catalog.py'
       - 'backend/app/services/automation_control/job_read_service.py'
       - 'backend/app/services/automation_control/diagnostic_service.py'
@@ -39,7 +41,7 @@ jobs:
           SECRET_KEY: synthetic-ci-only-key-not-for-prod
           JWT_SECRET_KEY: synthetic-ci-only-jwt-not-for-prod
         run: |
-          python -m pytest -q tests/automation_control/test_cobranza_multibranch_observation.py tests/automation_control/test_job_catalog.py tests/automation_control/test_read_api.py tests/automation_control/test_effective_schedule.py tests/automation_control/test_timeline.py tests/automation_control/test_all_workers_batch.py tests/automation_control/test_reports_cobranza_recurrente.py tests/warehouse/test_cobranza_iventas_multibranch.py
+          python -m pytest -q tests/automation_control/test_retention_observation.py tests/automation_control/test_cobranza_multibranch_observation.py tests/automation_control/test_job_catalog.py tests/automation_control/test_read_api.py tests/automation_control/test_effective_schedule.py tests/automation_control/test_timeline.py tests/automation_control/test_all_workers_batch.py tests/automation_control/test_reports_cobranza_recurrente.py tests/warehouse/test_cobranza_iventas_multibranch.py
   frontend-monitor:
     runs-on: ubuntu-latest
     steps:

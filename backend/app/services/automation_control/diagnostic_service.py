@@ -225,7 +225,13 @@ from app.services.automation_control.churn_observation_service import (
     JOB_KEY as CHURN_JOB_KEY, churn_run_diagnostic, churn_last_error,
 )
 
+from app.services.automation_control.retention_observation_service import (
+    JOB_KEY as RETENTION_JOB_KEY, retention_run_diagnostic, retention_last_error,
+)
+
 def run_diagnostic(job_key: str, run_id: int) -> dict | None:
+    if job_key == RETENTION_JOB_KEY:
+        return retention_run_diagnostic(run_id)
     if job_key == CHURN_JOB_KEY:
         return churn_run_diagnostic(run_id)
     if job_key == MULTIBRANCH_JOB_KEY:
@@ -242,6 +248,8 @@ def run_diagnostic(job_key: str, run_id: int) -> dict | None:
 
 
 def last_error_diagnostic(job_key: str, *, business_date: date | None = None) -> dict:
+    if job_key == RETENTION_JOB_KEY:
+        return retention_last_error(business_date)
     if job_key == CHURN_JOB_KEY:
         return churn_last_error(business_date)
     if job_key == MULTIBRANCH_JOB_KEY:

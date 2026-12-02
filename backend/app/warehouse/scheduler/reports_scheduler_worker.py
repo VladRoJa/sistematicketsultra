@@ -1092,6 +1092,9 @@ def _run_retention_preview_if_due(now: datetime) -> None:
     try:
         result = run_retention_send_day(now=now) if mode == "SEND" else run_retention_preview_day(now=now)
         operational = result.get("operational")
+        if operational is not None and operational.get("status") in {"BLOCKED", "DISPATCH_PREPARATION_BLOCKED"}:
+            from app.warehouse.jobs.retention_preview_job import record_retention_block
+            record_retention_block(now=now, mode=mode, reason=operational.get("reason") or operational["status"])
         if operational is not None:
             logger.info("%s operational_status=%s audit_id=%s reason=%s", job_key,
                         operational.get("status"), operational.get("audit_id", operational.get("mandate_id")),
@@ -1163,6 +1166,15 @@ def _resolved_schedule_snapshot() -> dict:
         "reports.churn_mensual_iventas": schedule_spec(
             enabled=os.getenv("CHURN_IVENTAS_MODE", "OFF").strip().upper() in {"PREVIEW", "SEND"},
             timezone_name="America/Tijuana", kind="CONDITIONAL", conditional=True,
+        ),
+        "reports.retention_iventas": schedule_spec(
+            enabled=os.getenv("RETENTION_IVENTAS_MODE", "OFF").strip().upper() in {"PREVIEW", "SEND"},
+            timezone_name="America/Tijuana",
+            kind=("RETENTION_AUTO_SEND" if os.getenv("RETENTION_IVENTAS_MODE", "OFF").strip().upper() == "SEND"
+                  and _env_bool("RETENTION_IVENTAS_DISPATCH_ENABLED", False)
+                  and _env_bool("RETENTION_IVENTAS_AUTO_SEND_ENABLED", False) else "RETENTION_PREVIEW"),
+            slots=schedule_hour("RETENTION_IVENTAS_RUN_HOUR", "RETENTION_IVENTAS_RUN_MINUTE", 10, 0),
+            conditional=True,
         ),
         "reports.commercial_daily_reports": daily(
             "COMMERCIAL_DAILY_REPORTS", "", 1, 20,

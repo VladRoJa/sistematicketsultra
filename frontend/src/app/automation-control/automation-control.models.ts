@@ -4,6 +4,11 @@ export interface CobranzaBranchObservation {
   job_status:string|null; provider_status:string|null;
   recipients:number; reason_code:string|null; identity_excluded_count?:number;
 }
+export interface RetentionRunDetail {
+  mode:string|null; cutoff_date:string|null;
+  maximum_estimated_usd:string|null; budget_limit_usd:string|null; reason_code:string|null;
+  branches:{branch:string;branch_id:number;stage?:number;status:string;recipients:number;reason_code:string|null;job_status:string|null}[];
+}
 export interface Run {
   run_id:number; business_date:string|null;
   started_at_utc:string|null; finished_at_utc:string|null;
@@ -15,8 +20,14 @@ export interface Run {
     branches_skipped?:number; branches_review?:number;
     branches_missing?:number; recipients_submitted?:number;
     members_paid_active_after_acceptance?:number;
+    groups_expected?:number; groups_submitted?:number; groups_pending?:number;
+    groups_review?:number; groups_not_sent?:number; recipients_prepared?:number;
+    potential_recipients?:number; recipients_held?:number; recipients_omitted?:number;
+    branches_omitted?:number; followups_completed?:number; capacity_reviewed_recipients?:number;
+    candidate_count?:number;
   };
   branches?:CobranzaBranchObservation[];
+  retention?:RetentionRunDetail;
 }
 export interface RunsResponse { rows:Run[]; coverage:string; has_more:boolean; limit:number; offset:number; }
 export interface Summary { worker_count:number; job_count:number; dataset_count:number; worker_health:string; manual_actions_enabled:boolean; }

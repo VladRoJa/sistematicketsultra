@@ -10,6 +10,13 @@
       <dt>Marca de finalización</dt><dd>{{ formatDate(data.observation.observed_at_utc || null) }}</dd>
       <dt>Fuente</dt><dd>Auditoría JOB_COMPLETED (no incluye inicio ni errores)</dd>
     </ng-container>
+    <ng-container *ngIf="data.observation.retention as detail">
+      <dt>Modo / corte de deteccion</dt><dd>{{detail.mode}} / {{detail.cutoff_date}}</dd>
+      <dt>Aceptados por iVentas</dt><dd>{{data.observation.counts?.recipients_submitted || 0}} (no confirma entrega)</dd>
+      <dt>Omitidos / retenidos</dt><dd>{{data.observation.counts?.recipients_omitted || 0}} / {{data.observation.counts?.recipients_held || 0}}</dd>
+      <dt>Maximo estimado / limite USD</dt><dd>{{detail.maximum_estimated_usd || '?'}} / {{detail.budget_limit_usd || '?'}}</dd>
+      <dt>Motivo</dt><dd>{{detail.reason_code || 'Consultar historial'}}</dd>
+    </ng-container>
   </dl>
   <p *ngIf="data.observation.error_available" class="notice">
     Error registrado; diagnóstico seguro pendiente de instrumentación.
