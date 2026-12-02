@@ -123,3 +123,43 @@ con revalidacion final. No hay congelacion, reservas, despacho ni cambios
 de flags en este paquete. El siguiente paquete necesita admission bajo
 el lock comun, consentimiento y fuentes actuales, persistencia de vinculo
 cohorte-campana y reconciliacion del resultado; no activar SEND antes.
+
+
+## Paquete 4: ensayo operativo de Campaign V2 (sin enviar)
+
+La opcion --operational ejecuta el compilador real del importador y el mismo
+calculo interno de preflight de despacho, sobre una proyeccion sintetica en
+memoria (campaign_id=0). Los guards del preflight publico permanecen intactos.
+No congela campanas, no crea aprobaciones, reservas, children ni jobs; no
+produce un fingerprint utilizable para autorizacion. Revalida variables,
+telefonos y ruta de emisor. Suma la demanda de todas las etapas y sucursales
+antes de consultar la politica vigente de cuota de Campaign V2; capacidad
+estimada de Suite no equivale a saldo real de Meta.
+
+Presupuesto: configurar RETENTION_IVENTAS_MAX_RUN_USD si existe un limite
+autorizado por corrida. Sin configuracion o con valor invalido, el presupuesto
+queda bloqueado. El estimado de maxima exposicion cubre todos los candidatos
+potenciales incluso si una plantilla esta pendiente; tambien se informa
+estimado de grupos que pasan preflight y cupo. Usa la referencia USD versionada
+existente, no confirma cobro. No presupone limite autorizado.
+
+    docker compose exec -T backend python -m scripts.plan_retention_campaign --actor-id 47 --cutoff 2026-11-30 --operational
+
+Agregar --live solo dentro de los dos dias posteriores al corte con snapshot
+de activos actual de maximo 120 minutos. La consulta CLI es solo lectura.
+
+En PREVIEW, el reports-scheduler invoca el ensayo operativo dentro de esa
+ventana, una sola evidencia por corte (lock existente), con reintentos si
+faltan fuentes. Persiste agregados en warehouse_audit_logs con accion
+RETENTION_OPERATIONAL_PREVIEW y referencia a run_id; no guarda PII. No altera
+el ledger de deteccion ni seguimiento de 7/15/30 dias. Permite ejecutar los
+seguimientos aunque el ensayo operativo falle. Mantener MODE=OFF hasta
+autorizacion expresa de PREVIEW; SEND sigue no soportado.
+
+Pendientes reales antes de autorizar el worker: fuente de consentimiento
+verificable por socio/telefono, evidencia de asistencia del mismo dia (no
+inferirla del corte cerrado), mandato de presupuesto y fuente de autorizacion,
+vinculo persistente cohorte-campana, reserva concurrente y gate final de envio.
+La conciliacion de contactos sigue leyendo la evidencia Campaign V2; no se
+crean intentos en el ensayo. No sustituir ninguno de estos controles por
+un flag global de consentimiento. El gate comun mantiene bloqueado el envio.

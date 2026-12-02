@@ -25,7 +25,7 @@ from app.services.marketing_campaign_v2_channel_routing_service import (
     resolve_configured_outbound_binding, CampaignV2SenderRoutingConflict,
 )
 from app.services.marketing_campaign_v2_excel_import_service import (
-    preview_excel_campaign, ExcelCampaignImportValidationError,
+    preview_excel_campaign, rehearse_excel_dispatch, ExcelCampaignImportValidationError,
 )
 from app.services.marketing_campaign_v2_template_upload_service import validate_template, upload_targets
 from app.services.marketing_campaign_v2_blacklist_service import get_blacklisted_phones
@@ -182,7 +182,8 @@ def _current_exclusion(member, row, closed_row, by_phone, blacklist, resolver, d
     return None
 
 
-def campaign_plan(*, cutoff: date, actor_id: int, live: bool = False, now: datetime | None = None):
+def campaign_plan(*, cutoff: date, actor_id: int, live: bool = False, now: datetime | None = None,
+                  operational: bool = False):
     """Simulate importer only; do not grant consent or authorize dispatch.
 
     Historical mode reads the persisted source. Live preview additionally
@@ -296,6 +297,7 @@ def campaign_plan(*, cutoff: date, actor_id: int, live: bool = False, now: datet
             continue
         grouped[(member.branch_id, decision.stage)].append((row, branch.sucursal_canon))
     reports = []
+    dispatch_plans = []
     inspections = {stage: _inspect_templates(scope, stage)
                    for stage in sorted({stage for _, stage in grouped})}
     for (branch_id, stage), items in sorted(grouped.items()):
@@ -308,11 +310,16 @@ def campaign_plan(*, cutoff: date, actor_id: int, live: bool = False, now: datet
         if route["status"] == "CATALOG_APPROVED_PRECHECK_ONLY":
             canon = route["branch"]
             try:
-                plan = preview_excel_campaign(
+                args = dict(
                     file_bytes=_csv_payload(items), filename=f"retention_{cutoff.isoformat()}.csv",
                     name=report["campaign_name"], purpose=PURPOSE, template_id=template.id,
                     allowed_sucursal_keys=[canon], session=session,
                 )
+                dispatch = None
+                if operational:
+                    plan, dispatch = rehearse_excel_dispatch(**args, now=at)
+                else:
+                    plan = preview_excel_campaign(**args)
                 if (plan["unique_recipient_count"] != len(items)
                         or plan["blacklist_excluded_count"] != 0
                         or plan["branch_counts"] != {canon: len(items)}):
@@ -320,7 +327,23 @@ def campaign_plan(*, cutoff: date, actor_id: int, live: bool = False, now: datet
                 else:
                     report["status"] = "IMPORT_PREVIEW_MATCH"
                     report["preview_fingerprint"] = plan["preview_fingerprint"]
-            except (ExcelCampaignImportValidationError, MarketingCampaignV2DispatchConfigError):
+                    if operational:
+                        expected_phones = {normalize_phone(r.telefono_digits) for r, _ in items}
+                        if (not dispatch.ready or len(dispatch.batches) != 1
+                                or dispatch.mode != "IMMEDIATE"
+                                or set(dispatch.sendable_phones) != expected_phones
+                                or len(dispatch.sendable_phones) != len(items)
+                                or dispatch.batches[0].sucursal_canon != canon
+                                or str(dispatch.batches[0].provider_channel_id) != route["outbound_channel_id"]):
+                            report["operational_status"] = "DISPATCH_PREFLIGHT_BLOCKED"
+                        else:
+                            from app.services.marketing_retention_operational_preview import quote_rehearsal
+                            quote = quote_rehearsal(dispatch)
+                            report["operational_status"] = "DISPATCH_PREFLIGHT_MATCH" if quote else "QUOTE_BLOCKED"
+                            if quote:
+                                report["maximum_estimated_usd"] = quote
+                                dispatch_plans.append((report, dispatch))
+            except (ExcelCampaignImportValidationError, MarketingCampaignV2DispatchConfigError, CampaignV2SenderRoutingConflict):
                 report["status"] = "IMPORT_PREVIEW_BLOCKED"
         reports.append(report)
     if live:
@@ -331,7 +354,7 @@ def campaign_plan(*, cutoff: date, actor_id: int, live: bool = False, now: datet
         if (current_after.id != current.id or closed_after.id != latest_snap.id
                 or coverage["attendance_run_ids"] != evidence["attendance_run_ids"]):
             raise retention.RetentionPreviewBlocked("LIVE_SOURCE_CHANGED_RETRY")
-    return {
+    result = {
         "status": "CAMPAIGN_PLAN_READ_ONLY", "run_id": int(run.id), "cutoff_date": cutoff.isoformat(),
         "mode": "LIVE_CLOSED_ATTENDANCE_PREVIEW" if live else "HISTORICAL_PREVIEW",
         "template_names": TEMPLATE_NAMES,
@@ -346,3 +369,9 @@ def campaign_plan(*, cutoff: date, actor_id: int, live: bool = False, now: datet
         "current_sources": fresh_evidence, "consent_verified": False, "cooldown_verified": False,
         "campaigns_created": 0, "provider_requests": 0, "send_authorized": False,
     }
+    if operational:
+        from app.services.marketing_retention_operational_preview import operational_summary
+        result["operational"] = operational_summary(
+            reports=reports, plans=dispatch_plans, session=session, now=at,
+        )
+    return result

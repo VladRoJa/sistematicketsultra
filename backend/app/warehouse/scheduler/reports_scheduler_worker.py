@@ -1090,11 +1090,16 @@ def _run_retention_preview_if_due(now: datetime) -> None:
     from app.services.marketing_retention_preview_service import RetentionPreviewBlocked
     try:
         result = run_retention_preview_day(now=now)
+        operational = result.get("operational")
+        if operational is not None:
+            logger.info("%s operational_status=%s audit_id=%s reason=%s", job_key,
+                        operational.get("status"), operational.get("audit_id"),
+                        operational.get("reason"))
         if result["status"] in {"OFF", "NOT_DUE", "PREVIEW_DAY_COMPLETED"}:
             _mark_job_as_completed(job_key, now.date())
             logger.info("%s status=%s", job_key, result["status"])
             return
-        logger.info("%s seguimiento pendiente", job_key)
+        logger.info("%s preview operativo o seguimiento pendiente", job_key)
     except RetentionPreviewBlocked as exc:
         db.session.rollback()
         logger.info("%s diferido: %s", job_key, str(exc))

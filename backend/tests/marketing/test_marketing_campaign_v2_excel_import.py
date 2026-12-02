@@ -465,3 +465,58 @@ def test_internal_before_commit_failure_rolls_back_campaign_and_recipients(sessi
         )
     assert session.query(MarketingCampaignV2ORM).count() == 0
     assert session.query(MarketingCampaignV2RecipientORM).count() == 0
+
+def test_dispatch_rehearsal_matches_real_frozen_preflight_without_writes(session):
+    from datetime import datetime, timezone
+    from app.services.marketing_campaign_v2_preflight_service import build_campaign_v2_preflight
+    from app.services.marketing_retention_operational_preview import quote_rehearsal
+    template=session.get(MarketingCampaignV2TemplateORM,1)
+    template.variables_json={"1":"first_name","2":"branch"}
+    session.commit()
+    now=datetime(2026,12,1,20,tzinfo=timezone.utc)
+    raw=_csv([
+        ["AZAHARES CUL","6861000001","Ana QA","12","MENSUAL","2026-12-31"],
+        ["AZAHARES CUL","6861000002","Beto QA","13","MENSUAL","2026-12-31"],
+    ])
+    args=dict(file_bytes=raw,filename="audiencia.csv",name="QA RETENTION",
+              purpose="ACTIVE_MEMBERS",template_id=1,
+              allowed_sucursal_keys=["AZAHARES_CUL"],session=session)
+    compiled,rehearsal=svc.rehearse_excel_dispatch(**args,now=now)
+    assert "recipients" not in compiled
+    assert rehearsal.campaign_id==0 and rehearsal.ready
+    assert rehearsal.mode=="IMMEDIATE" and quote_rehearsal(rehearsal)=="0.1084"
+    assert session.query(MarketingCampaignV2ORM).count()==0
+    assert session.query(MarketingCampaignV2RecipientORM).count()==0
+    assert not session.new and not session.dirty
+    assert compiled==svc.preview_excel_campaign(**args)
+    result=svc.freeze_excel_campaign(**args,created_by_user_id=47,
+        expected_preview_fingerprint=compiled["preview_fingerprint"])
+    actual=build_campaign_v2_preflight(campaign_id=result["campaign_id"],template_id=1,
+        allowed_sucursal_keys=["AZAHARES_CUL"],session=session,now=now)
+    assert actual.ready and actual.dispatch_fingerprint!=rehearsal.dispatch_fingerprint
+    assert actual.sendable_phones==rehearsal.sendable_phones
+    def transport(plan):
+        b=plan.batches[0]
+        return (b.sucursal_canon,b.provider_channel_id,b.template_name,
+                {r.phone_mx10:dict(r.variables) for r in b.recipients})
+    assert transport(actual)==transport(rehearsal)
+    assert transport(actual)[-1]=={
+        "6861000001":{"1":"Ana","2":"AZAHARES CUL"},
+        "6861000002":{"1":"Beto","2":"AZAHARES CUL"},
+    }
+
+
+def test_dispatch_rehearsal_rejects_blacklist_drift(session):
+    from datetime import datetime, timezone
+    session.add(MarketingCampaignV2BlacklistORM(
+        phone_mx10="6861000002",source_filename="qa.xlsx",created_by_user_id=47))
+    session.commit()
+    raw=_csv([
+        ["AZAHARES CUL","6861000001","Ana","12","MENSUAL","2026-12-31"],
+        ["AZAHARES CUL","6861000002","Beto","13","MENSUAL","2026-12-31"],
+    ])
+    with pytest.raises(svc.ExcelCampaignImportValidationError,match="audience changed"):
+        svc.rehearse_excel_dispatch(file_bytes=raw,filename="qa.csv",name="QA",
+            purpose="ACTIVE_MEMBERS",template_id=1,allowed_sucursal_keys=["AZAHARES_CUL"],
+            session=session,now=datetime(2026,12,1,20,tzinfo=timezone.utc))
+    assert session.query(MarketingCampaignV2ORM).count()==0
