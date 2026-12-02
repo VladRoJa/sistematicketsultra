@@ -166,6 +166,25 @@ def _snapshot_meta(day, session):
     return snap
 
 
+def _covered_dispatch_branches(attendance, scope, groups=()):
+    """Validate a complete partition of the authorized scope; never widen it."""
+    allowed = set(scope.allowed_branch_ids)
+    covered = attendance.get("covered_branch_ids")
+    omitted = attendance.get("omitted_branch_ids")
+    if (attendance.get("coverage_policy") != "OBSERVED_MEMBER_BRANCHES_V1"
+            or not isinstance(covered, list) or not isinstance(omitted, list)
+            or any(type(b) is not int for b in covered + omitted)
+            or not covered or len(set(covered)) != len(covered)
+            or len(set(omitted)) != len(omitted)
+            or set(covered) & set(omitted)
+            or set(covered) | set(omitted) != allowed
+            or attendance.get("coverage_status") != ("PARTIAL" if omitted else "COMPLETE")):
+        raise Blocked("RETENTION_ATTENDANCE_COVERAGE_INVALID")
+    if any(type(g.get("branch_id")) is not int or g["branch_id"] not in covered for g in groups):
+        raise Blocked("RETENTION_BRANCH_WITHOUT_SAME_DAY_COVERAGE")
+    return frozenset(covered)
+
+
 def _sources_current(*, cutoff, run, data, scope, now, session):
     day = _window(cutoff, now)
     sources = data["sources"]
@@ -194,8 +213,8 @@ def _sources_current(*, cutoff, run, data, scope, now, session):
             or not fresh(current.captured_at, now, timedelta(minutes=MAX_AGE_MINUTES))):
         raise Blocked("RETENTION_CURRENT_SOURCE_CHANGED_OR_STALE")
     attendance = data["attendance"]
+    _covered_dispatch_branches(attendance, scope, data["groups"])
     if (attendance["business_date"] != day.isoformat()
-            or not set(scope.allowed_branch_ids).issubset(attendance["covered_branch_ids"])
             or not attendance["source_sha256"]
             or not fresh(datetime.fromisoformat(attendance["capture_started_at"]), now, ATTENDANCE_MAX_AGE)):
         raise Blocked("RETENTION_SAME_DAY_ATTENDANCE_STALE")
@@ -283,6 +302,7 @@ def verify_retention_worker_claim(*, campaign, child, actor_id, now, session):
             or campaign.created_by_user_id != actor_id or child.campaign_v2_id != campaign.id):
         raise Blocked("RETENTION_MANDATE_INVALID")
     _budget_contract(data, limit)
+    _covered_dispatch_branches(data["attendance"], scope, data["groups"])
     matching = [g for g in data["groups"] if g["campaign_name"] == campaign.name]
     if len(matching) != 1:
         raise Blocked("RETENTION_MANDATE_GROUP_MISSING")
@@ -396,8 +416,13 @@ def run_dispatch(*, cutoff, actor, execute=False):
     if _window(cutoff, at) != day or not fresh(
             datetime.fromisoformat(attendance["capture_started_at"]), at, ATTENDANCE_MAX_AGE):
         raise Blocked("RETENTION_SAME_DAY_ATTENDANCE_STALE")
+    covered = _covered_dispatch_branches(attendance, scope)
+    omitted_counts = Counter()
     collected = []
-    def filter_contact(row):
+    def filter_contact(row, branch_id):
+        if branch_id not in covered:
+            omitted_counts[branch_id] += 1
+            return "SAME_DAY_ATTENDANCE_BRANCH_COVERAGE_MISSING"
         if str(row.pin or "").strip() in pins:
             return "SAME_DAY_VISIT_OBSERVED"
         return None
@@ -408,18 +433,27 @@ def run_dispatch(*, cutoff, actor, execute=False):
     summary = plan["operational"]
     entries = [(_group_spec(r, items), args, items) for r, args, items in collected
                if r.get("operational_status") == "TECHNICAL_PREVIEW_MATCH"]
+    _covered_dispatch_branches(attendance, scope, [g for g, _, _ in entries])
+    # Omitted branches are visible even when no candidate reaches the filter.
+    omitted_results = [
+        {"branch_id": b, "status": "SAME_DAY_ATTENDANCE_BRANCH_COVERAGE_MISSING",
+         "operational_status": "OMITTED_NO_SAME_DAY_COVERAGE",
+         "excluded_recipients": omitted_counts[b], "potential_recipients": 0}
+        for b in attendance["omitted_branch_ids"]
+    ]
     result = {"status": "DISPATCH_SOURCE_PREVIEW", "run_id": plan["run_id"],
               "cutoff_date": cutoff.isoformat(), "business_date": day.isoformat(),
               "candidate_count": plan["candidate_count"], "potential_recipients": plan["potential_recipients"],
               "excluded": plan["excluded"], "sources": plan["current_sources"],
               "contact_policy": CONTACT_POLICY, "individual_consent_verified": False,
               "attendance_capture": attendance,
+              "omitted_branches": omitted_results,
               "groups": len(entries), "technical_preview_recipients": sum(g["recipients"] for g, _, _ in entries),
               "branch_results": [
                   {k:r[k] for k in ("branch_id", "branch", "stage", "template_id", "status",
                                    "operational_status", "potential_recipients", "maximum_estimated_usd", "capacity")
                    if k in r} for r in plan["branches"]
-              ],
+              ] + omitted_results,
               "maximum_estimated_usd": summary["maximum_potential_estimated_usd"],
               "budget_status": summary["budget_status"],
               "campaigns_created": 0, "jobs_enqueued": 0, "provider_requests": 0,
@@ -445,6 +479,7 @@ def run_dispatch(*, cutoff, actor, execute=False):
             "business_date": day.isoformat(), "scope": sorted(scope.allowed_branch_ids),
             "sources": plan["current_sources"], "contact_policy": CONTACT_POLICY,
             "individual_consent_verified": False, "attendance": attendance,
+            "omitted_branches": omitted_results,
             "potential_recipients": plan["potential_recipients"],
             "groups": [g for g, _, _ in entries], "rate_version": USD_RATE_VERSION,
             "budget_limit_usd": format(limit, ".4f"), "maximum_estimated_usd": result["maximum_estimated_usd"]}
@@ -512,4 +547,5 @@ def observe_dispatch(*, cutoff, actor):
                            "provider_campaign_id": c.provider_campaign_id} for c in children]})
     return {"status": "DISPATCH_EVIDENCE_READ_ONLY", "mandate_id": mandate.id,
             "expected_groups": len(mandate.details["groups"]), "campaigns": groups,
+            "omitted_branches": mandate.details.get("omitted_branches", []),
             "provider_requests": 0, "auto_retry": False}

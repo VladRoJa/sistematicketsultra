@@ -83,12 +83,20 @@ def evaluate_attendance_capture(parsed, *, day, captured_at, source_sha256, scop
             raise RetentionPreviewBlocked("SAME_DAY_ATTENDANCE_IDENTITY_UNVERIFIED")
         covered.add(int(branch_id))
         pins.add(pin)
-    if set(scope.allowed_branch_ids) - covered:
+    # Keep all observed member PINs, including visits away from the home
+    # branch. Only scoped branches with positive evidence can dispatch.
+    allowed = set(scope.allowed_branch_ids)
+    covered &= allowed
+    omitted = allowed - covered
+    if not covered:
         raise RetentionPreviewBlocked("SAME_DAY_ATTENDANCE_BRANCH_COVERAGE_MISSING")
     return frozenset(pins), {
         "business_date": day.isoformat(), "capture_started_at": captured_at.isoformat(),
         "source_sha256": source_sha256, "source_rows": parsed.source_rows,
-        "covered_branch_ids": sorted(covered), "observed_pins": len(pins),
+        "covered_branch_ids": sorted(covered), "omitted_branch_ids": sorted(omitted),
+        "coverage_status": "PARTIAL" if omitted else "COMPLETE",
+        "coverage_policy": "OBSERVED_MEMBER_BRANCHES_V1",
+        "observed_pins": len(pins),
         "coverage_kind": "PARTIAL_DAY_REPORT_OBSERVED_BRANCHES_NOT_PROVIDER_CERTIFIED",
         "entry_time_basis": "GASCA_BRANCH_LOCAL_IANA_V1",
     }
