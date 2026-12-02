@@ -257,6 +257,54 @@ def preview_excel_campaign(
     return {key: value for key, value in plan.items() if key != "recipients"}
 
 
+def rehearse_excel_dispatch(
+    *, file_bytes: bytes, filename: str, name: str, purpose: str,
+    template_id: int, allowed_sucursal_keys: Iterable[str],
+    session: Any, now: datetime,
+):
+    """Internal read-only rehearsal; not a frozen campaign or dispatch mandate.
+
+    Reuse the exact importer and dispatch calculation. Synthetic ids exist
+    only in memory; no ORM objects are inserted, no approval fingerprint is
+    returned to an operator, and no provider or queue call is made.
+    """
+    from types import SimpleNamespace
+    from app.services.marketing_campaign_v2_preflight_service import _build_dispatch_projection
+
+    compiled = _compile(
+        file_bytes=file_bytes, filename=filename, name=name, purpose=purpose,
+        template_id=template_id, allowed_sucursal_keys=allowed_sucursal_keys,
+        session=session,
+    )
+    if compiled["blacklist_excluded_count"]:
+        raise ExcelCampaignImportValidationError("Rehearsal audience changed")
+    recipients = [
+        SimpleNamespace(
+            id=i, phone_mx10=r["phone"], member_name=r["member_name"],
+            member_id=r["member_id"], member_pin=r["member_pin"],
+            sucursal=r["sucursal"], tarifa_raw=r["tarifa"],
+            fecha_vencimiento_date=date.fromisoformat(r["expiration"]) if r["expiration"] else None,
+            evidence_rows=[SimpleNamespace(sucursal_key=r["sucursal_key"])],
+        )
+        for i, r in enumerate(compiled["recipients"], 1)
+    ]
+    routes = capture_sender_routes(
+        session=session, recipient_origins=(r.sucursal for r in recipients),
+    )
+    projection = {
+        "campaign": {"name": compiled["name"], "purpose": compiled["purpose"],
+                     "source": SOURCE, "audience_definition": (
+                         {ROUTING_SNAPSHOT_KEY: routes} if routes else {})},
+        "frozen_recipients": recipients, "sendable_recipients": recipients,
+        "blacklisted_phones": (), "campaign_excluded_recipient_ids": (),
+    }
+    plan = _build_dispatch_projection(
+        campaign_id=0, projection=projection, template_id=template_id,
+        provider="IVENTAS", schedule=None, active_session=session, now=now,
+    )
+    return {k:v for k,v in compiled.items() if k != "recipients"}, plan
+
+
 def freeze_excel_campaign(
     *, file_bytes: bytes, filename: str, name: str, purpose: str,
     template_id: int, allowed_sucursal_keys: Iterable[str] | None,

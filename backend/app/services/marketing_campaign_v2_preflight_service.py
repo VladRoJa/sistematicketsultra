@@ -144,7 +144,6 @@ def build_campaign_v2_preflight(
             )
     except TemplateProbeValidation as exc:
         raise MarketingCampaignV2DispatchConfigValidationError(str(exc)) from exc
-    routing_snapshot = (campaign.get("audience_definition") or {}).get(ROUTING_SNAPSHOT_KEY)
     if campaign.get("source") == FAILED_RECOVERY_SOURCE:
         derived = active_session.get(MarketingCampaignV2ORM, campaign_id)
         validate_failed_recovery_preflight(
@@ -198,6 +197,24 @@ def build_campaign_v2_preflight(
             )
         except DerivedContactConflict as exc:
             raise MarketingCampaignV2DispatchConfigValidationError(str(exc)) from exc
+    return _build_dispatch_projection(
+        campaign_id=campaign_id, projection=projection, template_id=template_id,
+        provider=provider, schedule=schedule, active_session=active_session,
+        now=now,
+    )
+
+
+def _build_dispatch_projection(
+    *, campaign_id, projection, template_id, provider, schedule, active_session,
+    now=None,
+) -> CampaignV2PreflightPlan:
+    """Internal shared calculation. Public preflight retains all source guards.
+
+    The import rehearsal uses an in-memory EXCEL_IMPORT projection with a
+    synthetic campaign id. Never use that fingerprint to approve a dispatch.
+    """
+    campaign = projection["campaign"]
+    routing_snapshot = (campaign.get("audience_definition") or {}).get(ROUTING_SNAPSHOT_KEY)
     purpose = str(campaign.get("purpose") or "").strip().upper()
     provider_name = str(provider or DEFAULT_PROVIDER).strip().upper()
     schedule_plan = normalize_campaign_v2_schedule(
