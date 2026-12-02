@@ -74,7 +74,7 @@ def test_budget_fail_closed_without_consent(monkeypatch,value,status):
     result=svc.operational_summary(reports=[],plans=[],session=object(),now=NOW)
     assert result["budget_status"]==status
     assert not result["send_authorized"]
-    assert "WORKER_MANDATE_NOT_IMPLEMENTED" in result["blockers"]
+    assert "WORKER_MANDATE_NOT_AUTHORIZED" in result["blockers"]
 
 
 def test_cross_cohort_phone_conflict_blocks_all_quota_requests(monkeypatch):

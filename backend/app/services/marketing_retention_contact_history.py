@@ -73,17 +73,20 @@ def classify_campaign(campaign, recipients, batches):
     return events
 
 
-def load_history(*, session):
+def load_history(*, session, exclude_campaign_id=None):
     # Include manual uses of the exact templates; prefix/metadata also catch
     # frozen automation campaigns before they have a child. No date truncation.
     metadata = Campaign.audience_definition_json["source_metadata"]
     child_campaigns = session.query(Batch.campaign_v2_id).filter(Batch.template_name.in_(list(TEMPLATE_NAMES.values())))
-    campaigns = session.query(Campaign).filter(or_(
+    query = session.query(Campaign).filter(or_(
         Campaign.name.startswith(CAMPAIGN_PREFIX),
         metadata["automation_job"].as_string() == JOB_KEY,
         metadata["template_name_at_freeze"].as_string().in_(list(TEMPLATE_NAMES.values())),
         Campaign.id.in_(child_campaigns),
-    )).all()
+    ))
+    if exclude_campaign_id is not None:
+        query = query.filter(Campaign.id != exclude_campaign_id)
+    campaigns = query.all()
     if not campaigns:
         return []
     ids = [c.id for c in campaigns]

@@ -183,13 +183,15 @@ def _current_exclusion(member, row, closed_row, by_phone, blacklist, resolver, d
 
 
 def campaign_plan(*, cutoff: date, actor_id: int, live: bool = False, now: datetime | None = None,
-                  operational: bool = False):
+                  operational: bool = False, _contact_filter=None, _collect=None):
     """Simulate importer only; do not grant consent or authorize dispatch.
 
     Historical mode reads the persisted source. Live preview additionally
     intersects with the latest closed attendance window and today's fresh
     canonical active snapshot. Same-day attendance is not certified here.
     """
+    if (_contact_filter is not None or _collect is not None) and not (live and operational):
+        raise retention.RetentionPreviewBlocked("INTERNAL_DISPATCH_PLAN_REQUIRES_LIVE")
     at = now or datetime.now(timezone.utc)
     retention._closed_cutoff(cutoff, at)
     scope = _scope(actor_id)
@@ -239,6 +241,7 @@ def campaign_plan(*, cutoff: date, actor_id: int, live: bool = False, now: datet
         if set(scope.allowed_branch_ids) - covered:
             raise retention.RetentionPreviewBlocked("CURRENT_ACTIVE_BRANCH_COVERAGE_MISSING")
         fresh_evidence = {"closed_attendance_date": closed.isoformat(),
+                          "closed_active_snapshot_id": int(latest_snap.id),
                           "closed_attendance_run_ids": evidence["attendance_run_ids"],
                           "current_active_snapshot_id": int(current.id),
                           "current_active_captured_at": captured.isoformat(),
@@ -295,6 +298,11 @@ def campaign_plan(*, cutoff: date, actor_id: int, live: bool = False, now: datet
         if decision.stage is None:
             excluded[decision.reason] += 1
             continue
+        if _contact_filter is not None:
+            reason = _contact_filter(row)
+            if reason:
+                excluded[reason] += 1
+                continue
         grouped[(member.branch_id, decision.stage)].append((row, branch.sucursal_canon))
     reports = []
     dispatch_plans = []
@@ -343,6 +351,8 @@ def campaign_plan(*, cutoff: date, actor_id: int, live: bool = False, now: datet
                             if quote:
                                 report["maximum_estimated_usd"] = quote
                                 dispatch_plans.append((report, dispatch))
+                                if _collect is not None:
+                                    _collect(report, args, tuple(items))
             except (ExcelCampaignImportValidationError, MarketingCampaignV2DispatchConfigError, CampaignV2SenderRoutingConflict):
                 report["status"] = "IMPORT_PREVIEW_BLOCKED"
         reports.append(report)

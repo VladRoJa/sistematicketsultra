@@ -82,7 +82,7 @@ def operational_summary(*, reports, plans, session, now):
         "BUDGET_WITHIN_LIMIT" if Decimal(potential_estimate) <= limit else "BUDGET_EXCEEDED"
     )
     blockers = ["CONSENT_SOURCE_NOT_VERIFIED", "SAME_DAY_ATTENDANCE_NOT_VERIFIED",
-                "WORKER_MANDATE_NOT_IMPLEMENTED", "FINAL_CONTACT_GATE_NOT_AUTHORIZED"]
+                "WORKER_MANDATE_NOT_AUTHORIZED", "FINAL_CONTACT_GATE_NOT_AUTHORIZED"]
     if budget_status != "BUDGET_WITHIN_LIMIT":
         blockers.append(budget_status)
     return {

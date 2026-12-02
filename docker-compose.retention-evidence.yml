@@ -1,0 +1,20 @@
+# Optional explicit overlay. Never used by the default compose invocation.
+# Bind the same authoritative export directory read-only to both services.
+# Host directory MUST exist; no empty directory fallback or default consent.
+services:
+  reports-scheduler:
+    volumes:
+      - type: bind
+        source: "${RETENTION_CONSENT_HOST_DIR:-/etc/suite-ultra/retention}"
+        target: /run/secrets/retention
+        read_only: true
+        bind:
+          create_host_path: false
+  campaign-v2-dispatch-worker:
+    volumes:
+      - type: bind
+        source: "${RETENTION_CONSENT_HOST_DIR:-/etc/suite-ultra/retention}"
+        target: /run/secrets/retention
+        read_only: true
+        bind:
+          create_host_path: false
