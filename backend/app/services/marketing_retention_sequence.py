@@ -4,6 +4,9 @@ from datetime import datetime, timedelta
 
 CAMPAIGN_PREFIX = "PREVENCION DESERCION - "
 JOB_KEY = "reports.retention_iventas"
+DISPATCH_MANDATE_ACTION = "RETENTION_DISPATCH_MANDATE"
+OPERATIONAL_PREVIEW_ACTION = "RETENTION_OPERATIONAL_PREVIEW"
+SCHEDULER_BLOCK_ACTION = "RETENTION_SCHEDULER_BLOCK"
 TEMPLATE_NAMES = {i: f"prevencion_desercion_v{i}" for i in range(1, 5)}
 COOLDOWN = timedelta(days=30)
 MESSAGES = {1: '\xa1Hola, Ana! \U0001f4aa\n\nSabemos que a veces la rutina diaria complica encontrar tiempo para entrenar.\n\nNo necesitas empezar de cero, solo dar el siguiente paso. Retoma tus objetivos y sigue construyendo tu mejor versi\xf3n.\n\n\xa1Te esperamos en Ultra Gym Mexicali Centro! Hoy es un buen d\xeda para volver. \U0001f525', 2: '\xa1Hola, Ana! \U0001f64c\n\nLos grandes cambios comienzan con peque\xf1os pasos. No tienes que recuperar todos los entrenamientos que te perdiste; basta con retomar el de hoy.\n\nEn Ultra Gym Mexicali Centro te esperamos para seguir avanzando a tu ritmo. \xa1Hazlo por ti! \U0001f4aa', 3: '\xa1Hola, Ana!\n\nRetomar el entrenamiento puede ser m\xe1s f\xe1cil cuando tienes apoyo. Si necesitas orientaci\xf3n para volver a tu rutina, ac\xe9rcate a nuestros entrenadores.\n\nEn Ultra Gym Mexicali Centro queremos acompa\xf1arte en cada paso de tu progreso. \xa1Vamos juntos! \U0001f4aa', 4: '\xa1Hola, Ana! \u2728\n\nEntrenar es regalarte un momento para ti, liberar el estr\xe9s y recuperar energ\xeda.\n\nDate ese espacio que mereces. En Ultra Gym Mexicali Centro te esperamos para seguir trabajando en tu bienestar. \xa1Hoy es un buen d\xeda para entrenar!'}

@@ -99,6 +99,7 @@
           </td>
           <td>{{job.worker_key}}</td>
           <td><span [title]="effectiveDetail(job.key)" [attr.aria-label]="effectiveDetail(job.key)">{{effectiveLabel(job.key)}}</span>
+            <small *ngIf="isRetention(job) && retentionNextNominal() as next">Proximo nominal: {{next}} (condicionado)</small>
             <small *ngIf="effectiveJob(job.key)?.state==='REPORTED'">Reportado · {{effectiveJob(job.key)?.schedule?.timezone}}</small>
             <small *ngIf="effectiveJob(job.key)?.state!=='REPORTED'">Referencia de código: {{job.schedule_reference}}</small>
           </td><td [ngClass]="workerHealthClass(job.worker_key)">
@@ -131,6 +132,26 @@
             <button type="button" *ngIf="canDiagnose(run)" (click)="openRunDiagnostic(run)">
               Ver diagnóstico
             </button>
+            <ng-container *ngIf="isRetention(selected) && run.retention as detail">
+              <small>{{retentionRunLabel(run)}} | Corte {{detail.cutoff_date || 'Sin fecha'}}</small>
+              <small *ngIf="detail.maximum_estimated_usd !== null">Maximo estimado USD {{detail.maximum_estimated_usd}} / limite {{detail.budget_limit_usd || 'Sin configurar'}}</small>
+              <small *ngIf="run.counts as c">
+                {{c.groups_pending || 0}} grupos pendientes; {{c.groups_review || 0}} por revisar;
+                {{c.recipients_held || 0}} retenidos; {{c.recipients_omitted || 0}} omitidos;
+                seguimiento de deteccion {{c.followups_completed || 0}}/3
+              </small>
+              <details *ngIf="detail.branches.length" class="cobranza-branches">
+                <summary>Ver grupos y omisiones ({{detail.branches.length}})</summary>
+                <div class="table-wrap"><table>
+                  <thead><tr><th>Sucursal</th><th>Etapa</th><th>Estado</th><th>Socios</th><th>Motivo</th></tr></thead>
+                  <tbody><tr *ngFor="let branch of detail.branches">
+                    <td>{{branch.branch}}</td><td>{{branch.stage || '?'}}</td><td>{{branch.status}}</td>
+                    <td>{{branch.recipients}}</td><td>{{branch.reason_code || '?'}}</td>
+                  </tr></tbody>
+                </table></div>
+              </details>
+              <small>Aceptacion del proveedor no equivale a entrega.</small>
+            </ng-container>
             <ng-container *ngIf="isCobranzaMultibranch(selected) && run.counts as counts">
               <small>
                 {{counts.branches_submitted || 0}} aceptadas por iVentas ·

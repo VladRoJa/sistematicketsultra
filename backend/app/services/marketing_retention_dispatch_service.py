@@ -51,13 +51,13 @@ from app.services.marketing_retention_campaign_plan import (
 from app.services.marketing_retention_operational_preview import _budget
 from app.services.marketing_retention_contact_history import load_history, classify_campaign
 from app.services.marketing_retention_sequence import (
-    JOB_KEY, CAMPAIGN_PREFIX, TEMPLATE_NAMES, next_contact,
+    JOB_KEY, CAMPAIGN_PREFIX, TEMPLATE_NAMES, next_contact, DISPATCH_MANDATE_ACTION,
 )
 from app.services.marketing_retention_dispatch_evidence import (
     ATTENDANCE_MAX_AGE, capture_attendance, fresh,
 )
 
-ACTION = "RETENTION_DISPATCH_MANDATE"
+ACTION = DISPATCH_MANDATE_ACTION
 VERSION = "RETENTION_DISPATCH_V1"
 CONTACT_POLICY = "EXISTING_CORPORATE_AUTHORIZATION_SUITE_BLACKLIST_V1"
 Blocked = retention.RetentionPreviewBlocked
@@ -480,6 +480,11 @@ def run_dispatch(*, cutoff, actor, execute=False):
             "sources": plan["current_sources"], "contact_policy": CONTACT_POLICY,
             "individual_consent_verified": False, "attendance": attendance,
             "omitted_branches": omitted_results,
+            "held_groups": [
+                {k: r[k] for k in ("branch_id", "branch", "stage", "potential_recipients",
+                                  "status", "operational_status") if k in r}
+                for r in plan["branches"] if r.get("operational_status") != "TECHNICAL_PREVIEW_MATCH"
+            ],
             "potential_recipients": plan["potential_recipients"],
             "groups": [g for g, _, _ in entries], "rate_version": USD_RATE_VERSION,
             "budget_limit_usd": format(limit, ".4f"), "maximum_estimated_usd": result["maximum_estimated_usd"]}

@@ -97,6 +97,8 @@ export class AutomationControlComponent implements OnInit,OnDestroy {
     if(!entry||entry.state==='UNVERIFIED'||!entry.schedule)return 'Sin verificar';
     if(entry.state==='DISABLED')return 'Deshabilitado';
     const schedule=entry.schedule;
+    if(schedule.kind==='RETENTION_AUTO_SEND')return 'SEND automatico: dias 1 y 16, '+schedule.slots[0];
+    if(schedule.kind==='RETENTION_PREVIEW')return 'Sin SEND automatico: '+schedule.slots[0];
     if(schedule.kind==='HOURLY_WINDOW'&&schedule.slots.length>1){
       return schedule.slots[0]+'–'+schedule.slots[schedule.slots.length-1]+' (horario local)';
     }
@@ -111,6 +113,26 @@ export class AutomationControlComponent implements OnInit,OnDestroy {
       INTERVAL_CHECK:'Comprobación periódica',
     };
     return names[schedule.kind]||'Condicional';
+  }
+  retentionNextNominal():string {
+    const entry=this.effectiveJob('reports.retention_iventas');
+    if(entry?.state!=='REPORTED'||entry.schedule?.kind!=='RETENTION_AUTO_SEND'||!entry.schedule.slots.length)return '';
+    const clock=currentTijuanaClock(new Date());
+    const slot=entry.schedule.slots[0];
+    const [year,month,day]=clock.date.split('-').map(Number);
+    // Calendar arithmetic uses UTC only to build date labels, not worker timestamps.
+    const next=day<16?new Date(Date.UTC(year,month-1,16)):new Date(Date.UTC(year,month,1));
+    if((day===1||day===16)&&clock.time<slot){
+      return clock.date+' '+slot;
+    }
+    return next.toISOString().slice(0,10)+' '+slot;
+  }
+  isRetention(job:Job|null):boolean {return job?.key==='reports.retention_iventas';}
+  retentionRunLabel(run:Run):string {
+    const c=run.counts;
+    if(run.evidence_type==='RETENTION_PREVIEW_ONLY')return 'PREVIEW: '+(c?.capacity_reviewed_recipients??0)+' prevalidados; sin envios';
+    if(run.evidence_type==='RETENTION_BLOCKED_ATTEMPT')return 'Bloqueado: '+(run.retention?.reason_code??'Revisar');
+    return (c?.groups_submitted??0)+'/'+(c?.groups_expected??0)+' grupos aceptados; '+(c?.recipients_submitted??0)+' socios';
   }
   effectiveDetail(jobKey:string):string {
     const entry=this.effectiveJob(jobKey);
@@ -369,6 +391,7 @@ export class AutomationControlComponent implements OnInit,OnDestroy {
     }
     // El audit de reportes solo acredita finalizaciones, no captura fallos.
     if(job.run_history_coverage==='COMPLETION_MARKERS_ONLY')return 'Finalización observada';
+    if(this.isRetention(job))return this.retentionRunLabel(run);
     if(job.key==='reports.churn_mensual_iventas'){
       if(run.evidence_type==='CHURN_PREVIEW_ONLY')return 'Simulacion ? sin envios';
       const counts=run.counts;

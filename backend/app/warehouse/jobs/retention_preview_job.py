@@ -35,7 +35,40 @@ def _configured_start_actor():
     return start, actor
 
 
-AUDIT_ACTION = "RETENTION_OPERATIONAL_PREVIEW"
+from app.services.marketing_retention_sequence import (
+    OPERATIONAL_PREVIEW_ACTION as AUDIT_ACTION, SCHEDULER_BLOCK_ACTION as BLOCK_ACTION,
+    JOB_KEY,
+)
+
+
+def record_retention_block(*, now, mode, reason):
+    """Persist only aggregate evidence of a blocked dispatch/preview attempt."""
+    import re
+    start, actor = _configured_start_actor()
+    day = now.astimezone(TIJUANA).date()
+    cutoff = day - timedelta(days=1)
+    while not is_detection_cutoff(cutoff):
+        cutoff -= timedelta(days=1)
+    if cutoff < start or (day - cutoff).days > 2:
+        return
+    # No arbitrary exception strings, identities, source rows or credentials.
+    code = reason if isinstance(reason, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}", reason) else "RETENTION_ATTEMPT_BLOCKED"
+    details = {"job_key": JOB_KEY, "source": "reports_scheduler",
+               "mode": mode, "business_date": day.isoformat(), "cutoff_date": cutoff.isoformat(),
+               "status": "BLOCKED", "reason": code}
+    session = db.session
+    session.rollback()
+    _lock(cutoff)
+    prior = session.query(Audit).filter(
+        Audit.action == BLOCK_ACTION,
+        Audit.details["business_date"].as_string() == day.isoformat(),
+        Audit.details["mode"].as_string() == mode,
+    ).order_by(Audit.id.desc()).first()
+    if not prior or prior.details != details:
+        session.add(Audit(action=BLOCK_ACTION, performed_by_user_id=actor, details=details))
+        session.commit()
+    else:
+        session.rollback()
 
 
 def run_operational_preview(*, cutoff: date, actor: int, now: datetime) -> dict:
