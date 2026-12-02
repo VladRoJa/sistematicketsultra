@@ -22,66 +22,6 @@ PHONE = "6861000001"
 OTHER = "6861000002"
 
 
-def consent_document():
-    return {"version":1,"source":"SYNTHETIC_TEST_ONLY","channel":"WHATSAPP",
-            "purpose":"MARKETING","observed_at":NOW.isoformat(),
-            "records":[
-                {"member_id":"100","phone":PHONE,"status":"GRANTED",
-                 "status_at":(NOW-timedelta(days=10)).isoformat(),"evidence_ref":"TEST-1"},
-                {"member_id":"200","phone":OTHER,"status":"REVOKED",
-                 "status_at":(NOW-timedelta(days=1)).isoformat(),"evidence_ref":"TEST-2"},
-            ]}
-
-
-def parse(doc, now=NOW):
-    return evidence.parse_consent(json.dumps(doc).encode(),source="SYNTHETIC_TEST_ONLY",now=now)
-
-
-def test_consent_exact_identity_and_latest_state_only():
-    doc=consent_document()
-    parsed=parse(doc)
-    assert parsed.permits("100",PHONE)
-    assert not parsed.permits("100",OTHER)
-    assert not parsed.permits("200",OTHER)
-    assert not parsed.permits("201",PHONE)
-    assert "granted" not in parsed.summary()
-    assert not parsed.permits("999",PHONE)
-    assert parsed.summary()["source"]=="SYNTHETIC_TEST_ONLY"
-    doc["records"][0]["status"]="REVOKED"
-    assert not parse(doc).permits("100",PHONE)
-    assert parsed.digest!=parse(doc).digest
-
-
-@pytest.mark.parametrize("mutation",[
-    lambda d:d.update(source="OTHER"),
-    lambda d:d.update(channel="SMS"),
-    lambda d:d.update(purpose="TRANSACTIONAL"),
-    lambda d:d.update(observed_at=(NOW-timedelta(minutes=121)).isoformat()),
-    lambda d:d.update(observed_at=(NOW+timedelta(seconds=1)).isoformat()),
-    lambda d:d.update(observed_at="2026-12-02T10:00:00"),
-    lambda d:d["records"].append(deepcopy(d["records"][0])),
-    lambda d:d["records"][0].update(evidence_ref=""),
-    lambda d:d["records"][0].update(status="UNKNOWN"),
-    lambda d:d["records"][0].update(status_at=(NOW+timedelta(seconds=1)).isoformat()),
-    lambda d:d["records"][0].update(phone="521"+PHONE),
-])
-def test_consent_rejects_invalid_ambiguous_or_stale_export(mutation):
-    doc=consent_document()
-    mutation(doc)
-    with pytest.raises(svc.Blocked):
-        parse(doc)
-
-
-def test_consent_missing_source_and_duplicate_json_keys(monkeypatch):
-    monkeypatch.delenv("RETENTION_IVENTAS_CONSENT_SOURCE",raising=False)
-    monkeypatch.delenv("RETENTION_IVENTAS_CONSENT_FILE",raising=False)
-    with pytest.raises(svc.Blocked,match="CONSENT_SOURCE_NOT_CONFIGURED"):
-        evidence.load_consent(now=NOW)
-    raw=json.dumps(consent_document()).replace('"version": 1','"version": 1, "version": 1').encode()
-    with pytest.raises(svc.Blocked,match="CONSENT_EXPORT_INVALID"):
-        evidence.parse_consent(raw,source="SYNTHETIC_TEST_ONLY",now=NOW)
-
-
 def test_same_day_positive_pins_and_scope_coverage(monkeypatch):
     from app.routine_control.pipeline import branch_resolver
     monkeypatch.setattr(branch_resolver,"resolve_gasca_branch_id",
@@ -151,8 +91,8 @@ def test_read_only_source_preview_filters_without_freeze_or_queue(monkeypatch):
     session=MagicMock()
     monkeypatch.setattr(svc,"db",NS(session=session))
     monkeypatch.setattr(svc,"_require_actor",lambda actor:NS(allowed_branch_ids=(1,)))
-    consent=parse(consent_document())
-    monkeypatch.setattr(svc,"load_consent",lambda **kw:consent)
+    blocked_phones=set()
+    monkeypatch.setattr(svc,"get_blacklisted_phones",lambda *,phones,session: set(phones)&blocked_phones)
     attendance={"capture_started_at":NOW.isoformat(),"source_sha256":"a"*64}
     monkeypatch.setattr(svc,"capture_attendance",lambda **kw:(frozenset({"002"}),attendance))
     monkeypatch.setenv("RETENTION_IVENTAS_MAX_RUN_USD","150")
@@ -163,7 +103,8 @@ def test_read_only_source_preview_filters_without_freeze_or_queue(monkeypatch):
         f=kw["_contact_filter"]
         assert f(allowed) is None
         assert f(NS(id_socio="200",telefono_digits=OTHER,pin="002"))=="SAME_DAY_VISIT_OBSERVED"
-        assert f(NS(id_socio="200",telefono_digits=OTHER,pin="003"))=="CONSENT_NOT_EVIDENCED"
+        assert f(NS(id_socio="200",telefono_digits=OTHER,pin="003")) is None
+        # Initial opt-outs are already excluded by the shared campaign planner.
         report={"branch_id":1,"branch":"A","stage":1,"template_id":70,
                 "template_name":"prevencion_desercion_v1","outbound_channel_id":"c",
                 "campaign_name":"PREVENCION DESERCION - 2026-11-30 - A - 1",
@@ -171,7 +112,7 @@ def test_read_only_source_preview_filters_without_freeze_or_queue(monkeypatch):
                 "potential_recipients":1,"operational_status":"TECHNICAL_PREVIEW_MATCH"}
         kw["_collect"](report,{},((allowed,"A"),))
         return {"run_id":7,"candidate_count":3,"potential_recipients":1,
-                "excluded":{"SAME_DAY_VISIT_OBSERVED":1,"CONSENT_NOT_EVIDENCED":1},
+                "excluded":{"SAME_DAY_VISIT_OBSERVED":1,"BLACKLISTED":1},
                 "current_sources":{"current_active_snapshot_id":171},"branches":[report],
                 "operational":{"maximum_potential_estimated_usd":"0.0542","budget_status":"BUDGET_WITHIN_LIMIT"}}
     monkeypatch.setattr(svc,"campaign_plan",planner)
@@ -181,9 +122,15 @@ def test_read_only_source_preview_filters_without_freeze_or_queue(monkeypatch):
     monkeypatch.setattr(svc,"enqueue_verified_campaign",enqueue)
     result=svc.run_dispatch(cutoff=CUT,actor=47,execute=False)
     assert result["technical_preview_recipients"]==1
-    assert result["excluded"]=={"SAME_DAY_VISIT_OBSERVED":1,"CONSENT_NOT_EVIDENCED":1}
+    assert result["excluded"]=={"SAME_DAY_VISIT_OBSERVED":1,"BLACKLISTED":1}
     assert result["campaigns_created"]==result["jobs_enqueued"]==result["provider_requests"]==0
     assert not result["send_authorized"]
+    assert result["blacklist_rechecked"] and not result["individual_consent_verified"]
+    assert result["contact_policy"]==svc.CONTACT_POLICY
+    freeze.assert_not_called(); enqueue.assert_not_called(); session.commit.assert_not_called()
+    blocked_phones.add(PHONE)
+    with pytest.raises(svc.Blocked,match="BLACKLIST_CHANGED"):
+        svc.run_dispatch(cutoff=CUT,actor=47,execute=False)
     freeze.assert_not_called(); enqueue.assert_not_called(); session.commit.assert_not_called()
 
 
@@ -214,8 +161,8 @@ def test_worker_verifies_mandate_and_exact_child_then_rejects_drift(monkeypatch)
     monkeypatch.setattr(svc,"datetime",FixedClock)
     monkeypatch.setattr(svc,"_require_send_settings",lambda *a:Decimal("150"))
     monkeypatch.setattr(svc,"_require_actor",lambda *a:NS(allowed_branch_ids=(1,)))
-    consent=parse(consent_document())
-    monkeypatch.setattr(svc,"load_consent",lambda **kw:consent)
+    blocked_phones=set()
+    monkeypatch.setattr(svc,"get_blacklisted_phones",lambda *,phones,session: set(phones)&blocked_phones)
     fresh=MagicMock()
     monkeypatch.setattr(svc,"_fresh_contacts",fresh)
     monkeypatch.setattr(svc,"_sources_current",lambda **kw:object())
@@ -228,7 +175,7 @@ def test_worker_verifies_mandate_and_exact_child_then_rejects_drift(monkeypatch)
           "import_fingerprint":"a"*64}
     data={"version":svc.VERSION,"status":"AUTHORIZED_PREPARATION","job_key":svc.JOB_KEY,
           "mode":"SEND","cutoff_date":CUT.isoformat(),"business_date":DAY.isoformat(),
-          "run_id":9,"scope":[1],"sources":{},"consent":consent.summary(),
+          "run_id":9,"scope":[1],"sources":{},"contact_policy":svc.CONTACT_POLICY,
           "attendance":{"capture_started_at":NOW.isoformat()},"groups":[spec],
           "potential_recipients":1,"rate_version":svc.USD_RATE_VERSION,
           "budget_limit_usd":"150.0000","maximum_estimated_usd":"0.0542"}
@@ -256,6 +203,14 @@ def test_worker_verifies_mandate_and_exact_child_then_rejects_drift(monkeypatch)
     kwargs=dict(campaign=campaign,child=child,actor_id=47,now=NOW,session=session)
     svc.verify_retention_worker_claim(**kwargs)
     assert fresh.call_args.kwargs["exclude_campaign_id"]==7
+    blocked_phones.add(PHONE)
+    with pytest.raises(svc.Blocked,match="BLACKLIST_CHANGED"):
+        svc.verify_retention_worker_claim(**kwargs)
+    blocked_phones.clear()
+    data["contact_policy"]="other"
+    with pytest.raises(svc.Blocked,match="MANDATE_INVALID"):
+        svc.verify_retention_worker_claim(**kwargs)
+    data["contact_policy"]=svc.CONTACT_POLICY
     child.provider_channel_id="other"
     with pytest.raises(svc.Blocked,match="CHILD_MANDATE_MISMATCH"):
         svc.verify_retention_worker_claim(**kwargs)
@@ -272,10 +227,10 @@ def test_worker_verifies_mandate_and_exact_child_then_rejects_drift(monkeypatch)
     with pytest.raises(svc.Blocked,match="EXECUTION_EXPIRED"):
         svc.verify_retention_worker_claim(**kwargs)
 
-def test_fresh_contacts_checks_current_roster_consent_and_rotation(monkeypatch):
+def test_fresh_contacts_checks_current_roster_blacklist_and_rotation(monkeypatch):
     from app.services.marketing_retention_sequence import ContactEvidence
-    consent=parse(consent_document())
-    monkeypatch.setattr(svc,"load_consent",lambda **kw:consent)
+    blocked_phones=set()
+    monkeypatch.setattr(svc,"get_blacklisted_phones",lambda *,phones,session: set(phones)&blocked_phones)
     monkeypatch.setattr(svc,"_sources_current",lambda **kw:NS(id=171,row_count_valid=1))
     row=NS(id_socio="100",telefono_digits=PHONE,pin="001",nombre="Ana",tarifa="Mensual",
            fecha_vencimiento_date=date(2026,12,31),fecha_ingreso_local=datetime(2026,8,1),
@@ -302,7 +257,7 @@ def test_fresh_contacts_checks_current_roster_consent_and_rotation(monkeypatch):
         return q
     session.query.side_effect=query
     kwargs=dict(recipients=[recipient],spec=spec,run=NS(id=9,cutoff_date=CUT),
-                data={"consent":consent.summary()},scope=scope,now=NOW,session=session,exclude_campaign_id=7)
+                data={},scope=scope,now=NOW,session=session,exclude_campaign_id=7)
     svc._fresh_contacts(**kwargs)
     row.aplica_kpi=False
     with pytest.raises(svc.Blocked,match="CONTACT_REVALIDATION_FAILED"):
@@ -316,8 +271,12 @@ def test_fresh_contacts_checks_current_roster_consent_and_rotation(monkeypatch):
     with pytest.raises(svc.Blocked,match="TEMPLATE_OR_CHANNEL_CHANGED"):
         svc._fresh_contacts(**kwargs)
     route["outbound_channel_id"]="c"
-    changed=consent_document()
-    changed["records"][0]["status"]="REVOKED"
-    monkeypatch.setattr(svc,"load_consent",lambda **kw:parse(changed))
-    with pytest.raises(svc.Blocked,match="CONSENT_EXPORT_CHANGED"):
+    blocked_phones.add(PHONE)
+    with pytest.raises(svc.Blocked,match="BLACKLIST_CHANGED"):
+        svc._fresh_contacts(**kwargs)
+    blocked_phones.clear()
+    def unavailable(**kw):
+        raise RuntimeError("synthetic database unavailable")
+    monkeypatch.setattr(svc,"get_blacklisted_phones",unavailable)
+    with pytest.raises(RuntimeError,match="database unavailable"):
         svc._fresh_contacts(**kwargs)

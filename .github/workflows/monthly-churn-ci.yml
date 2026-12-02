@@ -9,7 +9,6 @@ on:
       - 'backend/app/services/marketing_retention_dispatch_*'
       - 'backend/scripts/dispatch_retention.py'
       - 'backend/tests/services/test_marketing_retention_dispatch.py'
-      - 'docker-compose.retention-evidence.yml'
       - 'backend/app/services/marketing_retention_operational_preview.py'
       - 'backend/app/services/marketing_campaign_v2_preflight_service.py'
       - 'backend/tests/services/test_marketing_retention_operational_preview.py'

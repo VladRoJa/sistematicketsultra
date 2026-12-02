@@ -1,7 +1,7 @@
 """Governed retention preparation and final worker admission.
 
 No direct provider HTTP, no public endpoint, no legacy/manual retry. A run
-mandate binds the exact preflight audience, consent export and partial-day
+mandate binds the exact preflight audience, existing opt-out policy and partial-day
 attendance capture. Every claim rechecks sources and contact history.
 """
 from __future__ import annotations
@@ -44,6 +44,7 @@ from app.services.marketing_campaign_v2_usd_pricing_service import (
 )
 from app.services.marketing_campaign_v2_background_worker_service import FLAGS
 from app.services.marketing_phone import normalize_phone
+from app.services.marketing_campaign_v2_blacklist_service import get_blacklisted_phones
 from app.services.marketing_retention_campaign_plan import (
     campaign_plan, _scope, _inspect_templates, expected_fingerprint, MAX_AGE_MINUTES,
 )
@@ -53,11 +54,12 @@ from app.services.marketing_retention_sequence import (
     JOB_KEY, CAMPAIGN_PREFIX, TEMPLATE_NAMES, next_contact,
 )
 from app.services.marketing_retention_dispatch_evidence import (
-    ATTENDANCE_MAX_AGE, load_consent, capture_attendance, fresh,
+    ATTENDANCE_MAX_AGE, capture_attendance, fresh,
 )
 
 ACTION = "RETENTION_DISPATCH_MANDATE"
 VERSION = "RETENTION_DISPATCH_V1"
+CONTACT_POLICY = "EXISTING_CORPORATE_AUTHORIZATION_SUITE_BLACKLIST_V1"
 Blocked = retention.RetentionPreviewBlocked
 TIJUANA = retention.TIJUANA
 
@@ -118,6 +120,12 @@ def _identity_hash(identities):
             or len({r[1] for r in rows}) != len(rows)):
         raise Blocked("RETENTION_AUDIENCE_IDENTITY_INVALID")
     return sha256(json.dumps(sorted(rows), ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _assert_not_blacklisted(*, phones, session):
+    """Re-read the authoritative Suite opt-out list; never infer individual consent."""
+    if get_blacklisted_phones(phones=phones, session=session):
+        raise Blocked("RETENTION_BLACKLIST_CHANGED")
 
 
 def _group_spec(report, items):
@@ -207,9 +215,7 @@ def _fresh_contacts(*, recipients, spec, run, data, scope, now, session, exclude
         ActiveRow.snapshot_id == snapshot.id,
         ActiveRow.id_socio.in_([r.member_id for r in recipients]),
     ).all()
-    consent = load_consent(now=now)
-    if consent.summary() != data["consent"]:
-        raise Blocked("RETENTION_CONSENT_EXPORT_CHANGED")
+    _assert_not_blacklisted(phones=[r.phone_mx10 for r in recipients], session=session)
     current, _ = retention._row_index(rows)
     frozen = session.query(Member).filter(Member.run_id == run.id,
         Member.member_id.in_([r.member_id for r in recipients])).all()
@@ -229,8 +235,7 @@ def _fresh_contacts(*, recipients, spec, run, data, scope, now, session, exclude
         matches = current.get(ident, ())
         if (member is None or member.exclusion is not None or member.branch_id != spec["branch_id"]
                 or len(matches) != 1 or len(by_member.get(ident, ())) != 1
-                or current_phones.get(phone, set()) != {ident}
-                or not consent.permits(ident, phone)):
+                or current_phones.get(phone, set()) != {ident}):
             raise Blocked("RETENTION_CONTACT_REVALIDATION_FAILED")
         row = matches[0]
         branch = resolver.resolve(row.sucursal_raw)
@@ -271,6 +276,7 @@ def verify_retention_worker_claim(*, campaign, child, actor_id, now, session):
     if (mandate is None or mandate.action != ACTION or mandate.performed_by_user_id != actor_id
             or not isinstance(data, dict) or data.get("version") != VERSION
             or data.get("status") != "AUTHORIZED_PREPARATION" or data.get("job_key") != JOB_KEY
+            or data.get("contact_policy") != CONTACT_POLICY
             or data.get("mode") != "SEND" or data.get("cutoff_date") != cutoff.isoformat()
             or data.get("business_date") != now.astimezone(TIJUANA).date().isoformat()
             or meta.get("automation_job") != JOB_KEY or campaign.source != "EXCEL_IMPORT"
@@ -308,8 +314,6 @@ def verify_retention_worker_claim(*, campaign, child, actor_id, now, session):
     checked = datetime.now(timezone.utc)
     if _require_send_settings(cutoff, actor_id, checked) != limit:
         raise Blocked("RETENTION_RUN_BUDGET_MISMATCH")
-    if load_consent(now=checked).summary() != data["consent"]:
-        raise Blocked("RETENTION_CONSENT_EXPORT_CHANGED")
     _sources_current(cutoff=cutoff, run=run, data=data, scope=scope, now=checked, session=session)
     checked = datetime.now(timezone.utc)
     if (not fresh(datetime.fromisoformat(data["attendance"]["capture_started_at"]), checked, ATTENDANCE_MAX_AGE)
@@ -322,6 +326,8 @@ def verify_retention_worker_claim(*, campaign, child, actor_id, now, session):
     execution = session.get(Execution, jobs[0].execution_id)
     if execution is None or execution.status != "AUTHORIZED" or execution.expires_at <= checked:
         raise Blocked("RETENTION_EXECUTION_EXPIRED")
+    # Last opt-out check under the shared contact admission lock before SUBMITTING.
+    _assert_not_blacklisted(phones=[r.phone_mx10 for r in recipients], session=session)
 
 
 def _prior_mandate(session, cutoff):
@@ -365,7 +371,6 @@ def run_dispatch(*, cutoff, actor, execute=False):
     if execute and (prior := _prior_mandate(session, cutoff)) is not None:
         return {"status": "MANDATE_ALREADY_EXISTS_REVIEW", "mandate_id": prior.id,
                 "provider_requests": 0, "new_send_authorized": False}
-    consent = load_consent(now=at)
     if execute:
         # Existing Gasca refresh, only if today's exact snapshot is missing or
         # stale. Do not loosen freshness, and do not overwrite closed days.
@@ -383,7 +388,6 @@ def run_dispatch(*, cutoff, actor, execute=False):
         if _window(cutoff, at) != day or not fresh(_snapshot_meta(day, session).captured_at,
                                                     at, timedelta(minutes=MAX_AGE_MINUTES)):
             raise Blocked("RETENTION_CURRENT_SOURCE_CHANGED_OR_STALE")
-        consent = load_consent(now=at)
     # Release the transaction before a potentially long report download.
     session.rollback()
     pins, attendance = capture_attendance(day=day, scope=scope, session=session)
@@ -392,14 +396,10 @@ def run_dispatch(*, cutoff, actor, execute=False):
     if _window(cutoff, at) != day or not fresh(
             datetime.fromisoformat(attendance["capture_started_at"]), at, ATTENDANCE_MAX_AGE):
         raise Blocked("RETENTION_SAME_DAY_ATTENDANCE_STALE")
-    if load_consent(now=at).summary() != consent.summary():
-        raise Blocked("RETENTION_CONSENT_EXPORT_CHANGED")
     collected = []
     def filter_contact(row):
         if str(row.pin or "").strip() in pins:
             return "SAME_DAY_VISIT_OBSERVED"
-        if not consent.permits(row.id_socio, row.telefono_digits):
-            return "CONSENT_NOT_EVIDENCED"
         return None
     def collect(report, args, items):
         collected.append((report, args, items))
@@ -412,7 +412,8 @@ def run_dispatch(*, cutoff, actor, execute=False):
               "cutoff_date": cutoff.isoformat(), "business_date": day.isoformat(),
               "candidate_count": plan["candidate_count"], "potential_recipients": plan["potential_recipients"],
               "excluded": plan["excluded"], "sources": plan["current_sources"],
-              "consent_export": consent.summary(), "attendance_capture": attendance,
+              "contact_policy": CONTACT_POLICY, "individual_consent_verified": False,
+              "attendance_capture": attendance,
               "groups": len(entries), "technical_preview_recipients": sum(g["recipients"] for g, _, _ in entries),
               "branch_results": [
                   {k:r[k] for k in ("branch_id", "branch", "stage", "template_id", "status",
@@ -424,9 +425,10 @@ def run_dispatch(*, cutoff, actor, execute=False):
               "campaigns_created": 0, "jobs_enqueued": 0, "provider_requests": 0,
               "send_authorized": False}
     preview_checked_at = datetime.now(timezone.utc)
-    if (not fresh(datetime.fromisoformat(attendance["capture_started_at"]), preview_checked_at, ATTENDANCE_MAX_AGE)
-            or load_consent(now=preview_checked_at).summary() != consent.summary()):
+    if not fresh(datetime.fromisoformat(attendance["capture_started_at"]), preview_checked_at, ATTENDANCE_MAX_AGE):
         raise Blocked("RETENTION_SOURCE_CHANGED_OR_STALE_DURING_PREVIEW")
+    _assert_not_blacklisted(phones=[normalize_phone(row.telefono_digits) for _, _, items in entries for row, _ in items], session=session)
+    result["blacklist_rechecked"] = True
     if not execute:
         return result
     if summary["budget_status"] != "BUDGET_WITHIN_LIMIT" or not entries:
@@ -441,13 +443,15 @@ def run_dispatch(*, cutoff, actor, execute=False):
     data = {"version": VERSION, "status": "AUTHORIZED_PREPARATION", "mode": "SEND",
             "job_key": JOB_KEY, "run_id": plan["run_id"], "cutoff_date": cutoff.isoformat(),
             "business_date": day.isoformat(), "scope": sorted(scope.allowed_branch_ids),
-            "sources": plan["current_sources"], "consent": consent.summary(), "attendance": attendance,
+            "sources": plan["current_sources"], "contact_policy": CONTACT_POLICY,
+            "individual_consent_verified": False, "attendance": attendance,
             "potential_recipients": plan["potential_recipients"],
             "groups": [g for g, _, _ in entries], "rate_version": USD_RATE_VERSION,
             "budget_limit_usd": format(limit, ".4f"), "maximum_estimated_usd": result["maximum_estimated_usd"]}
     now = datetime.now(timezone.utc)
-    if _require_send_settings(cutoff, actor, now) != limit or load_consent(now=now).summary() != data["consent"]:
-        raise Blocked("RETENTION_SEND_SETTINGS_OR_CONSENT_CHANGED")
+    if _require_send_settings(cutoff, actor, now) != limit:
+        raise Blocked("RETENTION_SEND_SETTINGS_CHANGED")
+    _assert_not_blacklisted(phones=[normalize_phone(row.telefono_digits) for _, _, items in entries for row, _ in items], session=session)
     _budget_contract(data, limit)
     run = session.get(Run, data["run_id"])
     if run is None:

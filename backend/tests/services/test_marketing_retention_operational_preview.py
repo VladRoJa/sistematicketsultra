@@ -53,7 +53,7 @@ def test_budget_and_capacity_combined_without_reservations(monkeypatch):
     assert result["maximum_preflight_estimated_usd"]=="14.6340"
     assert result["maximum_capacity_reviewed_estimated_usd"]=="0.5420"
     assert result["budget_status"]=="BUDGET_EXCEEDED"
-    assert "CONSENT_SOURCE_NOT_VERIFIED" in result["blockers"]
+    assert "SAME_DAY_ATTENDANCE_NOT_VERIFIED" in result["blockers"]
     assert result["send_authorized"] is False
     assert result["jobs_enqueued"]==result["reservations_created"]==result["provider_requests"]==0
     assert first[0]["operational_status"]=="CAPACITY_REVIEW_HOLD"
@@ -66,7 +66,7 @@ def test_budget_and_capacity_combined_without_reservations(monkeypatch):
     (None,"BUDGET_NOT_CONFIGURED"),("0","BUDGET_INVALID"),
     ("NaN","BUDGET_INVALID"),("-1","BUDGET_INVALID"),("Infinity","BUDGET_INVALID"),
     ("1.00001","BUDGET_INVALID"),("100.0000","BUDGET_WITHIN_LIMIT")])
-def test_budget_fail_closed_without_consent(monkeypatch,value,status):
+def test_budget_fail_closed_without_mandate(monkeypatch,value,status):
     if value is None:
         monkeypatch.delenv("RETENTION_IVENTAS_MAX_RUN_USD",raising=False)
     else:
