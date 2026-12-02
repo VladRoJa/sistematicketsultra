@@ -116,3 +116,24 @@ no es entregado; incierto bloquea cooldown/rotacion y requiere
 conciliacion oficial V2. El seguimiento 7/15/30 dias permanece separado
 de la evidencia de contacto. No afirmar efecto causal ni entrega sin
 datos de proveedor. Desactivar switches de retencion si hay incidente.
+
+
+### Cobertura parcial por sucursal
+
+El reporte de asistencias del d?a puede carecer de registros SOCIO en una
+sucursal (cierre operativo, contingencia o falta de datos). No se interpreta
+como cero visitas verificadas. Con un reporte v?lido y al menos una sucursal
+autorizada observada, la captura devuelve la partici?n exacta del alcance:
+`covered_branch_ids`, `omitted_branch_ids`, `coverage_status` y
+`coverage_policy=OBSERVED_MEMBER_BRANCHES_V1`. El PREVIEW excluye los candidatos
+de las sucursales omitidas antes de preparar grupos, y muestra su ID, motivo y
+conteo de candidatos excluidos despu?s de los dem?s filtros. Los PIN observados
+en cualquier sucursal siguen excluyendo visitas del d?a.
+
+El mandato conserva el alcance nacional original, la partici?n y las omisiones.
+La preparaci?n y el worker comprueban que todos los grupos est?n dentro del
+subconjunto cubierto. Un reporte inv?lido, sin ninguna sucursal cubierta,
+identidades SOCIO inv?lidas o evidencia vencida sigue bloqueando todo. No se
+relajan los controles sobre fuentes hist?ricas/padr?n actual, presupuesto,
+lista negra, autorizaci?n, cuotas o duplicados. Una omisi?n no autoriza un
+segundo mandato ni un reenv?o autom?tico del mismo corte.

@@ -299,7 +299,7 @@ def campaign_plan(*, cutoff: date, actor_id: int, live: bool = False, now: datet
             excluded[decision.reason] += 1
             continue
         if _contact_filter is not None:
-            reason = _contact_filter(row)
+            reason = _contact_filter(row, member.branch_id)
             if reason:
                 excluded[reason] += 1
                 continue

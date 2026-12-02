@@ -37,8 +37,16 @@ def test_same_day_positive_pins_and_scope_coverage(monkeypatch):
     assert "001" not in json.dumps(summary)
     assert evidence.fresh(NOW,NOW+timedelta(minutes=15),evidence.ATTENDANCE_MAX_AGE)
     assert not evidence.fresh(NOW,NOW+timedelta(minutes=15,seconds=1),evidence.ATTENDANCE_MAX_AGE)
-    with pytest.raises(svc.Blocked,match="BRANCH_COVERAGE"):
-        evidence.evaluate_attendance_capture(NS(visits=(visit("A","001"),),rejections=[],source_rows=1),**args)
+    partial_pins, partial = evidence.evaluate_attendance_capture(
+        NS(visits=(visit("A","001"),),rejections=[],source_rows=1), **args)
+    assert partial_pins == {"001"}
+    assert partial["covered_branch_ids"] == [1] and partial["omitted_branch_ids"] == [2]
+    assert partial["coverage_status"] == "PARTIAL"
+    assert summary["coverage_status"] == "COMPLETE" and summary["omitted_branch_ids"] == []
+    with pytest.raises(svc.Blocked, match="BRANCH_COVERAGE"):
+        evidence.evaluate_attendance_capture(
+            NS(visits=(visit("A","001"),),rejections=[],source_rows=1),
+            **{**args, "scope": NS(allowed_branch_ids=(2,))})
     with pytest.raises(svc.Blocked,match="ATTENDANCE_INVALID"):
         evidence.evaluate_attendance_capture(NS(visits=parsed.visits,rejections=[1],source_rows=3),**args)
     with pytest.raises(svc.Blocked,match="IDENTITY_UNVERIFIED"):
@@ -70,8 +78,11 @@ def test_same_day_non_member_rows_do_not_require_branch_or_pin(monkeypatch):
     assert summary["covered_branch_ids"] == [1, 2]
     assert summary["source_rows"] == 5
     assert [call.args[0] for call in resolve.call_args_list] == ["A", "B"]
+    partial_pins, partial = evaluate((members[0], visit("B", "005", "EMPLEADO")) + staff)
+    assert partial_pins == {"001"}
+    assert partial["covered_branch_ids"] == [1] and partial["omitted_branch_ids"] == [2]
     with pytest.raises(svc.Blocked, match="BRANCH_COVERAGE_MISSING"):
-        evaluate((members[0], visit("B", "005", "EMPLEADO")) + staff)
+        evaluate(staff)
     with pytest.raises(svc.Blocked, match="IDENTITY_UNVERIFIED"):
         evaluate(members + (visit("CORP CDMX", "006"),))
     with pytest.raises(svc.Blocked, match="IDENTITY_UNVERIFIED"):
@@ -123,6 +134,30 @@ def test_same_day_branch_timezone_unknown_and_dst():
         evidence._entry_in_utc(visit, 1)
 
 
+def _attendance_partition(covered, omitted):
+    return {"covered_branch_ids": list(covered), "omitted_branch_ids": list(omitted),
+            "coverage_status": "PARTIAL" if omitted else "COMPLETE",
+            "coverage_policy": "OBSERVED_MEMBER_BRANCHES_V1"}
+
+
+def test_dispatch_coverage_contract_requires_partition_and_groups_inside_covered():
+    scope = NS(allowed_branch_ids=(1, 7, 8))
+    attendance = _attendance_partition([1, 8], [7])
+    assert svc._covered_dispatch_branches(attendance, scope, [{"branch_id": 8}]) == {1, 8}
+    with pytest.raises(svc.Blocked, match="BRANCH_WITHOUT_SAME_DAY_COVERAGE"):
+        svc._covered_dispatch_branches(attendance, scope, [{"branch_id": 7}])
+    for invalid in (_attendance_partition([1], [7]),
+                    _attendance_partition([1, 8], [7, 8]),
+                    _attendance_partition([1, 8, 9], [7]),
+                    _attendance_partition([], [1, 7, 8]),
+                    _attendance_partition([1, 1, 8], [7]),
+                    _attendance_partition([True, 8], [7]),
+                    {"covered_branch_ids": [1, 7, 8]},
+                    {**attendance, "coverage_status": "COMPLETE"}):
+        with pytest.raises(svc.Blocked, match="ATTENDANCE_COVERAGE_INVALID"):
+            svc._covered_dispatch_branches(invalid, scope)
+
+
 def test_identity_digest_and_global_budget():
     first=("100",PHONE,"001","Ana","Mensual","2026-12-31")
     second=("200",OTHER,"002","Beto","Mensual","2026-12-31")
@@ -168,10 +203,11 @@ def test_read_only_source_preview_filters_without_freeze_or_queue(monkeypatch):
     monkeypatch.setattr(svc,"datetime",FixedClock)
     session=MagicMock()
     monkeypatch.setattr(svc,"db",NS(session=session))
-    monkeypatch.setattr(svc,"_require_actor",lambda actor:NS(allowed_branch_ids=(1,)))
+    monkeypatch.setattr(svc,"_require_actor",lambda actor:NS(allowed_branch_ids=(1,7)))
     blocked_phones=set()
     monkeypatch.setattr(svc,"get_blacklisted_phones",lambda *,phones,session: set(phones)&blocked_phones)
-    attendance={"capture_started_at":NOW.isoformat(),"source_sha256":"a"*64}
+    attendance={"capture_started_at":NOW.isoformat(),"source_sha256":"a"*64,
+                **_attendance_partition([1], [7])}
     monkeypatch.setattr(svc,"capture_attendance",lambda **kw:(frozenset({"002"}),attendance))
     monkeypatch.setenv("RETENTION_IVENTAS_MAX_RUN_USD","150")
     allowed=NS(id_socio="100",telefono_digits=PHONE,pin="001",nombre="Ana",
@@ -179,9 +215,10 @@ def test_read_only_source_preview_filters_without_freeze_or_queue(monkeypatch):
     def planner(**kw):
         assert kw["live"] and kw["operational"]
         f=kw["_contact_filter"]
-        assert f(allowed) is None
-        assert f(NS(id_socio="200",telefono_digits=OTHER,pin="002"))=="SAME_DAY_VISIT_OBSERVED"
-        assert f(NS(id_socio="200",telefono_digits=OTHER,pin="003")) is None
+        assert f(allowed, 1) is None
+        assert f(allowed, 7) == "SAME_DAY_ATTENDANCE_BRANCH_COVERAGE_MISSING"
+        assert f(NS(id_socio="200",telefono_digits=OTHER,pin="002"), 1)=="SAME_DAY_VISIT_OBSERVED"
+        assert f(NS(id_socio="200",telefono_digits=OTHER,pin="003"), 1) is None
         # Initial opt-outs are already excluded by the shared campaign planner.
         report={"branch_id":1,"branch":"A","stage":1,"template_id":70,
                 "template_name":"prevencion_desercion_v1","outbound_channel_id":"c",
@@ -189,8 +226,9 @@ def test_read_only_source_preview_filters_without_freeze_or_queue(monkeypatch):
                 "preview_fingerprint":"a"*64,"status":"IMPORT_PREVIEW_MATCH",
                 "potential_recipients":1,"operational_status":"TECHNICAL_PREVIEW_MATCH"}
         kw["_collect"](report,{},((allowed,"A"),))
-        return {"run_id":7,"candidate_count":3,"potential_recipients":1,
-                "excluded":{"SAME_DAY_VISIT_OBSERVED":1,"BLACKLISTED":1},
+        return {"run_id":7,"candidate_count":4,"potential_recipients":1,
+                "excluded":{"SAME_DAY_VISIT_OBSERVED":1,"BLACKLISTED":1,
+                            "SAME_DAY_ATTENDANCE_BRANCH_COVERAGE_MISSING":1},
                 "current_sources":{"current_active_snapshot_id":171},"branches":[report],
                 "operational":{"maximum_potential_estimated_usd":"0.0542","budget_status":"BUDGET_WITHIN_LIMIT"}}
     monkeypatch.setattr(svc,"campaign_plan",planner)
@@ -200,12 +238,27 @@ def test_read_only_source_preview_filters_without_freeze_or_queue(monkeypatch):
     monkeypatch.setattr(svc,"enqueue_verified_campaign",enqueue)
     result=svc.run_dispatch(cutoff=CUT,actor=47,execute=False)
     assert result["technical_preview_recipients"]==1
-    assert result["excluded"]=={"SAME_DAY_VISIT_OBSERVED":1,"BLACKLISTED":1}
+    assert result["excluded"]=={"SAME_DAY_VISIT_OBSERVED":1,"BLACKLISTED":1,
+                            "SAME_DAY_ATTENDANCE_BRANCH_COVERAGE_MISSING":1}
+    assert result["omitted_branches"] == [{"branch_id": 7,
+        "status": "SAME_DAY_ATTENDANCE_BRANCH_COVERAGE_MISSING",
+        "operational_status": "OMITTED_NO_SAME_DAY_COVERAGE",
+        "excluded_recipients": 1, "potential_recipients": 0}]
+    assert result["branch_results"][-1] == result["omitted_branches"][0]
     assert result["campaigns_created"]==result["jobs_enqueued"]==result["provider_requests"]==0
     assert not result["send_authorized"]
     assert result["blacklist_rechecked"] and not result["individual_consent_verified"]
     assert result["contact_policy"]==svc.CONTACT_POLICY
     freeze.assert_not_called(); enqueue.assert_not_called(); session.commit.assert_not_called()
+    def invalid_planner(**kw):
+        original_collect = kw["_collect"]
+        def inject(report, args, items):
+            original_collect({**report, "branch_id": 7}, args, items)
+        return planner(**{**kw, "_collect": inject})
+    monkeypatch.setattr(svc, "campaign_plan", invalid_planner)
+    with pytest.raises(svc.Blocked, match="BRANCH_WITHOUT_SAME_DAY_COVERAGE"):
+        svc.run_dispatch(cutoff=CUT, actor=47, execute=False)
+    monkeypatch.setattr(svc, "campaign_plan", planner)
     blocked_phones.add(PHONE)
     with pytest.raises(svc.Blocked,match="BLACKLIST_CHANGED"):
         svc.run_dispatch(cutoff=CUT,actor=47,execute=False)
@@ -238,7 +291,7 @@ def test_worker_verifies_mandate_and_exact_child_then_rejects_drift(monkeypatch)
             return NOW
     monkeypatch.setattr(svc,"datetime",FixedClock)
     monkeypatch.setattr(svc,"_require_send_settings",lambda *a:Decimal("150"))
-    monkeypatch.setattr(svc,"_require_actor",lambda *a:NS(allowed_branch_ids=(1,)))
+    monkeypatch.setattr(svc,"_require_actor",lambda *a:NS(allowed_branch_ids=(1,7)))
     blocked_phones=set()
     monkeypatch.setattr(svc,"get_blacklisted_phones",lambda *,phones,session: set(phones)&blocked_phones)
     fresh=MagicMock()
@@ -253,8 +306,8 @@ def test_worker_verifies_mandate_and_exact_child_then_rejects_drift(monkeypatch)
           "import_fingerprint":"a"*64}
     data={"version":svc.VERSION,"status":"AUTHORIZED_PREPARATION","job_key":svc.JOB_KEY,
           "mode":"SEND","cutoff_date":CUT.isoformat(),"business_date":DAY.isoformat(),
-          "run_id":9,"scope":[1],"sources":{},"contact_policy":svc.CONTACT_POLICY,
-          "attendance":{"capture_started_at":NOW.isoformat()},"groups":[spec],
+          "run_id":9,"scope":[1,7],"sources":{},"contact_policy":svc.CONTACT_POLICY,
+          "attendance":{"capture_started_at":NOW.isoformat(), **_attendance_partition([1], [7])},"groups":[spec],
           "potential_recipients":1,"rate_version":svc.USD_RATE_VERSION,
           "budget_limit_usd":"150.0000","maximum_estimated_usd":"0.0542"}
     campaign=NS(id=7,source="EXCEL_IMPORT",name=spec["campaign_name"],created_by_user_id=47,
@@ -281,6 +334,14 @@ def test_worker_verifies_mandate_and_exact_child_then_rejects_drift(monkeypatch)
     kwargs=dict(campaign=campaign,child=child,actor_id=47,now=NOW,session=session)
     svc.verify_retention_worker_claim(**kwargs)
     assert fresh.call_args.kwargs["exclude_campaign_id"]==7
+    spec["branch_id"] = 7
+    with pytest.raises(svc.Blocked, match="BRANCH_WITHOUT_SAME_DAY_COVERAGE"):
+        svc.verify_retention_worker_claim(**kwargs)
+    spec["branch_id"] = 1
+    data["attendance"]["omitted_branch_ids"] = []
+    with pytest.raises(svc.Blocked, match="ATTENDANCE_COVERAGE_INVALID"):
+        svc.verify_retention_worker_claim(**kwargs)
+    data["attendance"]["omitted_branch_ids"] = [7]
     blocked_phones.add(PHONE)
     with pytest.raises(svc.Blocked,match="BLACKLIST_CHANGED"):
         svc.verify_retention_worker_claim(**kwargs)
