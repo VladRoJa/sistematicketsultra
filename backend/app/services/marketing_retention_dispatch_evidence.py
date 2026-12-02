@@ -66,6 +66,10 @@ def evaluate_attendance_capture(parsed, *, day, captured_at, source_sha256, scop
     for visit in parsed.visits:
         if visit.business_date != day:
             raise RetentionPreviewBlocked("SAME_DAY_ATTENDANCE_DATE_INVALID")
+        # Corporate/staff attendance is not evidence of a member visit.
+        # Do not require a Track branch or branch timezone for these rows.
+        if visit.attendance_type != "SOCIO":
+            continue
         key = visit.source_branch_name
         if key not in resolved:
             resolved[key] = resolve_gasca_branch_id(key, session=session)
@@ -74,10 +78,8 @@ def evaluate_attendance_capture(parsed, *, day, captured_at, source_sha256, scop
             raise RetentionPreviewBlocked("SAME_DAY_ATTENDANCE_IDENTITY_UNVERIFIED")
         if _entry_in_utc(visit, branch_id) > captured_at + timedelta(minutes=15):
             raise RetentionPreviewBlocked("SAME_DAY_ATTENDANCE_DATE_INVALID")
-        if visit.attendance_type != "SOCIO":
-            continue
         pin = str(visit.member_pin or "").strip()
-        if branch_id is None or not pin:
+        if not pin:
             raise RetentionPreviewBlocked("SAME_DAY_ATTENDANCE_IDENTITY_UNVERIFIED")
         covered.add(int(branch_id))
         pins.add(pin)
