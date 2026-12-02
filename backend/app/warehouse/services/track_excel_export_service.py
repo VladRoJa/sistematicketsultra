@@ -245,7 +245,6 @@ FORECAST_BRANCH_GROUPS = [
         "METEPEC",
     ],
 ]
-FORECAST_LEGACY_GROUP_COUNT = 4
 SENSITIZED_FORECAST_SHEET = "Forecast Sensibilizado"
 FORECAST_SUM_COLUMNS = [
     "M",
@@ -1613,6 +1612,8 @@ def _build_sensitized_forecast_sheet(
     current_row = FORECAST_START_ROW
     current_index = 1
     regional_subtotal_rows: list[int] = []
+    base_branch_rows: list[int] = []
+    new_branch_rows: list[int] = []
 
     for group_rows in grouped_rows:
         first_data_row = current_row
@@ -1645,6 +1646,12 @@ def _build_sensitized_forecast_sheet(
                     sucursal_canon=sucursal_canon,
                 ),
             )
+            branch_rows = (
+                base_branch_rows
+                if _normalize_branch_key(getattr(mart_row, "sucursal_canon", "")) in TRACK_BASE_BRANCHES
+                else new_branch_rows
+            )
+            branch_rows.append(current_row)
             current_row += 1
             current_index += 1
 
@@ -1665,9 +1672,7 @@ def _build_sensitized_forecast_sheet(
         worksheet=worksheet,
         totals_row=base_totals_row,
         label="Subtotales 21 GYMS",
-        source_rows=(
-            regional_subtotal_rows[:FORECAST_LEGACY_GROUP_COUNT]
-        ),
+        source_rows=base_branch_rows,
     )
 
     new_totals_row = current_row + 1
@@ -1675,9 +1680,7 @@ def _build_sensitized_forecast_sheet(
         worksheet=worksheet,
         totals_row=new_totals_row,
         label="Subtotales Nuevos",
-        source_rows=(
-            regional_subtotal_rows[FORECAST_LEGACY_GROUP_COUNT:]
-        ),
+        source_rows=new_branch_rows,
     )
 
     general_totals_row = current_row + 2
@@ -1725,6 +1728,8 @@ def _build_forecast_sheet(
     current_row = FORECAST_START_ROW
     current_index = 1
     regional_subtotal_rows: list[int] = []
+    base_branch_rows: list[int] = []
+    new_branch_rows: list[int] = []
 
     for group_rows in grouped_rows:
         first_data_row = current_row
@@ -1739,6 +1744,12 @@ def _build_forecast_sheet(
                 days_in_month=days_in_month,
                 bajas_progress_curve=bajas_progress_curve,
             )
+            branch_rows = (
+                base_branch_rows
+                if _normalize_branch_key(getattr(mart_row, "sucursal_canon", "")) in TRACK_BASE_BRANCHES
+                else new_branch_rows
+            )
+            branch_rows.append(current_row)
             current_row += 1
             current_index += 1
 
@@ -1759,7 +1770,7 @@ def _build_forecast_sheet(
         worksheet=worksheet,
         totals_row=base_totals_row,
         label="Subtotales 21 GYMS",
-        source_rows=regional_subtotal_rows[:FORECAST_LEGACY_GROUP_COUNT],
+        source_rows=base_branch_rows,
     )
 
     new_totals_row = current_row + 1
@@ -1767,7 +1778,7 @@ def _build_forecast_sheet(
         worksheet=worksheet,
         totals_row=new_totals_row,
         label="Subtotales Nuevos",
-        source_rows=regional_subtotal_rows[FORECAST_LEGACY_GROUP_COUNT:],
+        source_rows=new_branch_rows,
     )
 
     general_totals_row = current_row + 2

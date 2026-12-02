@@ -624,3 +624,78 @@ def test_metas_op_historical_totalpass_not_fabricated():
     assert sheet["BE4"].value.startswith("=IF(COUNT(BC4:BD4)=2,")
     assert sheet["BD5"].value.startswith("=IF(COUNT(BD4:BD4)=ROWS(")
     assert sheet["BD6"].value is None
+
+
+
+def test_forecast_cohort_subtotals_follow_track_membership(monkeypatch):
+    track_date = date(2026, 11, 30)
+    rows = [
+        SimpleNamespace(
+            sucursal_canon=canon,
+            track_date=track_date,
+            target_month=date(2026, 11, 1),
+            usuarios_activos_actual=100,
+            meta_faycgo_mes=Decimal("1000"),
+            ingreso_real_base_mtd=Decimal("800"),
+            ingreso_real_agregadora_mtd=Decimal("100"),
+            ingreso_real_mtd=Decimal("900"),
+            meta_clientes_nuevos_mes=10,
+            clientes_nuevos_real_mtd=9,
+            meta_reactivaciones_mes=10,
+            reactivaciones_real_mtd=9,
+            meta_bajas_mes=10,
+            bajas_reales_mtd=9,
+            meta_venta_tienda_mes=Decimal("100"),
+            venta_tienda_real_mtd=Decimal("90"),
+            source_business_date_ingresos=track_date,
+            source_business_date_agregadoras=track_date,
+            source_business_date_nuevos=track_date,
+            source_business_date_desempeno=track_date,
+            source_business_date_tienda=track_date,
+        )
+        for canon in reversed(service.TRACK_BRANCH_ORDER)
+    ]
+    version = SimpleNamespace(
+        id=123,
+        version_type="official_closed",
+        status="success",
+        generated_at_utc=None,
+        finished_at_utc=None,
+        started_at_utc=None,
+    )
+    monkeypatch.setattr(service, "load_first_store_income_dates_bulk", lambda _canons: {})
+    monkeypatch.setattr(service, "build_branch_income_projection_summary", lambda **_kwargs: {})
+    monkeypatch.setattr(service, "build_bajas_historical_progress_curve", _fake_bajas_curve)
+    monkeypatch.setattr(service, "_load_operational_forecast_histories_bulk", _empty_forecast_histories)
+
+    workbook = load_workbook(
+        BytesIO(service.build_track_daily_mart_excel(
+            track_date=track_date,
+            generation_mode="manual_preview",
+            resolved_version=version,
+            rows=rows,
+        )),
+        data_only=False,
+    )
+    # Keep the regional layout unchanged, but aggregate the actual cohorts.
+    new_rows = [29, 30, 35, 36, 37]
+    base_rows = [*range(4, 10), *range(12, 19), *range(21, 25), 27, 28, 33, 34]
+    assert len(base_rows) == 21
+    for sheet_name in ("Forecast", service.SENSITIZED_FORECAST_SHEET):
+        sheet = workbook[sheet_name]
+        assert [sheet[f"C{i}"].value for i in new_rows] == [
+            "SALTILLO VILLALTA", "SERRANIA", "INSURGENTES", "TLALNEPANTLA", "METEPEC",
+        ]
+        assert sheet["C33"].value == "SEND CHIH"
+        assert sheet["C34"].value == "IXTAPALUCA"
+        assert sheet["C40"].value == "Subtotales 21 GYMS"
+        assert sheet["C41"].value == "Subtotales Nuevos"
+        assert sheet["C42"].value == "TOTAL GENERAL"
+        for col in service.FORECAST_SUM_COLUMNS:
+            assert sheet[f"{col}40"].value == "=SUM(" + ",".join(f"{col}{i}" for i in base_rows) + ")"
+            assert sheet[f"{col}41"].value == "=SUM(" + ",".join(f"{col}{i}" for i in new_rows) + ")"
+            assert sheet[f"{col}42"].value == f"=SUM({col}40,{col}41)"
+            assert sheet[f"{col}31"].value == f"=SUM({col}27:{col}30)"
+            assert sheet[f"{col}38"].value == f"=SUM({col}33:{col}37)"
+        for i in (40, 41, 42):
+            assert sheet[f"AX{i}"].value == f"=IFERROR(AW{i}/M{i},0)"
