@@ -104,6 +104,11 @@ def verify_outbound_contact_admission(
                 raise ValueError("Monday window closed")
         except Exception as exc:
             raise CampaignV2ContactGateConflict("Churn mensual: validacion operativa bloqueada.") from exc
+    from app.services.marketing_retention_sequence import is_retention_campaign
+    if is_retention_campaign(campaign, child):
+        raise CampaignV2ContactGateConflict(
+            "Retencion: envio bloqueado hasta habilitar el mandato y la validacion final del worker."
+        )
     if campaign.source == FOLLOWUP_DERIVED_SOURCE:
         raise CampaignV2ContactGateConflict(
             "El seguimiento congelado no tiene autorización de recontacto ni envío."

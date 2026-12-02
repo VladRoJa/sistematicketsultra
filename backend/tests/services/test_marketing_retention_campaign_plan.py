@@ -92,8 +92,9 @@ def test_cohort_plan_read_only_and_exact_import_match(monkeypatch):
     monkeypatch.setattr(plan,"CampaignV2DispatchBranchResolver",
         lambda **kw:NS(resolve=lambda raw:NS(sucursal_id=1,sucursal_canon="A")))
     route={"branch_id":1,"branch":"A","outbound_channel_id":"CH1","status":"CATALOG_APPROVED_PRECHECK_ONLY"}
-    monkeypatch.setattr(plan,"_inspect_templates",lambda scope:(template(),{1:route},{},[]))
+    monkeypatch.setattr(plan,"_inspect_templates",lambda scope,stage=1:(template(),{1:route},{},[]))
     monkeypatch.setattr(plan,"get_blacklisted_phones",lambda **kw:set())
+    monkeypatch.setattr(plan,"load_history",lambda **kw:[])
     def importer(**kw):
         assert kw["purpose"]=="ACTIVE_MEMBERS" and kw["allowed_sucursal_keys"]==["A"]
         assert len(list(csv.DictReader(io.StringIO(kw["file_bytes"].decode()))))==1
@@ -131,8 +132,9 @@ def test_live_rechecks_closed_attendance_and_current_active_snapshot(monkeypatch
     monkeypatch.setattr(plan,"CampaignV2DispatchBranchResolver",
         lambda **kw:NS(resolve=lambda raw:NS(sucursal_id=1,sucursal_canon="A")))
     route={"branch_id":1,"branch":"A","status":"TEMPLATE_NOT_UPLOADED"}
-    monkeypatch.setattr(plan,"_inspect_templates",lambda scope:(None,{1:route},{},[]))
+    monkeypatch.setattr(plan,"_inspect_templates",lambda scope,stage=1:(None,{1:route},{},[]))
     monkeypatch.setattr(plan,"get_blacklisted_phones",lambda **kw:set())
+    monkeypatch.setattr(plan,"load_history",lambda **kw:[])
     result=plan.campaign_plan(cutoff=CUT,actor_id=47,live=True,now=NOW)
     assert result["potential_recipients"]==1
     assert result["excluded"]=={"LATEST_CLOSED_NOT_CANDIDATE":1}
@@ -142,3 +144,55 @@ def test_live_rechecks_closed_attendance_and_current_active_snapshot(monkeypatch
     current.captured_at=NOW-timedelta(minutes=121)
     with pytest.raises(plan.retention.RetentionPreviewBlocked,match="CURRENT_ACTIVE_SNAPSHOT_STALE"):
         plan.campaign_plan(cutoff=CUT,actor_id=47,live=True,now=NOW)
+
+def test_all_four_payloads_match_registered_manifest():
+    from pathlib import Path
+    root=Path(__file__).resolve().parents[3]
+    first=json.loads((root/"docs/operaciones/PREVENCION_DESERCION_PLANTILLA_V1.json").read_text(encoding="utf-8"))
+    others=json.loads((root/"docs/operaciones/PREVENCION_DESERCION_ROTACION_V1.json").read_text(encoding="utf-8"))["templates"]
+    for stage,entry in enumerate([first,*others],1):
+        assert plan.template_payload(stage)==entry["payload"]
+        assert plan.expected_fingerprint(stage)==entry["expected_fingerprint"]
+        assert plan._template_status(template(template_name=plan.TEMPLATE_NAMES[stage],
+            upload_fingerprint=entry["expected_fingerprint"]),"CH1",stage)=="CATALOG_APPROVED_PRECHECK_ONLY"
+    assert plan._template_status(template(),"CH1",2)=="TEMPLATE_CONTENT_MISMATCH"
+
+def test_rotation_groups_isolate_unapproved_channel_and_recent_contacts(monkeypatch):
+    from datetime import timedelta
+    from app.services.marketing_retention_sequence import ContactEvidence
+    members=[NS(member_id=str(i),branch_id=1 if i<103 else 2,exclusion=None) for i in range(100,104)]
+    rows=[row(str(i),f"6861234{i:03d}",sucursal_raw="A" if i<103 else "B") for i in range(100,104)]
+    run=NS(id=2,evidence=dict(rule_version=plan.retention.RULE_VERSION,
+        branch_ids=[1,2],candidate_count=4,active_snapshot_id=168))
+    class Query:
+        def filter_by(self,**kw): return self
+        def first(self): return run
+        def all(self): return members
+    monkeypatch.setattr(plan,"db",NS(session=NS(query=lambda model:Query())))
+    monkeypatch.setattr(plan,"_scope",lambda actor:NS(allowed_branch_ids=(1,2)))
+    monkeypatch.setattr(plan.retention,"_exact_snapshot",lambda day:(NS(id=168),rows))
+    monkeypatch.setattr(plan,"CampaignV2DispatchBranchResolver",
+        lambda **kw:NS(resolve=lambda raw:NS(sucursal_id=1 if raw=="A" else 2,sucursal_canon=raw)))
+    monkeypatch.setattr(plan,"get_blacklisted_phones",lambda **kw:set())
+    monkeypatch.setattr(plan,"load_history",lambda **kw:[
+        ContactEvidence(10,"101","6861234101",1,"SUBMITTED",NOW-timedelta(days=31),"P10"),
+        ContactEvidence(11,"102","6861234102",1,"SUBMITTED",NOW-timedelta(days=15),"P11"),
+    ])
+    def inspect(scope,stage):
+        t=template(id=stage,template_name=plan.TEMPLATE_NAMES[stage],
+                   upload_fingerprint=plan.expected_fingerprint(stage))
+        return t,{1:{"branch_id":1,"branch":"A","status":"CATALOG_APPROVED_PRECHECK_ONLY"},
+                  2:{"branch_id":2,"branch":"B","status":"CHANNEL_APPROVAL_NOT_VERIFIED"}},{},[]
+    monkeypatch.setattr(plan,"_inspect_templates",inspect)
+    def importer(**kw):
+        assert kw["allowed_sucursal_keys"]==["A"]
+        return dict(unique_recipient_count=1,blacklist_excluded_count=0,
+                    branch_counts={"A":1},preview_fingerprint="test")
+    monkeypatch.setattr(plan,"preview_excel_campaign",importer)
+    result=plan.campaign_plan(cutoff=CUT,actor_id=47,now=NOW)
+    assert result["excluded"]=={"CONTACT_COOLDOWN_30D":1}
+    assert result["potential_recipients"]==3
+    assert result["import_matched_recipients"]==2
+    assert [(r["branch_id"],r["stage"],r["status"]) for r in result["branches"]]==[
+        (1,1,"IMPORT_PREVIEW_MATCH"),(1,2,"IMPORT_PREVIEW_MATCH"),(2,1,"CHANNEL_APPROVAL_NOT_VERIFIED")]
+    assert result["template_id"] is None and result["send_authorized"] is False

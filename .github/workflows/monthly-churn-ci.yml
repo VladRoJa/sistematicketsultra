@@ -6,6 +6,10 @@ on:
       - 'backend/app/services/marketing_churn_*'
       - 'backend/app/services/marketing_retention_preview_service.py'
       - 'backend/app/services/marketing_retention_campaign_plan.py'
+      - 'backend/app/services/marketing_retention_sequence.py'
+      - 'backend/app/services/marketing_retention_contact_history.py'
+      - 'backend/tests/services/test_marketing_retention_sequence.py'
+      - 'docs/operaciones/PREVENCION_DESERCION_ROTACION_V1.json'
       - 'backend/scripts/plan_retention_campaign.py'
       - 'backend/tests/services/test_marketing_retention_campaign_plan.py'
       - 'backend/app/warehouse/jobs/retention_preview_job.py'
@@ -92,6 +96,7 @@ jobs:
           python -m pytest -q --tb=short -o addopts= \
             tests/services/test_marketing_retention_preview.py \
             tests/services/test_marketing_retention_campaign_plan.py \
+            tests/services/test_marketing_retention_sequence.py \
             tests/services/test_marketing_churn_eligibility.py \
             tests/services/test_marketing_churn_preview_db.py \
             tests/services/test_marketing_churn_sequence.py \
