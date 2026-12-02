@@ -18,7 +18,7 @@ from app.models.marketing import (
     MarketingCampaignV2RecipientDispatchExclusionORM,
     MarketingCampaignV2RecipientORM,
     MarketingCampaignV2RecipientEvidenceORM,
-    MarketingCampaignV2TemplateORM,
+    MarketingCampaignV2TemplateORM, MarketingRetentionPreviewRunORM,
 )
 from app.models.sucursal_model import Sucursal
 from app.models.warehouse import TrackBranchAliasORM, TrackBranchCatalogORM
@@ -53,7 +53,7 @@ def session():
         MarketingCampaignV2BlacklistORM, MarketingCampaignV2ChannelBindingORM,
         MarketingCampaignV2TemplateORM, MarketingCampaignV2ORM,
         MarketingCampaignV2RecipientORM, MarketingCampaignV2RecipientEvidenceORM,
-        MarketingCampaignV2RecipientDispatchExclusionORM,
+        MarketingCampaignV2RecipientDispatchExclusionORM, MarketingRetentionPreviewRunORM,
     ):
         orm.__table__.to_metadata(metadata)
     metadata.create_all(engine)
@@ -520,3 +520,47 @@ def test_dispatch_rehearsal_rejects_blacklist_drift(session):
             purpose="ACTIVE_MEMBERS",template_id=1,allowed_sucursal_keys=["AZAHARES_CUL"],
             session=session,now=datetime(2026,12,1,20,tzinfo=timezone.utc))
     assert session.query(MarketingCampaignV2ORM).count()==0
+
+def test_retention_freeze_real_importer_binds_exact_mandate_and_rollback(session, monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace as NS
+    from app.services import marketing_retention_dispatch_service as dispatch
+    run=MarketingRetentionPreviewRunORM(id=9,cutoff_date=date(2026,11,30),actor_id=47,
+        evidence={"branch_ids":[16]},followups={})
+    session.add(run)
+    session.commit()
+    raw=("sucursal,telefono,nombre,pin,id_socio,tarifa_actual,fecha_vencimiento\n"
+         "AZAHARES CUL,6861000001,Ana QA,001,100,MENSUAL,2026-12-31\n").encode()
+    args=dict(file_bytes=raw,filename="retention_2026-11-30.csv",
+              name="PREVENCION DESERCION - 2026-11-30 - AZAHARES_CUL - 1",
+              purpose="ACTIVE_MEMBERS",template_id=1,allowed_sucursal_keys=["AZAHARES_CUL"],session=session)
+    plan=svc.preview_excel_campaign(**args)
+    identity=("100","6861000001","001","Ana QA","MENSUAL","2026-12-31")
+    spec={"recipients":1,"audience_sha256":dispatch._identity_hash([identity]),
+          "import_fingerprint":plan["preview_fingerprint"]}
+    data={"run_id":9,"business_date":"2026-12-02"}
+    monkeypatch.setattr(dispatch,"acquire_campaign_v2_contact_gate",lambda active:None)
+    monkeypatch.setattr(dispatch,"_require_actor",lambda actor:NS(allowed_branch_ids=(16,)))
+    checked=[]
+    def verify(**kw):
+        assert kw["run"].id==9
+        assert dispatch._frozen_identity(kw["recipients"][0])==identity
+        assert kw["exclude_campaign_id"]>0
+        checked.append(kw["exclude_campaign_id"])
+    monkeypatch.setattr(dispatch,"_fresh_contacts",verify)
+    bad={**spec,"audience_sha256":"a"*64}
+    kwargs=dict(args=args,mandate_id=99,data=data,actor=47,cutoff=date(2026,11,30),session=session)
+    with pytest.raises(dispatch.Blocked,match="FROZEN_AUDIENCE_MISMATCH"):
+        dispatch._freeze_group(spec=bad,**kwargs)
+    assert session.query(MarketingCampaignV2ORM).count()==0
+    result=dispatch._freeze_group(spec=spec,**kwargs)
+    campaign=session.get(MarketingCampaignV2ORM,result["campaign_id"])
+    assert checked==[campaign.id]
+    meta=campaign.audience_definition_json["source_metadata"]
+    assert meta["retention_mandate_id"]==99 and meta["retention_run_id"]==9
+    assert meta["retention_group"]==spec and meta["automation_job"]==dispatch.JOB_KEY
+    assert session.query(MarketingCampaignV2RecipientORM).count()==1
+    with pytest.raises(svc.ExcelCampaignImportConflictError):
+        dispatch._freeze_group(spec=spec,**kwargs)
+    session.rollback()
+    assert session.query(MarketingCampaignV2ORM).count()==1

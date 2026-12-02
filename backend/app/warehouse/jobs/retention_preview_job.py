@@ -1,4 +1,4 @@
-"""Opt-in PREVIEW cadence. Deliberately no SEND mode."""
+"""Opt-in retention detection, followups and independently gated dispatch."""
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
@@ -21,6 +21,10 @@ def preview_settings():
         return None
     if mode != "PREVIEW":
         raise RetentionPreviewBlocked("ONLY_PREVIEW_SUPPORTED")
+    return _configured_start_actor()
+
+
+def _configured_start_actor():
     try:
         start = date.fromisoformat(os.environ["RETENTION_IVENTAS_START_CUTOFF"])
         actor = int(os.environ["RETENTION_IVENTAS_OPERATOR_ID"])
@@ -100,6 +104,19 @@ def run_retention_preview_day(*, now: datetime | None = None) -> dict:
     settings = preview_settings()
     if settings is None:
         return {"status": "OFF", "provider_requests": 0, "send_authorized": False}
+    return _run_day(settings=settings, now=now, execute=False)
+
+
+def run_retention_send_day(*, now: datetime | None = None) -> dict:
+    """Scheduled SEND is opt-in and never catches up an old send."""
+    if os.getenv("RETENTION_IVENTAS_MODE", "OFF").strip().upper() != "SEND":
+        raise RetentionPreviewBlocked("RETENTION_SEND_SWITCH_OFF")
+    enabled = (os.getenv("RETENTION_IVENTAS_AUTO_SEND_ENABLED", "false").strip().lower() == "true"
+               and os.getenv("RETENTION_IVENTAS_DISPATCH_ENABLED", "false").strip().lower() == "true")
+    return _run_day(settings=_configured_start_actor(), now=now, execute=enabled)
+
+
+def _run_day(*, settings, now, execute):
     start, actor = settings
     at = now or datetime.now(timezone.utc)
     if at.tzinfo is None or at.utcoffset() is None:
@@ -121,12 +138,16 @@ def run_retention_preview_day(*, now: datetime | None = None) -> dict:
             detection = {"status": "BLOCKED", "reason": str(exc)}
     operational = None
     # Never plan a stale campaign merely because an older cohort was missed.
-    if cutoff >= start and 0 <= (closed-cutoff).days <= 1:
+    if cutoff >= start and (closed == cutoff if execute else 0 <= (closed-cutoff).days <= 1):
         if detection and detection["status"] == "BLOCKED":
             operational = {"status": "BLOCKED", "reason": "DETECTION_NOT_READY"}
         else:
             try:
-                operational = run_operational_preview(cutoff=cutoff, actor=actor, now=at)
+                if execute:
+                    from app.services.marketing_retention_dispatch_service import run_dispatch
+                    operational = run_dispatch(cutoff=cutoff, actor=actor, execute=True)
+                else:
+                    operational = run_operational_preview(cutoff=cutoff, actor=actor, now=at)
             except RetentionPreviewBlocked as exc:
                 db.session.rollback()
                 operational = {"status": "BLOCKED", "reason": str(exc)}
@@ -151,8 +172,8 @@ def run_retention_preview_day(*, now: datetime | None = None) -> dict:
             outcomes.append({"cutoff_date": day.isoformat(), "horizon": horizon, "status": "BLOCKED",
                              "reason": str(exc)})
     blocked = ((detection is not None and detection["status"] == "BLOCKED")
-               or (operational is not None and operational["status"] == "BLOCKED")
+               or (operational is not None and operational["status"] in {"BLOCKED", "DISPATCH_PREPARATION_BLOCKED"})
                or any(o["status"] == "BLOCKED" for o in outcomes))
-    return {"status": "FOLLOWUP_PENDING" if blocked else "PREVIEW_DAY_COMPLETED",
-            "detection": detection, "operational": operational, "outcomes": outcomes,
-            "provider_requests": 0, "send_authorized": False}
+    status = "FOLLOWUP_PENDING" if blocked else ("SEND_DAY_COMPLETED" if execute else "PREVIEW_DAY_COMPLETED")
+    return {"status": status, "detection": detection, "operational": operational, "outcomes": outcomes,
+            "provider_requests": 0, "send_authorized": bool(execute and operational and operational.get("send_authorized"))}

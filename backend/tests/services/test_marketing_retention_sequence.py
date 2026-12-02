@@ -167,6 +167,8 @@ def test_history_query_postgres(monkeypatch):
                     session.flush()
                     events=load_history(session=session)
                     assert len(events)==2
+                    assert len(load_history(session=session,exclude_campaign_id=7))==1
+                    assert load_history(session=session,exclude_campaign_id=10)[0].status=="SUBMITTED"
                     assert decision(*events).stage==2
                     assert decision(*events,member="200",phone=OTHER).reason=="PREVIOUS_CONTACT_UNRESOLVED"
             finally:

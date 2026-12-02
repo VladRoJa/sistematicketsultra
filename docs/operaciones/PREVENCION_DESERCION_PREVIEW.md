@@ -163,3 +163,8 @@ vinculo persistente cohorte-campana, reserva concurrente y gate final de envio.
 La conciliacion de contactos sigue leyendo la evidencia Campaign V2; no se
 crean intentos en el ensayo. No sustituir ninguno de estos controles por
 un flag global de consentimiento. El gate comun mantiene bloqueado el envio.
+
+
+Paquete siguiente (despacho gobernado, no activado): ver PREVENCION_DESERCION_DESPACHO_V1.md. Las restricciones SEND documentadas anteriormente corresponden a PREVIEW; la nueva ruta exige fuentes reales y switches independientes.
+
+Decision operativa posterior del PR #1304: reutilizar autorizaciones corporativas existentes y lista negra de Campaign V2 como mecanismo de bajas, segun confirmacion del responsable. No se exige export adicional de consentimiento; la ausencia en lista negra no certifica permiso individual. Ver el runbook de despacho para controles finales.

@@ -1073,10 +1073,11 @@ def _run_churn_monday_if_due(now: datetime) -> None:
 
 
 def _run_retention_preview_if_due(now: datetime) -> None:
-    if os.getenv("RETENTION_IVENTAS_MODE", "OFF").strip().upper() == "OFF":
+    mode = os.getenv("RETENTION_IVENTAS_MODE", "OFF").strip().upper()
+    if mode == "OFF":
         return
     now = now.astimezone(ZoneInfo("America/Tijuana"))
-    job_key = "retention_iventas_preview"
+    job_key = "retention_iventas_send" if mode == "SEND" else "retention_iventas_preview"
     key = _job_date_key(job_key, now.date())
     if (key in _COMPLETED_BY_JOB_AND_DATE
             or now < _scheduled_datetime(now=now, hour_env="RETENTION_IVENTAS_RUN_HOUR",
@@ -1086,16 +1087,16 @@ def _run_retention_preview_if_due(now: datetime) -> None:
         return
     if get_secondary_job_block_reason(now) is not None:
         return
-    from app.warehouse.jobs.retention_preview_job import run_retention_preview_day
+    from app.warehouse.jobs.retention_preview_job import run_retention_preview_day, run_retention_send_day
     from app.services.marketing_retention_preview_service import RetentionPreviewBlocked
     try:
-        result = run_retention_preview_day(now=now)
+        result = run_retention_send_day(now=now) if mode == "SEND" else run_retention_preview_day(now=now)
         operational = result.get("operational")
         if operational is not None:
             logger.info("%s operational_status=%s audit_id=%s reason=%s", job_key,
-                        operational.get("status"), operational.get("audit_id"),
+                        operational.get("status"), operational.get("audit_id", operational.get("mandate_id")),
                         operational.get("reason"))
-        if result["status"] in {"OFF", "NOT_DUE", "PREVIEW_DAY_COMPLETED"}:
+        if result["status"] in {"OFF", "NOT_DUE", "PREVIEW_DAY_COMPLETED", "SEND_DAY_COMPLETED"}:
             _mark_job_as_completed(job_key, now.date())
             logger.info("%s status=%s", job_key, result["status"])
             return
