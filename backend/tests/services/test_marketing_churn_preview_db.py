@@ -664,7 +664,7 @@ def test_churn_pilot_migration_preserves_legacy_and_enforces_schedule_postgresql
         original.upgrade()
         conn.exec_driver_sql("INSERT INTO marketing_churn_contacts (business_date,episode_id,member_id,branch_key,segment,stage,status,campaign_id,recipient_id) VALUES ('2026-11-30',1,'1001','A','A',1,'SUBMITTED',101,201)")
         with pytest.raises(IntegrityError), session.begin_nested():
-            conn.exec_driver_sql("UPDATE marketing_churn_contacts SET business_date='2026-12-03'")
+            session.execute(sa.text("UPDATE marketing_churn_contacts SET business_date='2026-12-03'"))
         migration.upgrade()
         assert conn.exec_driver_sql("SELECT member_id,status,is_pilot FROM marketing_churn_contacts").one() == ("1001","SUBMITTED",False)
         migration.downgrade()
