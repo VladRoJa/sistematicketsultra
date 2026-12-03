@@ -167,10 +167,18 @@ export class CrearTicketRefactorComponent implements OnInit, OnDestroy {
     return Number.isFinite(n) ? n : null;
   }
 
-  esAdmin(): boolean {
+  private get esCoordinadorMantenimiento(): boolean {
+    return String(this.userLS?.rol || '').trim().toUpperCase() === 'COORDINADOR_MANTENIMIENTO';
+  }
+
+  private get sucursalInicial(): number | null {
+    return this.esCoordinadorMantenimiento ? null : this.sucursalIdUsuario;
+  }
+
+  puedeSeleccionarSucursal(): boolean {
     const rol = (this.userLS?.rol || '').toLowerCase().trim();
     const sucId = Number(this.userLS?.sucursal_id);
-    return rol === 'administrador' || sucId === 1000 || sucId === 100;
+    return this.esCoordinadorMantenimiento || rol === 'administrador' || sucId === 1000 || sucId === 100;
   }
 
   get esBiVladSeleccionado(): boolean {
@@ -231,7 +239,7 @@ export class CrearTicketRefactorComponent implements OnInit, OnDestroy {
       this.cargarSucursalesBiVlad();
     } else {
       this.sucursalesBiVladSeleccionadas = [];
-      sucursal?.setValidators(this.esAdmin() ? [Validators.required] : []);
+      sucursal?.setValidators(this.puedeSeleccionarSucursal() ? [Validators.required] : []);
     }
     sucursal?.updateValueAndValidity({ emitEvent: false });
   }
@@ -263,10 +271,10 @@ private limpiarRastroDeOtrosSubforms() {
 
 ngOnInit(): void {
   // 1) Sucursal por defecto del usuario
-  const sucursalIdUsuario = this.sucursalIdUsuario;
+  const sucursalIdUsuario = this.sucursalInicial;
 
   // 2) Form principal (⚠️ required solo si es admin)
-  const validatorsSucursal = this.esAdmin() ? [Validators.required] : [];
+  const validatorsSucursal = this.puedeSeleccionarSucursal() ? [Validators.required] : [];
   this.form = this.fb.group({
     sucursal_id: [sucursalIdUsuario, validatorsSucursal],
     descripcion_general: [''],
@@ -281,10 +289,25 @@ ngOnInit(): void {
     descripcion_refaccion: [''],
   });
 
-  // 3) Catálogo de sucursales solo para admin
-  if (this.esAdmin()) {
+  // Invalidar el equipo de Sistemas cuando cambia la sede de coordinacion.
+  if (this.esCoordinadorMantenimiento) {
+    this.subs.push(this.form.get('sucursal_id')!.valueChanges.subscribe(() => {
+      if (!this.mostrarSubformSistemasDispositivos) return;
+      this.reqTokenByNivel[4] = (this.reqTokenByNivel[4] || 0) + 1;
+      this.form.get('nivel_4')?.reset(null, { emitEvent: false });
+      this.form.get('aparato_id')?.reset(null, { emitEvent: false });
+      this.form.get('nivel_3')?.reset(null);
+    }));
+  }
+
+  // 3) Catalogo de sucursales para perfiles que eligen destino
+  if (this.puedeSeleccionarSucursal()) {
     this.sucursalesService.obtenerSucursales().subscribe({
-      next: (sucs) => (this.listaSucursales = sucs || []),
+      next: (sucs) => {
+        this.listaSucursales = (sucs || []).filter(s =>
+          !this.esCoordinadorMantenimiento || ![100, 1000].includes(Number(s.sucursal_id))
+        );
+      },
       error: (err) => console.error('Error al obtener sucursales:', err),
     });
   }
@@ -482,6 +505,10 @@ cargarNivel(nivel: number, parentId: number | null, etiqueta: string) {
     if (!fila4) return;
 
     const catId = this.form.get('nivel_3')?.value as number | null;
+    if (this.esCoordinadorMantenimiento && !this.form.value.sucursal_id) {
+      fila4.loading = false;
+      return;
+    }
     const sucursalDestino = this.form.value.sucursal_id ?? Number(localStorage.getItem('sucursal_id')) ?? undefined;
 
     console.debug('[N4] Listando inventario por categoría=', catId, 'sucursal=', sucursalDestino);
@@ -737,7 +764,7 @@ enviar() {
   // --- sucursal destino ---
   const sucursalDestino = this.esBiVladSeleccionado
     ? this.sucursalesBiVladSeleccionadas[0]
-    : this.esAdmin() ? this.form.value.sucursal_id : this.sucursalIdUsuario;
+    : this.puedeSeleccionarSucursal() ? this.form.value.sucursal_id : this.sucursalIdUsuario;
 
   // --- construir body base ---
   const body: any = {
@@ -828,7 +855,7 @@ enviar() {
         mostrarAlertaToast(`✅ ${res.mensaje}. Notificados: ${lista}`);
 
         this.form.reset({
-          sucursal_id: this.sucursalIdUsuario,
+          sucursal_id: this.sucursalInicial,
           criticidad: null,
           tipo_trabajo: null,
           aparatos_ids: [],
@@ -854,7 +881,7 @@ enviar() {
 getCamposInvalidos(): string[] {
   const faltan: string[] = [];
   Object.entries(this.form.controls).forEach(([key, ctrl]) => {
-    if (key === 'sucursal_id' && !this.esAdmin()) return; // 👈 no exigir a no-admin
+    if (key === 'sucursal_id' && !this.puedeSeleccionarSucursal()) return; // 👈 no exigir a no-admin
     if (ctrl.invalid && ctrl.errors?.['required']) {
       if (key === 'nivel_4' && (this.mostrarSubformAparatos || this.mostrarSubformSistemasDispositivos)) return;
 

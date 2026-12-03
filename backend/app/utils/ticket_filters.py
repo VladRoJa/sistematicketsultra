@@ -108,8 +108,8 @@ def filtrar_tickets_por_usuario(user):
             _condicion_multiples_sucursales(scope),
         )
 
-    # Coordinador: EXCLUSIVAMENTE Mantenimiento asignado y con grant
-    # individual. No heredar tickets de Compras por autoría ni por depto.
+    # Coordinacion: Mantenimiento asignado con grant individual y
+    # solicitudes propias de otros departamentos bajo su identidad actual.
     if rol == "COORDINADOR_MANTENIMIENTO":
         if not has_scoped_maintenance_read_grant(user):
             return q.filter(False)
@@ -120,10 +120,14 @@ def filtrar_tickets_por_usuario(user):
         assigned_branches = _condicion_multiples_sucursales(physical_branches)
         if assigned_branches is None:
             return q.filter(False)
-        return q.filter(and_(
+        conditions = [and_(
             Ticket.departamento_id == 1,
             assigned_branches,
-        ))
+        )]
+        creator = _condicion_creador(user)
+        if creator is not None:
+            conditions.append(and_(Ticket.departamento_id != 1, creator))
+        return q.filter(or_(*conditions))
 
     # Compras legacy: conserva lectores existentes, con el fallback
     # de creador solo para tickets NO pertenecientes a Mantenimiento.

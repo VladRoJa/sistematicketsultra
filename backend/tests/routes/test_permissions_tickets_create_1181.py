@@ -119,3 +119,56 @@ def test_tickets_create_matrix_only_claims_entry_not_branch_access():
     assert entry["catalog_source"] == "tickets_create_grant_operativo"
     assert scoped["legacy_allowed"] is None
     assert scoped["legacy_reason"] == "branch_guard_no_evaluable_sin_recurso"
+
+
+def _coordinator(branches=(8, 9)):
+    return SimpleNamespace(id=91, username="MANT_YULIANA",
+                           rol="COORDINADOR_MANTENIMIENTO", department_id=1,
+                           sucursal_id=100, sucursales_ids=list(branches))
+
+
+@pytest.mark.parametrize("destination,status", [(21,403),(100,403),(1000,403),(True,400),(8.5,400),(None,400)])
+def test_coordinator_cannot_create_outside_assigned_branches(destination, status):
+    client, headers = _client()
+    with patch.object(tickets.UserORM, "get_by_id", return_value=_coordinator()), \
+         patch.object(tickets.Ticket, "create_ticket") as create:
+        response = client.post("/api/tickets/create", headers=headers, json={
+            "descripcion": "QA", "departamento_id": 7, "criticidad": 2,
+            "clasificacion_id": 85, "sucursal_id_destino": destination,
+        })
+    assert response.status_code == status, response.json
+    create.assert_not_called()
+
+
+@pytest.mark.parametrize("department_id,name", [(1,"Mantenimiento"),(7,"Sistemas"),(6,"Compras"),(2,"Finanzas")])
+def test_coordinator_can_create_in_assigned_branch(department_id, name):
+    client, headers = _client()
+    with patch.object(tickets.UserORM, "get_by_id", return_value=_coordinator()), \
+         patch.object(tickets, "Departamento") as department, \
+         patch.object(tickets, "_validar_aparato_mantenimiento_creacion", return_value=None), \
+         patch.object(tickets.Ticket, "create_ticket", return_value=SimpleNamespace(id=9001)) as create, \
+         patch.object(tickets, "pick_recipients", return_value=[]):
+        department.query.get.return_value = SimpleNamespace(nombre=name)
+        response = client.post("/api/tickets/create", headers=headers, json={
+            "descripcion": "QA", "departamento_id": department_id, "criticidad": 2,
+            "clasificacion_id": 85, "sucursal_id_destino": 8,
+        })
+    assert response.status_code == 201, response.json
+    assert create.call_args.kwargs["username"] == "MANT_YULIANA"
+    assert create.call_args.kwargs["departamento_id"] == department_id
+    assert create.call_args.kwargs["sucursal_id_destino"] == 8
+
+
+def test_coordinator_cannot_reference_device_from_other_branch():
+    client, headers = _client()
+    with patch.object(tickets.UserORM, "get_by_id", return_value=_coordinator()), \
+         patch.object(tickets, "InventarioSucursal") as assigned, \
+         patch.object(tickets.Ticket, "create_ticket") as create:
+        assigned.query.filter_by.return_value.first.return_value = None
+        response = client.post("/api/tickets/create", headers=headers, json={
+            "descripcion": "QA", "departamento_id": 7, "criticidad": 2,
+            "aparato_id": 80, "sucursal_id_destino": 8,
+        })
+    assert response.status_code == 400, response.json
+    assigned.query.filter_by.assert_called_once_with(inventario_id=80, sucursal_id=8)
+    create.assert_not_called()

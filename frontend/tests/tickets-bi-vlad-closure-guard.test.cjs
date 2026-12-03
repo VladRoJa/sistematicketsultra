@@ -19,9 +19,9 @@ const helper = name => {
 };
 
 test('BI Vlad requires the assigned operator, not a general edit permission', () => {
-  assert.match(helper('puedeGestionarBiVlad'), /ticket\?\.asignado_a/);
-  assert.match(helper('puedeGestionarBiVlad'), /this\.user\?\.username/);
-  assert.match(helper('puedeGestionarBiVlad'), /responsable === usuario/);
+  assert.match(helper('puedeGestionarOperativamente'), /ticket\?\.asignado_a/);
+  assert.match(helper('puedeGestionarOperativamente'), /this\.user\?\.username/);
+  assert.match(helper('puedeGestionarOperativamente'), /responsable === usuario/);
 });
 
 test('requester sees no management actions but retains final conformity', () => {
@@ -31,9 +31,15 @@ test('requester sees no management actions but retains final conformity', () => 
     'puedeMostrarBotonFinalizar',
     'puedeMostrarBotonCerrarDesdeCero',
   ]) {
-    assert.match(helper(method), /this\.puedeGestionarBiVlad\(ticket\)/, method);
+    assert.match(helper(method), /this\.puedeGestionarOperativamente\(ticket\)/, method);
   }
-  assert.match(helper('solicitarCierre'), /this\.puedeGestionarBiVlad\(ticket\)/);
+  assert.match(helper('solicitarCierre'), /this\.puedeGestionarOperativamente\(ticket\)/);
   assert.match(helper('puedeMostrarBotonesValidarCierre'), /this\.esCreador\(ticket\)/);
   assert.match(template, /\*ngIf="puedeMostrarBotonFinalizar\(ticket\)"/);
+});
+
+test('maintenance coordinator is requester only outside maintenance', () => {
+  assert.match(helper('puedeGestionarOperativamente'), /COORDINADOR_MANTENIMIENTO/);
+  assert.match(helper('puedeGestionarOperativamente'), /!this\.esTicketMantenimiento\(ticket\)\) return false/);
+  assert.match(helper('puedeMostrarBotonesValidarCierre'), /this\.esCreador\(ticket\)/);
 });

@@ -117,3 +117,18 @@ def test_regional_available_branches_are_not_all_physical_branches():
         assert status == 200
         assert [s["sucursal_id"] for s in response.get_json()["sucursales"]] == [4, 5]
         assert suc.query.filter.called
+
+
+def test_coordinator_bi_scope_never_inherits_corporate_or_unassigned_branches():
+    app = Flask(__name__)
+    user = _user("COORDINADOR_MANTENIMIENTO", 100)
+    with app.app_context():
+        stack, _ = _catalog_context(branches=2)
+        with stack, patch.object(
+            ticket_routes, "get_user_assigned_branch_ids", return_value=(8, 9, 100, 1000)
+        ):
+            assert ticket_routes._validate_bi_vlad_branch_scope(42, [8, 9], user) == ([8, 9], None)
+            for ids in ([8, 21], [100], [1000]):
+                branches, error = ticket_routes._validate_bi_vlad_branch_scope(42, ids, user)
+                assert branches is None and error[1] == 403
+        assert ticket_routes._allowed_bi_vlad_branches(user) == set()
