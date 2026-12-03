@@ -2692,8 +2692,8 @@ async solicitarCierre(ticket: Ticket) {
     mostrarAlertaToast('Ticket inválido.', 'error');
     return;
   }
-  if (!this.puedeGestionarBiVlad(ticket)) {
-    mostrarAlertaToast('Solo el responsable puede solicitar cierre de BI Vlad.', 'error');
+  if (!this.puedeGestionarOperativamente(ticket)) {
+    mostrarAlertaToast('No tienes permiso para solicitar el cierre operativo de este ticket.', 'error');
     return;
   }
   if (!this.tapizadoListoParaCierre(ticket)) {
@@ -2741,7 +2741,9 @@ private esTicketBiVlad(ticket: Ticket): boolean {
     .some(name => String(name || '').trim().toLowerCase() === 'bi vlad');
 }
 
-private puedeGestionarBiVlad(ticket: Ticket): boolean {
+private puedeGestionarOperativamente(ticket: Ticket): boolean {
+  if (this.getUserMaintenanceRole() === 'COORDINADOR_MANTENIMIENTO'
+      && !this.esTicketMantenimiento(ticket)) return false;
   if (!this.esTicketBiVlad(ticket)) return true;
   const responsable = String(ticket?.asignado_a || '').trim().toUpperCase();
   const usuario = String(this.user?.username || '').trim().toUpperCase();
@@ -2770,7 +2772,7 @@ private ticketPerteneceASucursalDelGerente(ticket: Ticket): boolean {
 }
 
 puedeMostrarBotonCerrarDesdeCero(ticket: Ticket): boolean {
-  if (!ticket?.id || !this.tapizadoListoParaCierre(ticket) || !this.puedeGestionarBiVlad(ticket)) return false;
+  if (!ticket?.id || !this.tapizadoListoParaCierre(ticket) || !this.puedeGestionarOperativamente(ticket)) return false;
 
   const estado = (ticket.estado || '').toString().trim().toLowerCase();
 
@@ -2925,7 +2927,7 @@ esPendienteCierreCreador(ticket: Ticket): boolean {
 
 puedeMostrarBotonEnProgreso(ticket: Ticket): boolean {
   const estado = (ticket?.estado || '').trim().toLowerCase();
-  if (estado !== 'abierto' || !this.puedeGestionarBiVlad(ticket)
+  if (estado !== 'abierto' || !this.puedeGestionarOperativamente(ticket)
       || this.getUserMaintenanceRole() === 'GERENTE_REGIONAL') return false;
 
   if (this.puedeCoordinarTicket(ticket)) return true;
@@ -2938,7 +2940,7 @@ puedeMostrarBotonEnProgreso(ticket: Ticket): boolean {
 
 puedeMostrarEditarFechaSolucion(ticket: Ticket): boolean {
   const estado = String(ticket?.estado || '').trim().toLowerCase();
-  if (estado !== 'en progreso' || !this.puedeGestionarBiVlad(ticket)
+  if (estado !== 'en progreso' || !this.puedeGestionarOperativamente(ticket)
       || this.getUserMaintenanceRole() === 'GERENTE_REGIONAL') return false;
   if (this.puedeCoordinarTicket(ticket)) return true;
   const scopedRole = ['COMPRAS', 'COORDINADOR_MANTENIMIENTO'].includes(
@@ -3098,7 +3100,7 @@ puedeMostrarAvisoTapizadoPendiente(ticket: Ticket): boolean {
 
 puedeMostrarBotonFinalizar(ticket: Ticket): boolean {
   const estado = (ticket?.estado || '').trim().toLowerCase();
-  return this.puedeGestionarBiVlad(ticket) &&
+  return this.puedeGestionarOperativamente(ticket) &&
          this.tapizadoListoParaCierre(ticket) &&
          this.puedeEditarTickets &&
          !this.esTicketMantenimiento(ticket) &&

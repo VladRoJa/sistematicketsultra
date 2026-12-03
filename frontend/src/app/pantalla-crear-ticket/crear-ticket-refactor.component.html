@@ -87,7 +87,7 @@
             <!-- El departamento siempre se elige primero. -->
             <ng-container *ngIf="nivel.nivel === 1">
               <mat-form-field
-                *ngIf="esAdmin() && !esBiVladSeleccionado"
+                *ngIf="puedeSeleccionarSucursal() && !esBiVladSeleccionado"
                 appearance="fill"
                 floatLabel="always"
                 class="w-full"

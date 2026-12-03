@@ -282,7 +282,7 @@ def test_maintenance_coordinator_requires_individual_read_grant(monkeypatch):
     ) is True
 
 
-def test_maintenance_coordinator_reads_only_assigned_maintenance_branches(monkeypatch):
+def test_maintenance_coordinator_reads_assigned_maintenance_and_own_requests(monkeypatch):
     _mock_grant(monkeypatch, allowed=True)
     query = _mock_tickets_query(monkeypatch)
     query.filter.return_value = MagicMock()
@@ -294,9 +294,10 @@ def test_maintenance_coordinator_reads_only_assigned_maintenance_branches(monkey
     assert "departamento_id = 1" in sql
     assert "IN (8, 9)" in sql
     assert "departamento_id = 6" not in sql
-    # Nunca hereda Compras: ni por departamento ni por ser creadora.
-    assert "departamento_id != 1" not in sql
-    assert "username" not in sql.lower()
+    # Solo solicitudes de la identidad actual, no del departamento Compras.
+    assert "departamento_id != 1" in sql
+    assert "mant_yuliana" in sql.lower()
+    assert "compras_yuliana" not in sql.lower()
 
 
 def test_maintenance_coordinator_does_not_inherit_corporate_branch():
@@ -382,7 +383,9 @@ def test_yuliana_coordinator_uses_exact_twelve_maintenance_branches(monkeypatch)
     assert "departamento_id = 1" in compiled
     assert f"IN ({', '.join(map(str, branches))})" in compiled
     assert "departamento_id = 6" not in compiled
-    assert "username" not in compiled.lower()
+    assert "departamento_id != 1" in compiled
+    assert "mant_yuliana" in compiled.lower()
+    assert "compras_yuliana" not in compiled.lower()
 
 
 @pytest.mark.parametrize("path,payload", [
@@ -455,3 +458,62 @@ def test_sr_may_still_submit_technical_state_update_without_commitment_change(mo
         "/update/301", json={"estado": "en progreso"}
     )
     assert response.status_code == 200
+
+
+@pytest.mark.parametrize("endpoint,method", [
+    ("update_ticket_status", "PUT"),
+    ("set_compromiso", "PUT"),
+    ("cierre_solicitar", "POST"),
+    ("cierre_rechazar_jefe", "POST"),
+    ("cierre_gerente_desde_cero", "POST"),
+    ("notify_ticket", "POST"),
+])
+def test_coordinator_other_department_operations_denied(monkeypatch, endpoint, method):
+    app = Flask(__name__)
+    tickets = Blueprint("tickets", __name__)
+    tickets.add_url_rule("/action/<int:ticket_id>", endpoint,
+                         lambda ticket_id: ("unexpected write", 200),
+                         methods=[method])
+    app.register_blueprint(tickets)
+    user = _maintenance_coordinator()
+    monkeypatch.setattr(ticket_guard, "verify_jwt_in_request", lambda: None)
+    monkeypatch.setattr(ticket_guard, "get_jwt_identity", lambda: user.id)
+    monkeypatch.setattr(ticket_guard.UserORM, "get_by_id", lambda _: user)
+    monkeypatch.setattr(ticket_guard, "Ticket", SimpleNamespace(
+        query=SimpleNamespace(get=lambda _: SimpleNamespace(
+            departamento_id=7, sucursal_id_destino=8, username=user.username,
+        ))
+    ))
+    ticket_guard.register_maintenance_ticket_update_guard(app)
+    response = app.test_client().open("/action/99", method=method, json={})
+    assert response.status_code == 403
+
+
+def test_coordinator_keeps_creator_conformity():
+    from app.routes import ticket_routes
+    user = _maintenance_coordinator()
+    assert ticket_routes._puede_validar_cierre_gerente(
+        user, SimpleNamespace(departamento_id=7, username=user.username)
+    )
+    assert not ticket_routes._puede_validar_cierre_gerente(
+        user, SimpleNamespace(departamento_id=7, username="OTRO_USUARIO")
+    )
+    assert not ticket_routes._puede_validar_cierre_gerente(
+        user, SimpleNamespace(departamento_id=1, username=user.username)
+    )
+
+
+def test_coordinator_actual_read_predicate(monkeypatch):
+    from sqlalchemy import create_engine, text
+    _mock_grant(monkeypatch, allowed=True)
+    query = _mock_tickets_query(monkeypatch)
+    ticket_filters.filtrar_tickets_por_usuario(_maintenance_coordinator())
+    sql = str(query.filter.call_args.args[0].compile(
+        compile_kwargs={"literal_binds": True}
+    ))
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE t (id integer, departamento_id integer, sucursal_id_destino integer, sucursal_id integer, username text)"))
+        conn.execute(text("INSERT INTO t VALUES (1,1,8,8,'OTHER'), (2,1,21,21,'MANT_YULIANA'), (3,7,8,100,'MANT_YULIANA'), (4,7,8,100,'OTHER'), (5,6,8,100,'COMPRAS_YULIANA'), (6,15,1000,100,'mant_yuliana'), (7,1,100,100,'MANT_YULIANA')"))
+        visible = conn.execute(text("SELECT id FROM t WHERE " + sql + " ORDER BY id")).scalars().all()
+    assert visible == [1,3,6]

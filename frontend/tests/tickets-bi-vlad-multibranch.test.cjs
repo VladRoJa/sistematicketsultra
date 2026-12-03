@@ -38,7 +38,7 @@ const normal = { id: 3400, departamento: 'Mantenimiento', sucursal: 'Villa Verde
 test('depto se selecciona antes de la sucursal y lista BI Vlad es exclusiva', () => {
   assert.ok(createHtml.indexOf('let nivel of niveles') < createHtml.indexOf('Sucursal destino'));
   assert.match(createHtml, /nivel\.nivel === 1/);
-  assert.match(createHtml, /\*ngIf="esAdmin\(\) && !esBiVladSeleccionado"/);
+  assert.match(createHtml, /\*ngIf="puedeSeleccionarSucursal\(\) && !esBiVladSeleccionado"/);
   assert.match(createHtml, /\*ngIf="esBiVladSeleccionado"/);
   assert.match(createHtml, /seleccionarTodasSucursalesBiVlad/);
   assert.match(createTs, /getSucursalesBiVladDisponibles\(\)/);
@@ -71,4 +71,10 @@ test('Ver tickets muestra alcance compacto y mantiene sucursal legacy', () => {
   assert.match(listHtml, /matMenuTriggerFor]="menuSucursalesBI"/);
   assert.match(listHtml, /sucursalTicketTradicional/);
   assert.match(listTs, /nombresSucursalesDeTicket\(t\)/);
+});
+
+test('coordinator selects an assigned branch, never defaults to corporate', () => {
+  assert.match(createTs, /return this\.esCoordinadorMantenimiento \? null : this\.sucursalIdUsuario/);
+  assert.match(createTs, /this\.sucursalesService\.obtenerSucursales\(\)/);
+  assert.match(createTs, /!\[100, 1000\]\.includes\(Number\(s\.sucursal_id\)\)/);
 });

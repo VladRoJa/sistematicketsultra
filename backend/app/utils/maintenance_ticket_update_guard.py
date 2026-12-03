@@ -265,7 +265,23 @@ def register_maintenance_ticket_update_guard(app) -> None:
             return None
 
         ticket = Ticket.query.get(ticket_id)
-        if ticket is None or not is_maintenance_ticket(ticket):
+        if ticket is None:
+            return None
+
+        if not is_maintenance_ticket(ticket):
+            # Coordinacion es solicitante de otros departamentos, no responsable.
+            # El cierre por conformidad conserva su guard de autor y estado.
+            if (
+                str(getattr(actor, "rol", "") or "").strip().upper()
+                == "COORDINADOR_MANTENIMIENTO"
+                and request.endpoint not in {
+                    "tickets.cierre_aceptar_creador",
+                    "tickets.cierre_rechazar_creador",
+                }
+            ):
+                return jsonify({
+                    "mensaje": "Solo puedes dar conformidad a tus solicitudes de otros departamentos."
+                }), 403
             return None
 
         # Excepción estrictamente para la solicitud de conformidad de

@@ -16,7 +16,7 @@ from app.utils.notify_targets import build_subject, pick_recipients
 from app.utils.notify_utils import render_ticket_html, render_ticket_whatsapp_text
 from app.utils.ticket_filters import filtrar_tickets_por_usuario
 from app.utils.scope_utils import get_user_assigned_branch_ids
-from app.utils.sucursal_audience import apply_selectable_sucursal_catalog
+from app.utils.sucursal_audience import apply_selectable_sucursal_catalog, TECHNICAL_SUCURSAL_IDS
 from app.utils.ticket_aparatos_filters import (
     ticket_relacionado_con_aparato,
     ticket_relacionado_con_alguno,
@@ -741,6 +741,8 @@ def _allowed_bi_vlad_branches(user):
     if role in {"ADMINISTRADOR", "SUPER_ADMIN", "ADMIN"}:
         return None
     assigned = set(get_user_assigned_branch_ids(user))
+    if role == "COORDINADOR_MANTENIMIENTO":
+        return assigned - TECHNICAL_SUCURSAL_IDS
     if role == "GERENTE_REGIONAL":
         return assigned
     return assigned or ({int(user.sucursal_id)} if user.sucursal_id else set())
@@ -905,7 +907,19 @@ def create_ticket():
 
         # ¿quién puede fijar el destino?
         es_admin_corp = (user.rol == "ADMINISTRADOR") or (user.sucursal_id in (1000, 100))
-        if es_admin_corp:
+        if (user.rol or "").strip().upper() == "COORDINADOR_MANTENIMIENTO":
+            # La sede corporativa no concede destinos globales a coordinacion.
+            if isinstance(sucursal_id_destino, bool) or not (
+                isinstance(sucursal_id_destino, (int, str))
+                and str(sucursal_id_destino).strip().isdigit()
+                and int(sucursal_id_destino) > 0
+            ):
+                return jsonify({"mensaje": "Sucursal destino inválida."}), 400
+            sucursal_id_destino = int(sucursal_id_destino)
+            allowed_branches = set(get_user_assigned_branch_ids(user)) - TECHNICAL_SUCURSAL_IDS
+            if sucursal_id_destino not in allowed_branches:
+                return jsonify({"mensaje": "Sucursal fuera de tu alcance autorizado."}), 403
+        elif es_admin_corp:
             if not sucursal_id_destino:
                 return jsonify({"mensaje": "Debes enviar sucursal_id_destino"}), 400
         else:
@@ -980,6 +994,24 @@ def create_ticket():
         )
         if error_aparato:
             return jsonify({"mensaje": error_aparato}), 400
+
+        # Un equipo/dispositivo de otra sede no puede eludir el scope del ticket.
+        if (
+            (user.rol or "").strip().upper() == "COORDINADOR_MANTENIMIENTO"
+            and departamento_id != 1
+            and aparato_id not in (None, "")
+        ):
+            if isinstance(aparato_id, bool) or not (
+                isinstance(aparato_id, (int, str))
+                and str(aparato_id).strip().isdigit()
+                and int(aparato_id) > 0
+            ):
+                return jsonify({"mensaje": "Equipo de inventario inválido."}), 400
+            aparato_id = int(aparato_id)
+            if not InventarioSucursal.query.filter_by(
+                inventario_id=aparato_id, sucursal_id=sucursal_id_destino
+            ).first():
+                return jsonify({"mensaje": "El equipo no pertenece a la sucursal destino."}), 400
 
         sucursales_alcance_ids, scope_error = _validate_bi_vlad_branch_scope(
             departamento_id, data.get("sucursales_alcance_ids"), user
