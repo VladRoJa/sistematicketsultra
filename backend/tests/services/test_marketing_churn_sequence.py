@@ -37,3 +37,20 @@ def test_cadence_not_assumed_and_non_monday():
     assert decide("2026-11-30", cadence=None).reason == "CADENCE_NOT_CONFIRMED"
     assert decide("2026-12-01").reason == "NOT_MONDAY"
     assert decide("2026-11-23", [contact("2026-11-30")]).reason == "INVALID_HISTORY"
+
+
+def test_pilot_first_contact_and_next_monday_cooldown():
+    day = date(2026, 12, 3)
+    args = dict(day=day, episode_id=1, segment="A", cadence=CADENCE_LAST_MONDAY)
+    assert next_contact(**args, history=()).reason == "NOT_MONDAY"
+    assert next_contact(**args, history=(), pilot=True).stage == 1
+    h = [contact("2026-12-03")]
+    assert decide("2026-12-07", h, episode=2, segment="B").reason == "PILOT_CONTACT_COOLDOWN"
+    assert decide("2026-12-07").stage == 1
+    assert decide("2026-12-14", h).stage == 2
+    assert decide("2026-12-21", h + [contact("2026-12-14", 2)]).stage == 3
+    assert decide("2026-12-28", h + [contact("2026-12-14", 2), contact("2026-12-21", 3)]).stage == 4
+    assert decide("2026-12-07", [contact("2026-12-03", status="NOT_SENT")]).stage == 1
+    assert decide("2026-12-07", [contact("2026-12-03", status="REVIEW_REQUIRED")]).reason == "PREVIOUS_CONTACT_UNRESOLVED"
+    assert next_contact(**args, history=[contact("2026-12-03")], pilot=True).stage is None
+    assert next_contact(**args, history=[contact("2026-11-30")], pilot=True).stage is None

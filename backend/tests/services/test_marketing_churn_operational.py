@@ -228,3 +228,137 @@ def test_refresh_rejects_snapshot_id_mismatch(monkeypatch):
     with pytest.raises(gates.ChurnOperationalBlocked, match="MONTHLY_EXPIRED_REFRESH_NOT_CONFIRMED"):
         refresh.refresh_monthly_expired_sources(
             day=DAY,clock=lambda:NOW,max_age_minutes=120,session=Mock(),requested_by="qa")
+
+
+def test_pilot_configuration_exact_day_cap_and_source_identity(monkeypatch):
+    configure(monkeypatch, "PREVIEW")
+    pilot = date(2026, 12, 3)
+    monkeypatch.setenv("CHURN_IVENTAS_START_DATE", "2026-12-07")
+    assert gates.churn_settings(pilot) is None
+    monkeypatch.setenv("CHURN_IVENTAS_PILOT_DATE", pilot.isoformat())
+    monkeypatch.setenv("CHURN_IVENTAS_PILOT_MAX_RECIPIENTS", "598")
+    monkeypatch.setenv("CHURN_IVENTAS_PILOT_ACTIVE_SNAPSHOT_ID", "175")
+    monkeypatch.setenv("CHURN_IVENTAS_PILOT_EXPIRED_SNAPSHOT_IDS", "177")
+    settings = gates.churn_settings(pilot)
+    assert settings.mode == "SEND" and settings.pilot_limit == 598
+    gates.require_pilot_sources(settings, {"current_active_snapshot_id":175,"fresh_expired_snapshot_ids":[177]})
+    with pytest.raises(gates.ChurnOperationalBlocked, match="PILOT_APPROVED_SOURCES_CHANGED"):
+        gates.require_pilot_sources(settings, {"current_active_snapshot_id":176,"fresh_expired_snapshot_ids":[177]})
+    assert gates.churn_settings(date(2026,12,4)) is None
+    normal = gates.churn_settings(date(2026,12,7))
+    assert normal.mode == "PREVIEW" and normal.pilot_limit == 0
+    monkeypatch.setenv("CHURN_IVENTAS_PILOT_MAX_RECIPIENTS", "0")
+    with pytest.raises(gates.ChurnOperationalBlocked, match="PILOT_CONFIG_INVALID"):
+        gates.churn_settings(pilot)
+    monkeypatch.setenv("CHURN_IVENTAS_MODE", "OFF")
+    assert gates.churn_settings(pilot) is None
+
+
+def test_worker_pilot_requires_live_day_exact_sources_and_cap(monkeypatch):
+    from app.services import marketing_churn_worker_gate as worker
+    configure(monkeypatch,"PREVIEW")
+    DAY = date(2026,12,3)
+    NOW = datetime(2026,12,3,21,tzinfo=timezone.utc)
+    monkeypatch.setenv("CHURN_IVENTAS_START_DATE","2026-12-07")
+    monkeypatch.setenv("CHURN_IVENTAS_PILOT_DATE",DAY.isoformat())
+    monkeypatch.setenv("CHURN_IVENTAS_PILOT_MAX_RECIPIENTS","598")
+    monkeypatch.setenv("CHURN_IVENTAS_PILOT_ACTIVE_SNAPSHOT_ID","2")
+    monkeypatch.setenv("CHURN_IVENTAS_PILOT_EXPIRED_SNAPSHOT_IDS","3,4")
+    settings=gates.churn_settings(DAY)
+    tid=settings.template_ids["A1"]
+    from app.services.marketing_churn_eligibility import KPI_POLICY
+    classification={"policy":KPI_POLICY,"classification_sha256":"a"*64}
+    sources={"fresh_expired_snapshot_ids":[3,4],"current_active_snapshot_id":2,"kpi_snapshot_id":1,
+             "kpi_classification":classification}
+    campaign=NS(id=101,source="EXCEL_IMPORT",created_by_user_id=47,
+        name="RECUPERACION CHURN - 2026-12-03 - A - A1",
+        audience_definition_json={"source_metadata":{
+            "automation_job":"reports.churn_mensual_iventas","business_date":DAY.isoformat(),
+            "isolated_branch_key":"A","churn_stage":"A1","template_id_at_freeze":tid,
+            "churn_sources":{**sources,"pilot_limit":598,"churn_run_id":12}}})
+    child=NS(campaign_v2_id=101,sucursal_canon="A",template_id=tid,recipient_count=1)
+    contact=NS(episode_id=1,recipient_id=201,member_id="1001",business_date=DAY,
+               segment="A",stage=1,status="LINKED",branch_key="A")
+    recipient=NS(id=201,member_id="1001",socios_vencidos_cartera_id=1,phone_mx10="6861000001",
+                 member_name="Synthetic",member_pin="123")
+    episode=NS(id=1,telefono_digits="6861000001",nombre="Synthetic",pin="123")
+    session=Mock()
+    session.get.return_value=NS(action="CHURN_WEEKLY_RUN",performed_by_user_id=47,details={
+        "source":"reports_scheduler","job_key":"reports.churn_mensual_iventas",
+        "business_date":DAY.isoformat(),"mode":"SEND","status":"STARTED","sources":{**sources,"pilot_limit":598}})
+    total = [598]
+    def query(model):
+        rows={worker.Contact:[contact],worker.Recipient:[recipient],worker.Episode:[episode]}[model]
+        return NS(filter=lambda *a:NS(all=lambda:rows,count=lambda:total[0]))
+    session.query.side_effect=query
+    monkeypatch.setattr(worker,"dependency_ready_branches",lambda **kw:{"A"})
+    monkeypatch.setattr(worker,"fresh_monthly_snapshots",lambda **kw:([3,4],{"A"}))
+    monkeypatch.setattr(worker,"verified_source_branches",lambda **kw:{"A"})
+    monkeypatch.setattr(worker,"CampaignV2DispatchBranchResolver",lambda **kw:NS(resolve=lambda key:NS(sucursal_canon=key)))
+    monkeypatch.setattr(worker,"inspect_template_cohorts",lambda **kw:[{"status":"CATALOG_MATCH_PRECHECK_ONLY"}])
+    monkeypatch.setattr(worker,"evaluate_monthly_churn",lambda **kw:(
+        {"sources":sources},(ChurnCandidate(1,"1001","A","A"),)))
+    args=dict(campaign=campaign,child=child,actor_id=47,session=session)
+    worker.verify_churn_worker_claim(**args,now=NOW)
+
+    total[0] = 599
+    with pytest.raises(gates.ChurnOperationalBlocked, match="PILOT_RECIPIENT_LIMIT_EXCEEDED"):
+        worker.verify_churn_worker_claim(**args,now=NOW)
+    total[0] = 598
+    with pytest.raises(gates.ChurnOperationalBlocked, match="CHURN_WORKER_AUTHORIZATION_INVALID"):
+        worker.verify_churn_worker_claim(**args,now=NOW+timedelta(days=1))
+    monkeypatch.delenv("CHURN_IVENTAS_PILOT_DATE")
+    with pytest.raises(gates.ChurnOperationalBlocked, match="CHURN_WORKER_AUTHORIZATION_INVALID"):
+        worker.verify_churn_worker_claim(**args,now=NOW)
+
+
+def test_operational_pilot_uses_only_approved_sources_and_recipient_limit(monkeypatch):
+    from app.warehouse.jobs import churn_monthly_iventas_job as job
+    configure(monkeypatch,"PREVIEW")
+    NOW = datetime(2026,12,3,21,tzinfo=timezone.utc)
+    monkeypatch.setenv("CHURN_IVENTAS_START_DATE","2026-12-07")
+    monkeypatch.setenv("CHURN_IVENTAS_PILOT_DATE","2026-12-03")
+    monkeypatch.setenv("CHURN_IVENTAS_PILOT_MAX_RECIPIENTS","1")
+    monkeypatch.setenv("CHURN_IVENTAS_PILOT_ACTIVE_SNAPSHOT_ID","2")
+    monkeypatch.setenv("CHURN_IVENTAS_PILOT_EXPIRED_SNAPSHOT_IDS","3,4")
+    session = Mock()
+    monkeypatch.setattr(job,"_require_actor",lambda *a:None)
+    monkeypatch.setattr(job,"_audit_query",lambda *a:NS(first=lambda:None))
+    monkeypatch.setattr(job,"dependency_ready_branches",lambda **kw:{"A"})
+    refresh = Mock(side_effect=AssertionError("Pilot cannot refresh approved sources"))
+    monkeypatch.setattr(job,"refresh_monthly_expired_sources",refresh)
+    monkeypatch.setattr(job,"fresh_monthly_snapshots",lambda **kw:([3,4],{"A","B"}))
+    monkeypatch.setattr(job,"fresh_current_active_snapshot",lambda **kw:NS(id=2))
+    monkeypatch.setattr(job,"verified_source_branches",lambda **kw:{"A","B"})
+    monkeypatch.setattr(job,"_reconcile_pending",lambda *a:None)
+    sources={"fresh_expired_snapshot_ids":[3,4],"current_active_snapshot_id":2,"kpi_snapshot_id":1}
+    candidates=(PlannedContact(ChurnCandidate(1,"1001","A","A"),1),
+                PlannedContact(ChurnCandidate(2,"1002","B","B"),1))
+    planner = Mock(side_effect=lambda **kw:(
+        {"sources":sources,"potential":2,"sequence_potential":2},candidates))
+    monkeypatch.setattr(job,"evaluate_weekly_churn",planner)
+    monkeypatch.setattr(job,"CampaignV2DispatchBranchResolver",
+                        lambda **kw:NS(resolve=lambda key:NS(sucursal_canon=key)))
+    monkeypatch.setattr(job,"inspect_template_cohorts",lambda **kw:[
+        {"branch":"A","stage":"A1","status":"CATALOG_MATCH_PRECHECK_ONLY"}])
+    monkeypatch.setattr(job,"_claim_run",lambda *a:12)
+    audit=Mock()
+    monkeypatch.setattr(job,"_audit",audit)
+    freeze=Mock(return_value={"campaign_id":101})
+    queue=Mock(return_value={"status":"QUEUED","job_id":301})
+    monkeypatch.setattr(job,"_freeze_verified_cohort",freeze)
+    monkeypatch.setattr(job,"enqueue_verified_campaign",queue)
+    monkeypatch.setattr(job,"inspect_frozen_churn_preflight",lambda **kw:{"status":"QUOTED_NOT_AUTHORIZED"})
+    session.query.return_value.filter.return_value.all.return_value=[("6861000001",)]
+
+    with pytest.raises(gates.ChurnOperationalBlocked,match="PILOT_RECIPIENT_LIMIT_EXCEEDED"):
+        job.run_churn_monday(now=NOW,session=session)
+    freeze.assert_not_called()
+    queue.assert_not_called()
+    monkeypatch.setenv("CHURN_IVENTAS_PILOT_MAX_RECIPIENTS","2")
+    result=job.run_churn_monday(now=NOW,session=session)
+    assert result["status"]=="QUEUE_PHASE_FINISHED"
+    assert planner.call_args.kwargs["pilot"] is True
+    assert freeze.call_args.kwargs["sources"]["pilot_limit"]==2
+    assert queue.call_args.kwargs["expected_branch"]=="A"
+    refresh.assert_not_called()

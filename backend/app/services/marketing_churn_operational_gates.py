@@ -42,12 +42,18 @@ class ChurnSettings:
     template_ids: dict[str, int]
     max_age_minutes: int
     cadence: str
+    pilot_limit: int = 0
+    pilot_active_id: int = 0
+    pilot_expired_ids: tuple[int, ...] = ()
 
 
 def churn_settings(day: date) -> ChurnSettings | None:
     mode = os.getenv("CHURN_IVENTAS_MODE", "OFF").strip().upper()
-    if mode == "OFF" or day.weekday() != 0:
+    pilot = os.getenv("CHURN_IVENTAS_PILOT_DATE", "") == day.isoformat() and day.weekday() != 0
+    if mode == "OFF" or (day.weekday() != 0 and not pilot):
         return None
+    if pilot and mode != "PREVIEW":
+        raise ChurnOperationalBlocked("PILOT_REQUIRES_PREVIEW")
     try:
         start = date.fromisoformat(os.environ["CHURN_IVENTAS_START_DATE"])
         actor = int(os.environ["CHURN_IVENTAS_OPERATOR_ID"])
@@ -56,6 +62,9 @@ def churn_settings(day: date) -> ChurnSettings | None:
         age = int(os.environ.get("CHURN_IVENTAS_MAX_SOURCE_AGE_MINUTES", "120"))
         dependency = os.environ["CHURN_IVENTAS_DEPENDENCY"]
         cadence = os.environ["CHURN_IVENTAS_CADENCE"]
+        limit = int(os.environ["CHURN_IVENTAS_PILOT_MAX_RECIPIENTS"]) if pilot else 0
+        active_id = int(os.environ["CHURN_IVENTAS_PILOT_ACTIVE_SNAPSHOT_ID"]) if pilot else 0
+        expired_ids = tuple(int(v) for v in os.environ["CHURN_IVENTAS_PILOT_EXPIRED_SNAPSHOT_IDS"].split(",")) if pilot else ()
     except (ValueError, KeyError, TypeError):
         raise ChurnOperationalBlocked("CONFIG_INCOMPLETE") from None
     if (mode not in {"PREVIEW", "SEND"} or start.weekday() != 0 or actor <= 0
@@ -68,9 +77,24 @@ def churn_settings(day: date) -> ChurnSettings | None:
             or dependency != DEPENDENCY_KEY or cadence != CADENCE_LAST_MONDAY
             or not 15 <= age <= 240):
         raise ChurnOperationalBlocked("CONFIG_INVALID")
+    if pilot:
+        if (not 1 <= limit <= 1000 or active_id <= 0 or not expired_ids
+                or any(v <= 0 for v in expired_ids) or len(set(expired_ids)) != len(expired_ids)
+                or set(templates) != STAGES):
+            raise ChurnOperationalBlocked("PILOT_CONFIG_INVALID")
+        return ChurnSettings("SEND", start, actor, branches, templates, age, cadence,
+                             limit, active_id, expired_ids)
     if day < start:
         return None
     return ChurnSettings(mode, start, actor, branches, templates, age, cadence)
+
+
+def require_pilot_sources(settings: ChurnSettings, sources: dict) -> None:
+    if settings.pilot_limit and (
+        sources.get("current_active_snapshot_id") != settings.pilot_active_id
+        or tuple(sources.get("fresh_expired_snapshot_ids") or ()) != settings.pilot_expired_ids
+    ):
+        raise ChurnOperationalBlocked("PILOT_APPROVED_SOURCES_CHANGED")
 
 
 def dependency_ready_branches(*, day: date, settings: ChurnSettings, session: Any) -> set[str]:

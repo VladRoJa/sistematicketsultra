@@ -35,7 +35,8 @@ class PlannedContact:
 
 def evaluate_weekly_churn(*, business_date: date, date_to: date,
                          cadence: str | None = None, template_ids: dict[str, int] | None = None,
-                         session: Any | None = None, fresh_expired_snapshot_ids: list[int] | None = None) -> tuple[dict, tuple[PlannedContact, ...]]:
+                         session: Any | None = None, fresh_expired_snapshot_ids: list[int] | None = None,
+                         pilot: bool = False) -> tuple[dict, tuple[PlannedContact, ...]]:
     """Internal identity-only plan and public aggregate; neither authorizes sending."""
     active = db.session if session is None else session
     result, candidates = evaluate_monthly_churn(
@@ -49,7 +50,7 @@ def evaluate_weekly_churn(*, business_date: date, date_to: date,
     for item in candidates:
         decision = next_contact(
             day=business_date, episode_id=item.episode_id, segment=item.segment,
-            history=history.get(item.member_id, ()), cadence=cadence,
+            history=history.get(item.member_id, ()), cadence=cadence, pilot=pilot,
         )
         if decision.stage is None:
             blocked[decision.reason] += 1

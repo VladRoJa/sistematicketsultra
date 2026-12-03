@@ -26,13 +26,16 @@ class SequenceDecision:
 
 
 def next_contact(*, day: date, episode_id: int, segment: str,
-                 history: Iterable[ContactHistory], cadence: str | None) -> SequenceDecision:
+                 history: Iterable[ContactHistory], cadence: str | None,
+                 pilot: bool = False) -> SequenceDecision:
     """History is for one member, including other episodes and prior months.
 
     The close-of-month cadence is an explicit policy, not silently activated.
     """
-    if day.weekday() != 0:
+    if day.weekday() != 0 and not pilot:
         return SequenceDecision("NOT_MONDAY")
+    if pilot and day.weekday() == 0:
+        return SequenceDecision("PILOT_MONDAY_FORBIDDEN")
     if cadence != CADENCE_LAST_MONDAY:
         return SequenceDecision("CADENCE_NOT_CONFIRMED")
     if segment not in {"A", "B"}:
@@ -45,8 +48,13 @@ def next_contact(*, day: date, episode_id: int, segment: str,
         return SequenceDecision("ALREADY_RESERVED_THIS_MONDAY")
     if any(row.status in UNRESOLVED_STATES for row in rows):
         return SequenceDecision("PREVIOUS_CONTACT_UNRESOLVED")
+    if any(row.status == "SUBMITTED" and (pilot or row.business_date.weekday() != 0)
+           and timedelta(0) <= day - row.business_date < timedelta(days=7) for row in rows):
+        return SequenceDecision("PILOT_CONTACT_COOLDOWN")
     accepted = sum(row.status == "SUBMITTED" and row.episode_id == episode_id
                    and row.segment == segment for row in rows)
+    if pilot and accepted:
+        return SequenceDecision("PILOT_FIRST_CONTACT_ONLY")
     if accepted < 3:
         return SequenceDecision("POTENTIAL", accepted + 1)
     last_monday = (day + timedelta(days=7)).month != day.month
