@@ -3089,6 +3089,7 @@ class MarketingChurnContactORM(db.Model):
 
     id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
     business_date = db.Column(db.Date, nullable=False)
+    is_pilot = db.Column(db.Boolean, nullable=False, server_default=db.text("false"))
     episode_id = db.Column(db.BigInteger, db.ForeignKey("socios_vencidos_cartera.id", ondelete="RESTRICT"), nullable=False)
     member_id = db.Column(db.String(64), nullable=False)
     branch_key = db.Column(db.String(255), nullable=False)
@@ -3104,7 +3105,12 @@ class MarketingChurnContactORM(db.Model):
         db.UniqueConstraint("recipient_id", name="uq_churn_contact_recipient"),
         db.CheckConstraint("segment IN ('A','B') AND stage BETWEEN 1 AND 4", name="ck_churn_contact_stage"),
         db.CheckConstraint("status IN ('RESERVED','LINKED','SUBMITTED','NOT_SENT','REVIEW_REQUIRED')", name="ck_churn_contact_status"),
-        db.CheckConstraint("EXTRACT(ISODOW FROM business_date) = 1", name="ck_churn_contact_monday"),
+        db.CheckConstraint(
+            "(NOT is_pilot AND EXTRACT(ISODOW FROM business_date) = 1) OR "
+            "(is_pilot AND EXTRACT(ISODOW FROM business_date) <> 1 AND stage = 1 "
+            "AND campaign_id IS NOT NULL AND recipient_id IS NOT NULL)",
+            name="ck_churn_contact_schedule",
+        ),
         db.CheckConstraint("status <> 'SUBMITTED' OR (campaign_id IS NOT NULL AND recipient_id IS NOT NULL)", name="ck_churn_contact_submitted_link"),
         db.Index("ix_churn_contact_member_history", "member_id", "business_date"),
         db.Index("ix_churn_contact_episode_segment", "episode_id", "segment"),

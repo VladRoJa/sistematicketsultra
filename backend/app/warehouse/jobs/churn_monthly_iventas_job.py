@@ -6,7 +6,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 from flask import current_app
-from sqlalchemy import text
+from sqlalchemy import or_, text
+from sqlalchemy.exc import IntegrityError
 
 from app.extensions import db
 from app.models.marketing import (
@@ -57,12 +58,63 @@ def _audit(session, settings, day, status, **extra):
     return ident
 
 
-def _claim_run(session, settings, day, sources):
+def _assert_empty_failed_pilot(session, settings, day, rows, retry_empty_run_id):
+    """One explicit recovery of a fully rolled-back preparation; never retry uncertainty."""
+    if not settings.pilot_limit or settings.mode != "SEND":
+        raise ChurnOperationalBlocked("PILOT_RETRY_NOT_AUTHORIZED")
+    starts = [r for r in rows if (r.details or {}).get("status") == "STARTED"]
+    finals = [r for r in rows if (r.details or {}).get("status") == "QUEUE_PHASE_FINISHED"]
+    cohorts = [r for r in rows if (r.details or {}).get("status") == "COHORT"]
+    if (len(starts) != 1 or starts[0].id != retry_empty_run_id or len(finals) != 1
+            or not cohorts or len(rows) != len(cohorts) + 2
+            or any(r.performed_by_user_id != settings.actor_id for r in rows)):
+        raise ChurnOperationalBlocked("PILOT_RETRY_EVIDENCE_INVALID")
+    original = starts[0].details.get("sources") or {}
+    final = finals[0].details
+    if (type(original.get("pilot_limit")) is not int
+            or not settings.pilot_limit <= original["pilot_limit"]
+            or final.get("start_run_id") != retry_empty_run_id
+            or final.get("sources") != original
+            or final.get("cohort_status_counts") != {"REVIEW_REQUIRED": len(cohorts)}
+            or (final.get("counts") or {}).get("cohorts") != len(cohorts)):
+        raise ChurnOperationalBlocked("PILOT_RETRY_EVIDENCE_INVALID")
+    keys = set()
+    for row in cohorts:
+        data = row.details
+        cohort = data.get("cohort") or {}
+        key = (cohort.get("branch"), cohort.get("stage"))
+        if (data.get("start_run_id") != retry_empty_run_id
+                or cohort.get("status") != "REVIEW_REQUIRED"
+                or cohort.get("reason") != "IntegrityError"
+                or "campaign_id" in cohort or "job_id" in cohort
+                or key in keys or key[0] not in settings.branches or key[1] not in {"A1", "B1"}
+                or type(cohort.get("recipients")) is not int or cohort["recipients"] <= 0):
+            raise ChurnOperationalBlocked("PILOT_RETRY_EVIDENCE_INVALID")
+        keys.add(key)
+    if session.query(Contact.id).filter(Contact.business_date == day).first():
+        raise ChurnOperationalBlocked("PILOT_RETRY_CONTACTS_EXIST")
+    meta = Campaign.audience_definition_json["source_metadata"]
+    if session.query(Campaign.id).filter(or_(
+        Campaign.name.like(f"RECUPERACION CHURN - {day.isoformat()} - %"),
+        meta["churn_sources"]["churn_run_id"].as_integer() == retry_empty_run_id,
+        (meta["automation_job"].as_string() == JOB_KEY)
+        & (meta["business_date"].as_string() == day.isoformat()),
+    )).first():
+        raise ChurnOperationalBlocked("PILOT_RETRY_CAMPAIGNS_EXIST")
+
+
+def _claim_run(session, settings, day, sources, *, retry_empty_run_id=None):
     if session.get_bind().dialect.name != "postgresql":
         raise ChurnOperationalBlocked("POSTGRES_REQUIRED")
     session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
                     {"key": f"churn:{day.isoformat()}:{settings.mode}"})
-    if _audit_query(session, day, settings.mode).first():
+    query = _audit_query(session, day, settings.mode)
+    if retry_empty_run_id is not None:
+        _assert_empty_failed_pilot(session, settings, day, query.order_by(Audit.id).all(),
+                                   retry_empty_run_id)
+        return _audit(session, settings, day, "STARTED", sources=sources,
+                      recovered_from_run_id=retry_empty_run_id)
+    if query.first():
         session.rollback()
         return None
     return _audit(session, settings, day, "STARTED", sources=sources)
@@ -89,7 +141,8 @@ def _reconcile_pending(session):
         session.commit()
 
 
-def run_churn_monday(*, now: datetime | None = None, session: Any | None = None) -> dict:
+def run_churn_monday(*, now: datetime | None = None, session: Any | None = None,
+                     retry_empty_run_id: int | None = None) -> dict:
     """One logical run per Monday/mode. A crash after STARTED requires review.
 
     PREVIEW publishes aggregate evidence only (apart from source refresh and
@@ -104,7 +157,13 @@ def run_churn_monday(*, now: datetime | None = None, session: Any | None = None)
         return {"status":"DISABLED_OR_NOT_DUE"}
     active = db.session if session is None else session
     _require_actor(settings, active)
-    if _audit_query(active, day, settings.mode).first():
+    if retry_empty_run_id is not None:
+        if not settings.pilot_limit or type(retry_empty_run_id) is not int or retry_empty_run_id <= 0:
+            raise ChurnOperationalBlocked("PILOT_RETRY_NOT_AUTHORIZED")
+        # Early read-only check; repeat under the claim lock before any freeze.
+        _assert_empty_failed_pilot(active, settings, day,
+            _audit_query(active, day, settings.mode).order_by(Audit.id).all(), retry_empty_run_id)
+    elif _audit_query(active, day, settings.mode).first():
         return {"status":"ALREADY_OBSERVED"}
     ready = dependency_ready_branches(day=day, settings=settings, session=active)
     if not ready:
@@ -162,7 +221,8 @@ def run_churn_monday(*, now: datetime | None = None, session: Any | None = None)
     by_key = {(i["branch"],i["stage"]):i for i in inspections}
     if clock().astimezone(TIJUANA).date() != day:
         raise ChurnOperationalBlocked("MONDAY_WINDOW_CLOSED")
-    run_id = _claim_run(active, settings, day, sources)
+    run_id = (_claim_run(active, settings, day, sources, retry_empty_run_id=retry_empty_run_id)
+              if retry_empty_run_id is not None else _claim_run(active, settings, day, sources))
     if run_id is None:
         return {"status":"ALREADY_OBSERVED"}
     entries = []
@@ -205,6 +265,20 @@ def run_churn_monday(*, now: datetime | None = None, session: Any | None = None)
                 active.rollback()
                 item["status"] = "REVIEW_REQUIRED"
                 item["reason"] = type(exc).__name__
+                if isinstance(exc, IntegrityError):
+                    # Only catalog identifiers / SQLSTATE, never SQL, parameters or row contents.
+                    diag = getattr(exc.orig, "diag", None)
+                    constraint = getattr(diag, "constraint_name", None)
+                    if constraint and constraint in {
+                        "ck_churn_contact_monday", "ck_churn_contact_schedule",
+                        "ck_churn_contact_stage", "ck_churn_contact_status",
+                        "ck_churn_contact_submitted_link", "uq_churn_contact_day_member",
+                        "uq_churn_contact_recipient",
+                    }:
+                        item["constraint"] = constraint
+                    sqlstate = getattr(exc.orig, "pgcode", None)
+                    if sqlstate in {"23502", "23503", "23505", "23514"}:
+                        item["sqlstate"] = sqlstate
         entries.append(item)
         # Append durable cohort evidence even if a later cohort crashes.
         _audit(active, settings, day, "COHORT", start_run_id=run_id, cohort=item)

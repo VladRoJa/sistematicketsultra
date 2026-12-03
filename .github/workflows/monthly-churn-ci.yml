@@ -33,6 +33,7 @@ on:
       - 'backend/app/models/warehouse.py'
       - 'backend/app/models/marketing.py'
       - 'backend/migrations/versions/churnseq113026_contact.py'
+      - 'backend/migrations/versions/chpilot120326.py'
       - 'backend/migrations/versions/svid113026_episode.py'
       - 'backend/app/services/marketing_reactivation_candidate_query.py'
       - 'backend/app/services/marketing_campaign_v2_audience_service.py'

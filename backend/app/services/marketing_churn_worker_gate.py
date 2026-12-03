@@ -90,7 +90,8 @@ def verify_churn_worker_claim(*, campaign: Any, child: Any, actor_id: int,
         current = by_episode.get(c.episode_id)
         episode = episodes.get(c.episode_id)
         canonical = resolver.resolve(c.branch_key)
-        if (c.status != "LINKED" or c.business_date != day or f"{c.segment}{c.stage}" != stage
+        if (c.status != "LINKED" or c.business_date != day or c.is_pilot != bool(settings.pilot_limit)
+                or f"{c.segment}{c.stage}" != stage
                 or current is None or episode is None or canonical is None or canonical.sucursal_canon != branch
                 or current.member_id != c.member_id or current.segment != c.segment
                 or current.branch_key != c.branch_key or r.member_id != c.member_id
