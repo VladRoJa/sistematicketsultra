@@ -207,7 +207,7 @@ def test_weekly_history_constraints_postgresql(monkeypatch):
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
     from sqlalchemy.exc import IntegrityError
-    from migrations.versions import churnseq113026_contact as migration
+    from migrations.versions import churnseq113026_contact as migration, chpilot120326 as pilot_migration
     from app.models.marketing import MarketingChurnContactORM as Contact
     from app.services.marketing_churn_weekly_plan import preview_weekly_churn
     from app.services.marketing_churn_sequence import CADENCE_LAST_MONDAY
@@ -224,6 +224,8 @@ def test_weekly_history_constraints_postgresql(monkeypatch):
         conn.exec_driver_sql("INSERT INTO marketing_campaign_v2_recipients VALUES (201)")
         monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(conn)))
         migration.upgrade()
+        monkeypatch.setattr(pilot_migration, "op", Operations(MigrationContext.configure(conn)))
+        pilot_migration.upgrade()
         def insert(**changes):
             values = dict(business_date=date(2026, 11, 23), episode_id=1, member_id="1001",
                           branch_key="A", segment="A", stage=1, status="SUBMITTED",
@@ -246,6 +248,7 @@ def test_weekly_history_constraints_postgresql(monkeypatch):
         assert result["sequence_cohorts"] == {"A": {"A2": 1}}
         assert result["sequence_blocked"] == {"PREVIOUS_CONTACT_UNRESOLVED": 1}
         assert result["send_authorized"] is False
+        pilot_migration.downgrade()
         migration.downgrade()
         assert not sa.inspect(conn).has_table("marketing_churn_contacts")
 
@@ -255,7 +258,7 @@ def test_churn_freeze_and_weekly_ledger_are_atomic_postgresql(monkeypatch):
     from sqlalchemy.exc import IntegrityError
     from alembic.migration import MigrationContext
     from alembic.operations import Operations
-    from migrations.versions import churnseq113026_contact as migration
+    from migrations.versions import churnseq113026_contact as migration, chpilot120326 as pilot_migration
     from app.models.sucursal_model import Sucursal
     from app.models.warehouse import TrackBranchCatalogORM, TrackBranchAliasORM
     from app.models.marketing import (
@@ -301,6 +304,8 @@ def test_churn_freeze_and_weekly_ledger_are_atomic_postgresql(monkeypatch):
         ))
         monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(conn)))
         migration.upgrade()
+        monkeypatch.setattr(pilot_migration, "op", Operations(MigrationContext.configure(conn)))
+        pilot_migration.upgrade()
         candidate = ChurnCandidate(1, "1001", "A", "A")
         # Independent savepoints simulate importer commits without touching the
         # surrounding disposable schema transaction.
@@ -324,6 +329,31 @@ def test_churn_freeze_and_weekly_ledger_are_atomic_postgresql(monkeypatch):
             assert active.query(Campaign).count() == 1
             assert active.query(Recipient).count() == 1
             assert active.query(Contact).count() == 1
+            assert contact.is_pilot is False
+
+            # Regression for the production failure: real Thursday freeze, not a mocked insert.
+            pilot_day = date(2026, 12, 3)
+            active.execute(sa.update(Episode.__table__).where(Episode.id == 2).values(
+                fecha_vencimiento_date=date(2026,12,1),
+                fecha_vencimiento_local=datetime(2026,12,1),
+            ))
+            active.commit()
+            pilot_args = {**args, "day":pilot_day, "sources":{**args["sources"], "pilot_limit":598}}
+            pilot_entry = PlannedContact(ChurnCandidate(2,"1002","A","B"),1)
+            pilot_result = _freeze_verified_cohort(**pilot_args, stage="B1", planned=[pilot_entry])
+            row = active.query(Contact).filter(Contact.business_date == pilot_day).one()
+            assert row.is_pilot is True and row.stage == 1 and row.business_date == pilot_day
+            assert row.campaign_id == pilot_result["campaign_id"]
+            assert active.query(Campaign).count() == 2
+            assert active.query(Recipient).count() == 2
+            assert active.query(Contact).count() == 2
+            for changes in ({"is_pilot":False}, {"stage":2},
+                            {"campaign_id":None}, {"business_date":TODAY}):
+                with pytest.raises(IntegrityError), active.begin_nested():
+                    active.execute(sa.update(Contact.__table__).where(Contact.id == row.id).values(**changes))
+            with pytest.raises(RuntimeError, match="persisted churn pilot"):
+                pilot_migration.downgrade()
+
 
 def test_fresh_monthly_observations_and_preview_audit_postgresql():
     import pytest
@@ -609,3 +639,101 @@ def test_footer_reconciliation_transaction_postgresql():
     if not url:
         pytest.skip("Dedicated synthetic PostgreSQL CI connection required")
     check_footer_reconciliation_transaction(url)
+
+def test_churn_pilot_migration_preserves_legacy_and_enforces_schedule_postgresql(monkeypatch):
+    import pytest
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy.exc import IntegrityError
+    from migrations.versions import churnseq113026_contact as original, chpilot120326 as migration
+    from app.models.marketing import MarketingChurnContactORM as Contact
+
+    url = os.getenv("CHURN_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("Dedicated synthetic PostgreSQL CI connection required")
+    with synthetic_session(url) as session:
+        seed(session)
+        conn = session.connection()
+        conn.exec_driver_sql("CREATE TABLE marketing_campaign_v2_campaigns (id BIGINT PRIMARY KEY)")
+        conn.exec_driver_sql("CREATE TABLE marketing_campaign_v2_recipients (id BIGINT PRIMARY KEY)")
+        conn.exec_driver_sql("INSERT INTO marketing_campaign_v2_campaigns VALUES (101)")
+        conn.exec_driver_sql("INSERT INTO marketing_campaign_v2_recipients VALUES (201),(202)")
+        ops = Operations(MigrationContext.configure(conn))
+        monkeypatch.setattr(original,"op",ops)
+        monkeypatch.setattr(migration,"op",ops)
+        original.upgrade()
+        conn.exec_driver_sql("INSERT INTO marketing_churn_contacts (business_date,episode_id,member_id,branch_key,segment,stage,status,campaign_id,recipient_id) VALUES ('2026-11-30',1,'1001','A','A',1,'SUBMITTED',101,201)")
+        with pytest.raises(IntegrityError), session.begin_nested():
+            session.execute(sa.text("UPDATE marketing_churn_contacts SET business_date='2026-12-03'"))
+        migration.upgrade()
+        assert conn.exec_driver_sql("SELECT member_id,status,is_pilot FROM marketing_churn_contacts").one() == ("1001","SUBMITTED",False)
+        migration.downgrade()
+        assert "is_pilot" not in {c["name"] for c in sa.inspect(conn).get_columns("marketing_churn_contacts")}
+        migration.upgrade()
+        session.execute(sa.insert(Contact.__table__).values(
+            business_date=date(2026,12,3),episode_id=2,member_id="1002",
+            branch_key="A",segment="B",stage=1,status="LINKED",campaign_id=101,recipient_id=202,is_pilot=True))
+        assert session.query(Contact).count() == 2
+        with pytest.raises(IntegrityError), session.begin_nested():
+            session.execute(sa.insert(Contact.__table__).values(
+                business_date=date(2026,12,3),episode_id=2,member_id="1002",
+                branch_key="A",segment="A",stage=1,status="LINKED",campaign_id=101,recipient_id=201,is_pilot=True))
+        with pytest.raises(RuntimeError, match="persisted churn pilot"):
+            migration.downgrade()
+
+
+def test_churn_pilot_empty_recovery_postgresql(monkeypatch):
+    import pytest
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from migrations.versions import churnseq113026_contact as original, chpilot120326 as migration
+    from app.models.warehouse import WarehouseAuditLogORM as Audit
+    from app.models.marketing import MarketingChurnContactORM as Contact, MarketingCampaignV2ORM as Campaign
+    from app.services.marketing_churn_operational_gates import ChurnSettings, ChurnOperationalBlocked
+    from app.services.marketing_churn_sequence import CADENCE_LAST_MONDAY
+    from app.warehouse.jobs.churn_monthly_iventas_job import _audit, _claim_run, _audit_query, _assert_empty_failed_pilot
+
+    url = os.getenv("CHURN_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("Dedicated synthetic PostgreSQL CI connection required")
+    with synthetic_session(url) as parent:
+        seed(parent)
+        conn = parent.connection()
+        conn.exec_driver_sql("INSERT INTO users VALUES (47)")
+        Audit.__table__.create(conn)
+        # Real JSON and name predicates, isolated minimal FK target tables.
+        conn.exec_driver_sql("CREATE TABLE marketing_campaign_v2_campaigns (id BIGINT PRIMARY KEY, name VARCHAR(255), audience_definition_json JSON)")
+        conn.exec_driver_sql("CREATE TABLE marketing_campaign_v2_recipients (id BIGINT PRIMARY KEY)")
+        ops = Operations(MigrationContext.configure(conn))
+        monkeypatch.setattr(original,"op",ops)
+        monkeypatch.setattr(migration,"op",ops)
+        original.upgrade()
+        migration.upgrade()
+        day = date(2026,12,3)
+        settings = ChurnSettings("SEND",date(2026,12,7),47,("A",),{"A1":1},120,CADENCE_LAST_MONDAY,598,175,(177,))
+        sources = {"pilot_limit":598,"current_active_snapshot_id":175,"fresh_expired_snapshot_ids":[177]}
+        with Session(bind=conn, join_transaction_mode="create_savepoint") as active:
+            old = _claim_run(active,settings,day,sources)
+            assert old
+            assert _claim_run(active,settings,day,sources) is None
+            with pytest.raises(ChurnOperationalBlocked,match="PILOT_RETRY_EVIDENCE_INVALID"):
+                _claim_run(active,settings,day,sources,retry_empty_run_id=old)
+            active.rollback()
+            _audit(active,settings,day,"COHORT",start_run_id=old,
+                   cohort={"branch":"A","stage":"A1","recipients":1,"status":"REVIEW_REQUIRED","reason":"IntegrityError"})
+            _audit(active,settings,day,"QUEUE_PHASE_FINISHED",start_run_id=old,sources=sources,
+                   counts={"cohorts":1},cohort_status_counts={"REVIEW_REQUIRED":1})
+            active.execute(sa.text("INSERT INTO marketing_campaign_v2_campaigns (id,name) VALUES (101,'RECUPERACION CHURN - 2026-12-03 - A - A1')"))
+            active.commit()
+            with pytest.raises(ChurnOperationalBlocked,match="PILOT_RETRY_CAMPAIGNS_EXIST"):
+                _claim_run(active,settings,day,sources,retry_empty_run_id=old)
+            active.rollback()
+            active.execute(sa.text("DELETE FROM marketing_campaign_v2_campaigns WHERE id=101"))
+            active.commit()
+            new = _claim_run(active,settings,day,sources,retry_empty_run_id=old)
+            assert new != old
+            assert active.get(Audit,new).details["recovered_from_run_id"] == old
+            assert active.get(Audit,old).details["status"] == "STARTED"
+            with pytest.raises(ChurnOperationalBlocked,match="PILOT_RETRY_EVIDENCE_INVALID"):
+                _claim_run(active,settings,day,sources,retry_empty_run_id=old)
+            active.rollback()

@@ -12,6 +12,7 @@ from app.warehouse.jobs.churn_monthly_iventas_job import run_churn_monday
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--confirm-date", required=True)
+    parser.add_argument("--retry-empty-run-id", type=int)
     args = parser.parse_args()
     day = datetime.now(TIJUANA).date()
     if args.confirm_date != day.isoformat():
@@ -21,7 +22,7 @@ def main():
         parser.error("No authorized pilot for today")
     with create_app().app_context():
         try:
-            print(json.dumps(run_churn_monday(), indent=2))
+            print(json.dumps(run_churn_monday(retry_empty_run_id=args.retry_empty_run_id), indent=2))
         finally:
             db.session.rollback()
             db.session.remove()

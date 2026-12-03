@@ -64,7 +64,8 @@ def build_churn_import(*, day: date, branch_key: str, stage: str,
     return output.getvalue().encode("utf-8"), expected
 
 
-def _link_frozen_contacts(session: Any, campaign: Any, *, day: date, expected: dict) -> None:
+def _link_frozen_contacts(session: Any, campaign: Any, *, day: date, expected: dict,
+                          pilot: bool = False) -> None:
     """Called before the existing importer commits; unique conflict rolls back all."""
     by_member = {r.member_id: r for r in campaign.recipients}
     if len(by_member) != len(campaign.recipients) or set(by_member) != set(expected):
@@ -76,7 +77,7 @@ def _link_frozen_contacts(session: Any, campaign: Any, *, day: date, expected: d
             raise ChurnCampaignConflict("Frozen identity differs from weekly reservation")
         recipient.socios_vencidos_cartera_id = c.episode_id
         session.add(Contact(
-            business_date=day, episode_id=c.episode_id, member_id=member,
+            business_date=day, is_pilot=pilot, episode_id=c.episode_id, member_id=member,
             branch_key=c.branch_key, segment=c.segment, stage=entry.stage,
             status="LINKED", campaign_id=campaign.id, recipient_id=recipient.id,
         ))
@@ -119,7 +120,7 @@ def _freeze_verified_cohort(*, day: date, branch_key: str, canonical_branch: str
                 "churn_sources": sources,
             },
             before_commit=lambda active, campaign: _link_frozen_contacts(
-                active, campaign, day=day, expected=expected,
+                active, campaign, day=day, expected=expected, pilot=bool(sources.get("pilot_limit")),
             ),
         )
         return {**result, "send_authorized": False}

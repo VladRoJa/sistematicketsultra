@@ -131,7 +131,7 @@ def test_worker_revalidates_active_members_and_monday(monkeypatch):
             "churn_sources":{**sources,"churn_run_id":12}}})
     child=NS(campaign_v2_id=101,sucursal_canon="A",template_id=tid,recipient_count=1)
     contact=NS(episode_id=1,recipient_id=201,member_id="1001",business_date=DAY,
-               segment="A",stage=1,status="LINKED",branch_key="A")
+               segment="A",stage=1,status="LINKED",branch_key="A",is_pilot=False)
     recipient=NS(id=201,member_id="1001",socios_vencidos_cartera_id=1,phone_mx10="6861000001",
                  member_name="Synthetic",member_pin="123")
     episode=NS(id=1,telefono_digits="6861000001",nombre="Synthetic",pin="123")
@@ -278,7 +278,7 @@ def test_worker_pilot_requires_live_day_exact_sources_and_cap(monkeypatch):
             "churn_sources":{**sources,"pilot_limit":598,"churn_run_id":12}}})
     child=NS(campaign_v2_id=101,sucursal_canon="A",template_id=tid,recipient_count=1)
     contact=NS(episode_id=1,recipient_id=201,member_id="1001",business_date=DAY,
-               segment="A",stage=1,status="LINKED",branch_key="A")
+               segment="A",stage=1,status="LINKED",branch_key="A",is_pilot=True)
     recipient=NS(id=201,member_id="1001",socios_vencidos_cartera_id=1,phone_mx10="6861000001",
                  member_name="Synthetic",member_pin="123")
     episode=NS(id=1,telefono_digits="6861000001",nombre="Synthetic",pin="123")
