@@ -29,9 +29,11 @@ class ChurnCampaignConflict(ValueError):
 
 
 def build_churn_import(*, day: date, branch_key: str, stage: str,
-                       planned: Iterable[PlannedContact], episodes: Iterable[Any]) -> tuple[bytes, dict]:
+                       planned: Iterable[PlannedContact], episodes: Iterable[Any],
+                       pilot: bool = False) -> tuple[bytes, dict]:
     """Revalidate identity/segment against exact episode rows, in memory only."""
-    if day.weekday() != 0 or stage not in {f"{s}{n}" for s in "AB" for n in range(1,5)}:
+    if ((day.weekday() != 0 and not pilot) or (pilot and (day.weekday() == 0 or stage not in {"A1", "B1"}))
+            or stage not in {f"{s}{n}" for s in "AB" for n in range(1,5)}):
         raise ChurnCampaignConflict("Invalid weekly cohort")
     selected = tuple(planned)
     by_id = {row.id: row for row in episodes}
@@ -94,7 +96,8 @@ def _freeze_verified_cohort(*, day: date, branch_key: str, canonical_branch: str
     try:
         episodes = session.query(Episode).filter(Episode.id.in_(ids)).order_by(Episode.id).with_for_update().all()
         payload, expected = build_churn_import(day=day, branch_key=branch_key, stage=stage,
-                                               planned=selected, episodes=episodes)
+                                               planned=selected, episodes=episodes,
+                                               pilot=bool(sources.get("pilot_limit")))
     except Exception:
         session.rollback()
         raise

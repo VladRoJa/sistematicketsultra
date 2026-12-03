@@ -8,7 +8,7 @@ from app.models.marketing import MarketingChurnContactORM as Contact, MarketingC
 from app.models.warehouse import SociosVencidosCarteraORM as Episode, WarehouseAuditLogORM as Audit
 from app.services.marketing_churn_operational_gates import (
     TIJUANA, ChurnOperationalBlocked, churn_settings, dependency_ready_branches,
-    fresh_monthly_snapshots, verified_source_branches,
+    fresh_monthly_snapshots, verified_source_branches, require_pilot_sources,
 )
 from app.services.marketing_churn_preview_service import evaluate_monthly_churn
 from app.services.marketing_churn_eligibility import KPI_POLICY
@@ -44,6 +44,14 @@ def verify_churn_worker_claim(*, campaign: Any, child: Any, actor_id: int,
                 k:v for k,v in frozen.items() if k != "churn_run_id"
             }):
         raise ChurnOperationalBlocked("CHURN_RUN_EVIDENCE_INVALID")
+    if settings.pilot_limit:
+        if frozen.get("pilot_limit") != settings.pilot_limit or stage not in {"A1", "B1"}:
+            raise ChurnOperationalBlocked("PILOT_AUTHORIZATION_INVALID")
+        require_pilot_sources(settings, frozen)
+        if session.query(Contact).filter(Contact.business_date == day).count() > settings.pilot_limit:
+            raise ChurnOperationalBlocked("PILOT_RECIPIENT_LIMIT_EXCEEDED")
+    elif "pilot_limit" in frozen:
+        raise ChurnOperationalBlocked("PILOT_AUTHORIZATION_INVALID")
     if branch not in dependency_ready_branches(day=day, settings=settings, session=session):
         raise ChurnOperationalBlocked("COLLECTION_NOT_ACCEPTED")
     snapshot_ids, _ = fresh_monthly_snapshots(now=now, max_age_minutes=settings.max_age_minutes, session=session)
@@ -53,6 +61,7 @@ def verify_churn_worker_claim(*, campaign: Any, child: Any, actor_id: int,
         business_date=day, date_to=day, fresh_expired_snapshot_ids=snapshot_ids, session=session,
     )
     sources = result["sources"]
+    require_pilot_sources(settings, sources)
     if sources.get("kpi_snapshot_id") != frozen.get("kpi_snapshot_id"):
         raise ChurnOperationalBlocked("KPI_REFERENCE_CHANGED")
     if sources.get("current_active_snapshot_id") != frozen.get("current_active_snapshot_id"):

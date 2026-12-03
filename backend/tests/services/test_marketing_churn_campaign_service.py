@@ -108,3 +108,15 @@ def test_common_outbound_gate_blocks_churn_even_with_legacy_or_manual_entrypoint
     campaign.audience_definition_json = {}
     with pytest.raises(CampaignV2ContactGateConflict, match="Churn mensual"):
         verify_outbound_contact_admission(child=child, session=session)
+
+
+def test_pilot_import_only_explicit_non_monday_first_stage():
+    day = date(2026,12,3)
+    row = episode()
+    row.fecha_vencimiento_date = date(2026,12,1)
+    args = dict(day=day, branch_key="A", stage="A1", planned=[entry()], episodes=[row])
+    with pytest.raises(ChurnCampaignConflict):
+        build_churn_import(**args)
+    assert build_churn_import(**args, pilot=True)[1]["1001"][1] == "6861000001"
+    with pytest.raises(ChurnCampaignConflict):
+        build_churn_import(**{**args, "stage":"A2"}, pilot=True)

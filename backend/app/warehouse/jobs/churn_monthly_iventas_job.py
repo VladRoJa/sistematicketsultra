@@ -23,7 +23,7 @@ from app.services.marketing_churn_campaign_service import (
 from app.services.marketing_churn_contact_evidence import reconcile_churn_campaign
 from app.services.marketing_churn_operational_gates import (
     TIJUANA, ChurnOperationalBlocked, churn_settings, dependency_ready_branches,
-    fresh_current_active_snapshot, verified_source_branches,
+    fresh_current_active_snapshot, verified_source_branches, fresh_monthly_snapshots, require_pilot_sources,
 )
 from app.services.marketing_churn_weekly_plan import evaluate_weekly_churn
 from app.services.marketing_churn_template_plan import inspect_template_cohorts
@@ -109,15 +109,22 @@ def run_churn_monday(*, now: datetime | None = None, session: Any | None = None)
     ready = dependency_ready_branches(day=day, settings=settings, session=active)
     if not ready:
         return {"status":"COLLECTION_NO_ACCEPTED_BRANCHES"}
-    snapshot_ids = refresh_monthly_expired_sources(
-        day=day, clock=clock, max_age_minutes=settings.max_age_minutes,
-        session=active, requested_by="reports_scheduler",
-    )
+    if settings.pilot_limit:
+        snapshot_ids, _ = fresh_monthly_snapshots(now=clock(), max_age_minutes=settings.max_age_minutes, session=active)
+        if tuple(snapshot_ids) != settings.pilot_expired_ids:
+            raise ChurnOperationalBlocked("PILOT_APPROVED_SOURCES_CHANGED")
+    else:
+        snapshot_ids = refresh_monthly_expired_sources(
+            day=day, clock=clock, max_age_minutes=settings.max_age_minutes,
+            session=active, requested_by="reports_scheduler",
+        )
     if clock().astimezone(TIJUANA).date() != day:
         raise ChurnOperationalBlocked("MONDAY_WINDOW_CLOSED")
     try:
         fresh_current_active_snapshot(now=clock(), settings=settings, session=active)
     except ChurnOperationalBlocked:
+        if settings.pilot_limit:
+            raise
         active.rollback()
         sync_socios_activos_daily(business_date=day, requested_by="reports_scheduler")
         active.expire_all()
@@ -127,8 +134,15 @@ def run_churn_monday(*, now: datetime | None = None, session: Any | None = None)
     result, planned = evaluate_weekly_churn(
         business_date=day, date_to=day, cadence=settings.cadence,
         fresh_expired_snapshot_ids=snapshot_ids, session=active,
+        pilot=bool(settings.pilot_limit),
     )
     sources = result["sources"]
+    require_pilot_sources(settings, sources)
+    if settings.pilot_limit:
+        if result["potential"] > settings.pilot_limit:
+            raise ChurnOperationalBlocked("PILOT_RECIPIENT_LIMIT_EXCEEDED")
+        sources = {**sources, "pilot_limit": settings.pilot_limit}
+
     verified = verified_source_branches(now=clock(), settings=settings, session=active, sources=sources)
     resolver = CampaignV2DispatchBranchResolver(session=active)
     grouped = defaultdict(list)
