@@ -20,13 +20,28 @@ permissions:
 jobs:
   backend:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: track_targets_ci
+          POSTGRES_PASSWORD: synthetic-password
+          POSTGRES_DB: track_targets_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U track_targets_ci -d track_targets_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: backend
     env:
       PYTHONPATH: .
       PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+      TRACK_TARGETS_REFRESH_TEST_POSTGRES_URL: 'postgresql://track_targets_ci:synthetic-password@127.0.0.1:5432/track_targets_ci'
       SECRET_KEY: synthetic-track-target-refresh
       JWT_SECRET_KEY: synthetic-track-target-refresh-jwt
       SQLALCHEMY_DATABASE_URI: 'sqlite:///:memory:'
