@@ -215,3 +215,107 @@ def test_republish_closed_version_uses_immutable_successor(monkeypatch):
                 delattr(model, "query")
             else:
                 setattr(model, "query", original)
+
+
+
+def test_postgres_migration_seed_and_generation_coalescing():
+    """Isolated PostgreSQL validates real upsert + in-flight revision semantics."""
+    import importlib.util
+    import os
+    from datetime import datetime
+    from pathlib import Path
+    from zoneinfo import ZoneInfo
+
+    import sqlalchemy as sa
+    from flask import Flask
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from app.extensions import db
+
+    url = os.getenv("TRACK_TARGETS_REFRESH_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("Requires explicitly isolated PostgreSQL URL")
+
+    migration_path = (
+        Path(__file__).resolve().parents[2]
+        / "migrations/versions/trgm120426_track_target_refresh_jobs.py"
+    )
+    spec = importlib.util.spec_from_file_location("track_targets_refresh_migration", migration_path)
+    assert spec and spec.loader
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    month = datetime.now(ZoneInfo("America/Tijuana")).date().replace(day=1)
+    engine = sa.create_engine(url)
+    try:
+        with engine.begin() as conn:
+            conn.exec_driver_sql("""
+                CREATE TABLE track_monthly_targets (
+                    target_month DATE NOT NULL, is_active BOOLEAN NOT NULL
+                )
+            """)
+            conn.exec_driver_sql("""
+                CREATE TABLE track_daily_versions (
+                    id BIGINT PRIMARY KEY, is_current BOOLEAN NOT NULL,
+                    status TEXT NOT NULL, version_type TEXT NOT NULL
+                )
+            """)
+            conn.exec_driver_sql("""
+                CREATE TABLE track_daily_mart (
+                    track_daily_version_id BIGINT,
+                    target_month DATE,
+                    meta_faycgo_mes NUMERIC
+                )
+            """)
+            conn.execute(sa.text("""
+                INSERT INTO track_monthly_targets VALUES (:month, TRUE)
+            """), {"month": month})
+            conn.exec_driver_sql("""
+                INSERT INTO track_daily_versions
+                    (id, is_current, status, version_type)
+                VALUES (1, TRUE, 'success', 'cierre_canonico')
+            """)
+            conn.execute(sa.text("""
+                INSERT INTO track_daily_mart
+                    (track_daily_version_id, target_month, meta_faycgo_mes)
+                VALUES (1, :month, NULL)
+            """), {"month": month})
+            migration.op = Operations(MigrationContext.configure(conn))
+            migration.upgrade()
+            assert conn.execute(sa.text("""
+                SELECT desired_generation, status
+                FROM track_monthly_targets_refresh_jobs
+            """)).one() == (1, "pending")
+
+        app = Flask("track_target_refresh_pg_test")
+        app.config["SQLALCHEMY_DATABASE_URI"] = url
+        db.init_app(app)
+        with app.app_context():
+            refresh.enqueue_monthly_targets_refresh(target_month=month)
+            refresh.enqueue_monthly_targets_refresh(target_month=month)
+            db.session.commit()
+            row = db.session.execute(sa.text("""
+                SELECT desired_generation, status
+                FROM track_monthly_targets_refresh_jobs
+            """)).one()
+            assert row == (3, "pending")
+
+            db.session.execute(sa.text("""
+                UPDATE track_monthly_targets_refresh_jobs
+                   SET status = 'running', processing_generation = 3
+            """))
+            refresh.enqueue_monthly_targets_refresh(target_month=month)
+            db.session.commit()
+            row = db.session.execute(sa.text("""
+                SELECT desired_generation, processing_generation, status
+                FROM track_monthly_targets_refresh_jobs
+            """)).one()
+            assert row == (4, 3, "running")
+            db.session.remove()
+    finally:
+        with engine.begin() as conn:
+            conn.exec_driver_sql("DROP TABLE IF EXISTS track_monthly_targets_refresh_jobs CASCADE")
+            conn.exec_driver_sql("DROP TABLE IF EXISTS track_daily_mart CASCADE")
+            conn.exec_driver_sql("DROP TABLE IF EXISTS track_daily_versions CASCADE")
+            conn.exec_driver_sql("DROP TABLE IF EXISTS track_monthly_targets CASCADE")
+        engine.dispose()
