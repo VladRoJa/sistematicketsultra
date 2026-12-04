@@ -13,6 +13,9 @@ from zoneinfo import ZoneInfo
 from app import create_app, db
 from app.services.automation_control.effective_schedule_service import schedule_spec
 from app.services.automation_control.worker_health_service import emit_worker_heartbeat
+from app.warehouse.services.track_monthly_target_refresh_service import (
+    process_next_monthly_targets_refresh,
+)
 from app.warehouse.services.track_daily_pipeline_service import (
     run_requested_track_canonical_close,
     run_track_daily_pipeline_for_date,
@@ -695,6 +698,18 @@ def run_scheduler_loop() -> None:
                         LOGGER.exception(
                             "Track scheduler falló procesando "
                             "solicitud manual de cierre canónico."
+                        )
+
+                if decision is None:
+                    try:
+                        target_result = process_next_monthly_targets_refresh()
+                        if target_result is not None:
+                            LOGGER.info(
+                                "Track metas republicadas: %s", target_result
+                            )
+                    except Exception:
+                        LOGGER.exception(
+                            "Track scheduler falló republicando metas mensuales."
                         )
 
             finally:
