@@ -13,10 +13,14 @@ import json
 import os
 from pathlib import Path
 import time
-from zoneinfo import ZoneInfo
 
-TZ = ZoneInfo("America/Tijuana")
+TZ_NAME = "America/Tijuana"
 METHOD = "gasca-socios-activos-retrospective-v1"
+
+
+def local_now() -> datetime:
+    import pytz  # Same timezone provider as the existing Gasca runner.
+    return datetime.now(pytz.timezone(TZ_NAME))
 
 
 def month_ends(start: str, end: str, *, today: date) -> list[date]:
@@ -160,7 +164,7 @@ def run(args, cutoffs: list[date]) -> int:
             with runner._authenticated_page(runtime) as page:
                 for cutoff, raw, manifest in pending:
                     partial = raw.with_suffix(".partial.xlsx")
-                    started = datetime.now(TZ)
+                    started = local_now()
                     try:
                         download(page, runtime, cutoff, partial, runner)
                         partial.chmod(0o600)
@@ -174,7 +178,7 @@ def run(args, cutoffs: list[date]) -> int:
                         meta = {
                             "method": METHOD, "cutoff": cutoff.isoformat(),
                             "capture_started_at": started.isoformat(),
-                            "captured_at": datetime.now(TZ).isoformat(),
+                            "captured_at": local_now().isoformat(),
                             "sha256": sha256_file(raw), "bytes": raw.stat().st_size,
                             "status": status, "profile": stats,
                             "historical_reconstruction": True,
@@ -203,7 +207,7 @@ def main() -> int:
     parser.add_argument("--execute", action="store_true", help="explicitly authorize downloads")
     args = parser.parse_args()
     try:
-        cutoffs = month_ends(args.start, args.end, today=datetime.now(TZ).date())
+        cutoffs = month_ends(args.start, args.end, today=local_now().date())
         if not 5 <= args.pause <= 300:
             raise ValueError("pause must be 5–300 seconds")
         print(f"RAW ONLY: {len(cutoffs)} cortes {cutoffs[0]} .. {cutoffs[-1]}", flush=True)
