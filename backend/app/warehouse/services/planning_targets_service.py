@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 from app.extensions import db
+from app.warehouse.services.track_monthly_target_refresh_service import enqueue_monthly_targets_refresh
 from app.models import (
     PlanningModelConfigORM,
     PlanningTargetApprovalEventORM,
@@ -1645,6 +1646,7 @@ def publish_approved_batch_to_track(
         )
 
         db.session.add(event)
+        refresh_queued = enqueue_monthly_targets_refresh(target_month=batch.target_month)
         db.session.commit()
 
     except Exception:
@@ -1652,6 +1654,7 @@ def publish_approved_batch_to_track(
         raise
 
     return {
+        "target_refresh": refresh_queued,
         "status": "published",
         "id": batch.id,
         "target_month": batch.target_month.isoformat(),

@@ -12,6 +12,7 @@ from datetime import date
 import pandas as pd
 
 from app.extensions import db
+from app.warehouse.services.track_monthly_target_refresh_service import enqueue_monthly_targets_refresh
 from app.models.warehouse import TrackBranchCatalogORM
 from app.models.warehouse import TrackMonthlyTargetORM
 
@@ -257,12 +258,14 @@ def ingest_track_monthly_targets_file(
             target_month=target_month,
             parsed_rows=parsed_rows,
         )
+        refresh_queued = enqueue_monthly_targets_refresh(target_month=target_month)
         db.session.commit()
     except Exception:
         db.session.rollback()
         raise
 
     return {
+        "refresh": refresh_queued,
         "status": "ingested",
         "target_month": target_month.isoformat(),
         "row_count": len(parsed_rows),

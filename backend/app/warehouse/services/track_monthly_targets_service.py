@@ -9,6 +9,7 @@ from decimal import Decimal
 from typing import Any
 
 from app.extensions import db
+from app.warehouse.services.track_monthly_target_refresh_service import enqueue_monthly_targets_refresh
 from app.models.warehouse import TrackMonthlyTargetORM, TrackBranchCatalogORM
 
 
@@ -220,9 +221,11 @@ def upsert_track_monthly_target(
         notes=notes,
     )
 
+    refresh_queued = enqueue_monthly_targets_refresh(target_month=row.target_month)
     db.session.commit()
 
     return {
+        "target_refresh": refresh_queued,
         "status": "upserted",
         "id": row.id,
         "target_month": row.target_month.isoformat(),
@@ -274,6 +277,10 @@ def bulk_upsert_track_monthly_targets(
                 }
             )
 
+        refresh_queued = [
+            enqueue_monthly_targets_refresh(target_month=month)
+            for month in sorted({date.fromisoformat(created["target_month"]) for created in results})
+        ]
         db.session.commit()
 
     except Exception:
@@ -281,6 +288,7 @@ def bulk_upsert_track_monthly_targets(
         raise
 
     return {
+        "target_refresh": refresh_queued,
         "status": "bulk_upserted",
         "rows_processed": len(results),
         "results": results,

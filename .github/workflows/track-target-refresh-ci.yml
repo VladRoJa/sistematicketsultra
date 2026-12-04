@@ -1,0 +1,79 @@
+name: Track monthly targets auto-republish CI
+
+on:
+  pull_request:
+    paths:
+      - 'backend/app/models/warehouse.py'
+      - 'backend/app/warehouse/services/track_monthly_target_refresh_service.py'
+      - 'backend/app/warehouse/services/track_monthly_targets_ingestion_service.py'
+      - 'backend/app/warehouse/services/track_monthly_targets_service.py'
+      - 'backend/app/warehouse/services/planning_targets_service.py'
+      - 'backend/app/warehouse/scheduler/track_scheduler_worker.py'
+      - 'backend/migrations/versions/trgm120426_track_target_refresh_jobs.py'
+      - 'backend/tests/warehouse/test_track_monthly_target_refresh.py'
+      - '.github/workflows/track-target-refresh-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: track_targets_ci
+          POSTGRES_PASSWORD: synthetic-password
+          POSTGRES_DB: track_targets_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U track_targets_ci -d track_targets_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      PYTHONPATH: .
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+      TRACK_TARGETS_REFRESH_TEST_POSTGRES_URL: 'postgresql://track_targets_ci:synthetic-password@127.0.0.1:5432/track_targets_ci'
+      SECRET_KEY: synthetic-track-target-refresh
+      JWT_SECRET_KEY: synthetic-track-target-refresh-jwt
+      SQLALCHEMY_DATABASE_URI: 'sqlite:///:memory:'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install pytest==8.3.5
+      - name: Compile affected services
+        run: |
+          python -m py_compile \
+            app/models/warehouse.py \
+            app/warehouse/services/track_monthly_target_refresh_service.py \
+            app/warehouse/services/track_monthly_targets_ingestion_service.py \
+            app/warehouse/services/track_monthly_targets_service.py \
+            app/warehouse/services/planning_targets_service.py \
+            app/warehouse/scheduler/track_scheduler_worker.py \
+            migrations/versions/trgm120426_track_target_refresh_jobs.py
+      - name: Verify linear Alembic graph
+        run: |
+          python - <<'PY'
+          from alembic.script import ScriptDirectory
+          heads = ScriptDirectory('migrations').get_heads()
+          assert heads == ['trgm120426'], f'Alembic heads inesperadas: {heads}'
+          PY
+      - name: Test month normalization and immutable financial lineage
+        run: |
+          python -m pytest -q --tb=short -o addopts= \
+            tests/warehouse/test_track_monthly_target_refresh.py
