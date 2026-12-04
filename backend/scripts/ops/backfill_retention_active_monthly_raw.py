@@ -249,7 +249,7 @@ def run(args, cutoffs: list[date]) -> int:
                         # Append safe failure metadata; do not overwrite raw or manifests.
                         with (root / "failures.jsonl").open("a", encoding="utf-8") as out:
                             out.write(json.dumps({"cutoff": cutoff.isoformat(), "at": local_now().isoformat(),
-                                                  "reason": reason})+"\\n")
+                                                  "reason": reason})+"\n")
                     if status != "RAW_VALIDATED":
                         failed.append(cutoff.isoformat())
                         consecutive_failures = consecutive_failures + 1 if status == "FAILED" else 0
