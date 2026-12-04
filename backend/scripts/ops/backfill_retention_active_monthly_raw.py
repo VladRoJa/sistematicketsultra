@@ -11,6 +11,7 @@ from datetime import date, datetime
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import time
 
@@ -122,6 +123,63 @@ class CaptureStageError(RuntimeError):
         super().__init__(stage, self.reason)
 
 
+def matches_cutoff(value: str, cutoff: date) -> bool:
+    # All requested cuts are month ends (day > 12), so numeric D/M vs M/D
+    # is unambiguous. Never accept a different calendar date.
+    if cutoff.day <= 12:
+        return False
+    value = value.strip()
+    if not re.fullmatch(r"[0-9/.-]{6,10}", value):
+        return False
+    for fmt in ("%m/%d/%Y", "%d/%m/%Y", "%Y-%m-%d",
+                "%m/%d/%y", "%d/%m/%y", "%d.%m.%Y", "%d-%m-%Y"):
+        try:
+            if datetime.strptime(value, fmt).date() == cutoff:
+                return True
+        except ValueError:
+            pass
+    return False
+
+
+def safe_date_value(value: str) -> str:
+    return value if re.fullmatch(r"[0-9/ ._-]{0,20}", value) else "<non_numeric>"
+
+
+def set_historical_cutoff(page, cutoff: date) -> None:
+    field = page.locator("#txtFechaFn input")
+    field.wait_for(state="visible", timeout=20_000)
+    if field.count() != 1:
+        raise ValueError("no se encontró exactamente un campo de corte")
+    kind = field.get_attribute("type") or "text"
+    formats = ("%Y-%m-%d",) if kind == "date" else (
+        "%m/%d/%Y", "%d/%m/%Y", "%Y-%m-%d", "%m/%d/%y", "%d/%m/%y"
+    )
+    for fmt in formats:
+        candidate = cutoff.strftime(fmt)
+        field.fill(candidate)
+        field.press("Tab")
+        actual = field.input_value().strip()
+        print(f"{cutoff} DATE_INPUT expected={candidate} actual={safe_date_value(actual)}",
+              flush=True)
+        if matches_cutoff(actual, cutoff):
+            return
+    # Date masks sometimes require individual keyboard events rather than fill.
+    if kind != "date":
+        for fmt in ("%m/%d/%Y", "%d/%m/%Y"):
+            candidate = cutoff.strftime(fmt)
+            field.click()
+            field.press("Control+a")
+            field.press("Backspace")
+            field.press_sequentially(candidate, delay=60)
+            field.press("Tab")
+            actual = field.input_value().strip()
+            print(f"{cutoff} DATE_KEYS expected={candidate} actual={safe_date_value(actual)}",
+                  flush=True)
+            if matches_cutoff(actual, cutoff):
+                return
+    raise ValueError("el campo de corte no conservó la fecha solicitada")
+
+
 def download(page, runtime, cutoff: date, path: Path, runner) -> None:
     # Deliberately separate from the current-only daily runner. Never override
     # its guard, contractual path, daily metadata or canonical promotion.
@@ -132,16 +190,16 @@ def download(page, runtime, cutoff: date, path: Path, runner) -> None:
         stage = "select_report"
         runner._seleccionar_tipo_reporte(page, "Reporte Socios Activos")
         stage = "set_cutoff"
-        page.locator("#txtFechaFn input").wait_for(state="visible", timeout=20_000)
-        runner._rellenar_corte_socios_activos(page=page, cutoff_date=cutoff)
+        set_historical_cutoff(page, cutoff)
         stage = "generate"
         runner._click_boton_generar(page)
         stage = "wait_table"
         runner._esperar_tabla_socios_activos(page=page, timeout_seconds=120)
         stage = "verify_cutoff"
-        expected = cutoff.strftime("%m/%d/%Y")
-        if page.locator("#txtFechaFn input").input_value().strip() != expected:
-            raise ValueError("cutoff changed after report generation")
+        actual = page.locator("#txtFechaFn input").input_value().strip()
+        if not matches_cutoff(actual, cutoff):
+            print(f"{cutoff} DATE_AFTER_GENERATE actual={safe_date_value(actual)}", flush=True)
+            raise ValueError("el campo de corte no conservó la fecha solicitada")
         stage = "download"
         runner._descargar_excel_desde_tabla(page=page, nombre_reporte="Reporte Socios Activos",
                                            destination_path=path)
