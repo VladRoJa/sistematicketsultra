@@ -6,6 +6,7 @@ import unittest
 
 from scripts.ops.backfill_retention_active_monthly_raw import (
     METHOD, month_ends, profile, sha256_file, verified_existing, write_manifest,
+    matches_cutoff, safe_date_value, set_historical_cutoff,
 )
 
 D = date.fromisoformat
@@ -35,6 +36,31 @@ class TestHistoricalActiveBackfill(unittest.TestCase):
                           ("2020-02","2020-01"),("2020-1","2020-02")):
             with self.assertRaises(ValueError):
                 month_ends(start,end,today=D("2026-12-03"))
+
+    def test_month_end_date_formats(self):
+        cutoff = D("2026-10-31")
+        for value in ("10/31/2026", "31/10/2026", "2026-10-31", "10/31/26",
+                      "31/10/26", "31.10.2026", "31-10-2026"):
+            self.assertTrue(matches_cutoff(value, cutoff), value)
+        for value in ("10/30/2026", "12/03/2026", "", "10/31/2025", "10/32/2026"):
+            self.assertFalse(matches_cutoff(value, cutoff), value)
+        self.assertFalse(matches_cutoff("01/02/2026", D("2026-01-02")))
+        self.assertEqual(safe_date_value("unexpected text"), "<non_numeric>")
+
+    def test_date_widget_normalization(self):
+        class Field:
+            value = ""
+            def wait_for(self, **kwargs): pass
+            def count(self): return 1
+            def get_attribute(self, key): return "text"
+            def fill(self, value): self.value = value
+            def press(self, key):
+                if key == "Tab":
+                    self.value = "31/10/2026"
+            def input_value(self): return self.value
+        field = Field()
+        set_historical_cutoff(SimpleNamespace(locator=lambda _: field), D("2026-10-31"))
+        self.assertEqual(field.value, "31/10/2026")
 
     def test_good_profile(self):
         result = profile(parsed([row()]),D("2020-01-31"))
