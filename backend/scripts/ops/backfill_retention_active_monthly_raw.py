@@ -104,21 +104,50 @@ def write_manifest(path: Path, data: dict) -> None:
     temp.replace(path)
 
 
+class CaptureStageError(RuntimeError):
+    def __init__(self, stage: str, cause: Exception):
+        self.stage = stage
+        self.reason = type(cause).__name__
+        # Known errors from the runner have controlled messages; classify
+        # without printing raw exception text or provider data.
+        message = str(cause)
+        if "no se encontró exactamente un campo" in message:
+            self.reason = "CUTOFF_FIELD_NOT_FOUND"
+        elif "no conservó" in message:
+            self.reason = "CUTOFF_VALUE_CHANGED"
+        elif "No se pudo seleccionar tipo de reporte" in message:
+            self.reason = "REPORT_OPTION_NOT_FOUND"
+        elif "no apareció una tabla exportable" in message:
+            self.reason = "NO_EXPORTABLE_TABLE"
+        super().__init__(stage, self.reason)
+
+
 def download(page, runtime, cutoff: date, path: Path, runner) -> None:
     # Deliberately separate from the current-only daily runner. Never override
     # its guard, contractual path, daily metadata or canonical promotion.
-    page.goto(runtime.reportes_url, timeout=120_000)
-    page.wait_for_load_state("networkidle")
-    runner._seleccionar_tipo_reporte(page, "Reporte Socios Activos")
-    runner._rellenar_corte_socios_activos(page=page, cutoff_date=cutoff)
-    runner._click_boton_generar(page)
-    runner._esperar_tabla_socios_activos(page=page, timeout_seconds=120)
-    expected = cutoff.strftime("%m/%d/%Y")
-    if page.locator("#txtFechaFn input").input_value().strip() != expected:
-        raise ValueError("cutoff changed after report generation")
-    runner._descargar_excel_desde_tabla(page=page, nombre_reporte="Reporte Socios Activos",
-                                       destination_path=path)
-    runner._validate_socios_activos_downloaded_xlsx(path)
+    stage = "navigate"
+    try:
+        page.goto(runtime.reportes_url, timeout=120_000)
+        page.wait_for_load_state("networkidle")
+        stage = "select_report"
+        runner._seleccionar_tipo_reporte(page, "Reporte Socios Activos")
+        stage = "set_cutoff"
+        page.locator("#txtFechaFn input").wait_for(state="visible", timeout=20_000)
+        runner._rellenar_corte_socios_activos(page=page, cutoff_date=cutoff)
+        stage = "generate"
+        runner._click_boton_generar(page)
+        stage = "wait_table"
+        runner._esperar_tabla_socios_activos(page=page, timeout_seconds=120)
+        stage = "verify_cutoff"
+        expected = cutoff.strftime("%m/%d/%Y")
+        if page.locator("#txtFechaFn input").input_value().strip() != expected:
+            raise ValueError("cutoff changed after report generation")
+        stage = "download"
+        runner._descargar_excel_desde_tabla(page=page, nombre_reporte="Reporte Socios Activos",
+                                           destination_path=path)
+        runner._validate_socios_activos_downloaded_xlsx(path)
+    except Exception as exc:
+        raise CaptureStageError(stage, exc) from exc
 
 
 def run(args, cutoffs: list[date]) -> int:
@@ -136,28 +165,48 @@ def run(args, cutoffs: list[date]) -> int:
     with (root / ".backfill.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         seen: dict[str, str] = {}
-        # Check all completed manifests in this directory, including prior runs.
         for manifest in sorted(root.glob("socios_activos_*.json")):
-            cutoff = date.fromisoformat(manifest.stem.removeprefix("socios_activos_"))
-            prior = verified_existing(manifest.with_suffix(".xlsx"), manifest, cutoff)
-            fingerprint = prior["profile"]["ids_sha256"]
-            if fingerprint in seen and seen[fingerprint] != cutoff.isoformat():
-                raise ValueError("identical populations across different cuts: review required")
-            seen[fingerprint] = cutoff.isoformat()
+            try:
+                cutoff = date.fromisoformat(manifest.stem.removeprefix("socios_activos_"))
+                prior = verified_existing(manifest.with_suffix(".xlsx"), manifest, cutoff)
+                fingerprint = prior["profile"]["ids_sha256"]
+                if fingerprint in seen and seen[fingerprint] != cutoff.isoformat():
+                    raise RuntimeError("conflicting validated population fingerprints")
+                seen[fingerprint] = cutoff.isoformat()
+            except (ValueError, KeyError, OSError):
+                # Review artifacts are not eligible as verified evidence.
+                continue
 
         pending = []
+        failed = []
+        skipped = 0
         for cutoff in cutoffs:
             raw = root / f"socios_activos_{cutoff.isoformat()}.xlsx"
             manifest = raw.with_suffix(".json")
             if raw.exists() or manifest.exists() or raw.with_suffix(".partial.xlsx").exists() or manifest.with_suffix(".json.tmp").exists():
-                prior = verified_existing(raw, manifest, cutoff)
-                print(f"{cutoff} SKIP_VERIFIED rows={prior['profile']['rows']}", flush=True)
+                try:
+                    prior = verified_existing(raw, manifest, cutoff)
+                    print(f"{cutoff} SKIP_VERIFIED rows={prior['profile']['rows']}", flush=True)
+                    skipped += 1
+                except (ValueError, KeyError, OSError):
+                    print(f"{cutoff} REVIEW_EXISTING; preserved", flush=True)
+                    failed.append(cutoff.isoformat())
             else:
                 pending.append((cutoff, raw, manifest))
+        if args.pilot:
+            pilot = date.fromisoformat(args.pilot)
+            if pilot not in cutoffs:
+                raise ValueError("pilot must be a requested month end")
+            if pilot.isoformat() in failed:
+                print("PILOT_BLOCKED: existing evidence needs review", flush=True)
+                return 2
+            pending.sort(key=lambda item: (item[0] != pilot, item[0]))
         if not pending:
-            return 0
+            print(f"SUMMARY validated=0 skipped={skipped} pending={len(failed)} dates={failed}", flush=True)
+            return 2 if failed else 0
 
-        # Minimal Flask context, not Suite create_app(): no DB or scheduler.
+        successes = 0
+        consecutive_failures = 0
         with Flask("retention_historical_raw").app_context():
             runtime = runner._resolve_runtime_config()
             runtime.show_browser = False
@@ -165,6 +214,8 @@ def run(args, cutoffs: list[date]) -> int:
                 for cutoff, raw, manifest in pending:
                     partial = raw.with_suffix(".partial.xlsx")
                     started = local_now()
+                    status = "FAILED"
+                    reason = "unknown"
                     try:
                         download(page, runtime, cutoff, partial, runner)
                         partial.chmod(0o600)
@@ -187,15 +238,34 @@ def run(args, cutoffs: list[date]) -> int:
                         write_manifest(manifest, meta)
                         print(f"{cutoff} {status} rows={stats['rows']} kpi={stats['kpi']} "
                               f"branches={stats['branches']} reasons={stats['review_reasons']}", flush=True)
-                        if status != "RAW_VALIDATED":
-                            return 2
-                        seen[stats["ids_sha256"]] = cutoff.isoformat()
+                        if status == "RAW_VALIDATED":
+                            seen[stats["ids_sha256"]] = cutoff.isoformat()
+                            successes += 1
                     except Exception as exc:
-                        # Do not print provider HTML, personal data or secrets.
-                        print(f"{cutoff} FAILED {type(exc).__name__}; review private artifacts", flush=True)
-                        return 2
+                        status = "FAILED"
+                        reason = (f"{exc.stage}:{exc.reason}" if isinstance(exc, CaptureStageError)
+                                  else type(exc).__name__)
+                        print(f"{cutoff} FAILED {reason}; review private artifacts", flush=True)
+                        # Append safe failure metadata; do not overwrite raw or manifests.
+                        with (root / "failures.jsonl").open("a", encoding="utf-8") as out:
+                            out.write(json.dumps({"cutoff": cutoff.isoformat(), "at": local_now().isoformat(),
+                                                  "reason": reason})+"\\n")
+                    if status != "RAW_VALIDATED":
+                        failed.append(cutoff.isoformat())
+                        consecutive_failures = consecutive_failures + 1 if status == "FAILED" else 0
+                        if args.pilot == cutoff.isoformat():
+                            print("PILOT_FAILED: range not started", flush=True)
+                            return 2
+                        if consecutive_failures >= 5:
+                            print("STOP_SYSTEMIC: five consecutive execution failures; resume after diagnosis", flush=True)
+                            break
+                    else:
+                        consecutive_failures = 0
                     time.sleep(args.pause)
-        return 0
+        not_attempted = len(cutoffs)-skipped-successes-len(failed)
+        print(f"SUMMARY validated={successes} skipped={skipped} pending={len(failed)} "
+              f"not_attempted={not_attempted} dates={failed}", flush=True)
+        return 2 if failed or not_attempted else 0
 
 
 def main() -> int:
@@ -204,6 +274,7 @@ def main() -> int:
     parser.add_argument("--end", default="2026-11")
     parser.add_argument("--output", required=True)
     parser.add_argument("--pause", type=float, default=10)
+    parser.add_argument("--pilot", help="month-end YYYY-MM-DD to validate before the rest")
     parser.add_argument("--execute", action="store_true", help="explicitly authorize downloads")
     args = parser.parse_args()
     try:
