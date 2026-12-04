@@ -491,11 +491,11 @@ class TrackMonthlyTargetsRefreshJobORM(db.Model):
     __tablename__ = "track_monthly_targets_refresh_jobs"
 
     id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
-    target_month = db.Column(db.Date, nullable=False, unique=True)
-    desired_generation = db.Column(db.Integer, nullable=False, default=1)
+    target_month = db.Column(db.Date, nullable=False)
+    desired_generation = db.Column(db.Integer, nullable=False, default=1, server_default='1')
     processing_generation = db.Column(db.Integer, nullable=True)
-    status = db.Column(db.Text, nullable=False, default="pending")
-    attempts = db.Column(db.Integer, nullable=False, default=0)
+    status = db.Column(db.Text, nullable=False, default="pending", server_default="pending")
+    attempts = db.Column(db.Integer, nullable=False, default=0, server_default='0')
     requested_at = db.Column(db.DateTime(timezone=True), nullable=False, server_default=db.func.now())
     started_at = db.Column(db.DateTime(timezone=True), nullable=True)
     finished_at = db.Column(db.DateTime(timezone=True), nullable=True)
@@ -504,6 +504,8 @@ class TrackMonthlyTargetsRefreshJobORM(db.Model):
     error_message = db.Column(db.Text, nullable=True)
 
     __table_args__ = (
+        db.UniqueConstraint("target_month", name="uq_track_targets_refresh_month"),
+        db.Index("ix_track_targets_refresh_claim", "status", "next_retry_at", "requested_at"),
         db.CheckConstraint(
             "status IN ('pending', 'running', 'completed', 'failed')",
             name="ck_track_targets_refresh_status",
