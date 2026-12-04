@@ -15,19 +15,17 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.extensions import db
 from app.models.warehouse import (
-    TrackBranchCatalogORM,
     TrackDailyMartORM,
     TrackDailyVersionORM,
     TrackMonthlyTargetORM,
     TrackMonthlyTargetsRefreshJobORM,
 )
 from app.warehouse.services.track_daily_version_service import (
-    get_current_track_daily_version,
     mark_track_daily_version_success,
     replace_current_track_daily_version,
 )
-from app.warehouse.services.track_version_roster_capture_service import (
-    capture_roster_for_version,
+from app.warehouse.services.track_daily_query_version_service import (
+    resolve_replaced_track_daily_version_with_rows,
 )
 
 TARGET_COLUMNS = (
@@ -42,7 +40,7 @@ TARGET_COLUMNS = (
     "meta_arpu_mes",
     "meta_venta_tienda_mes",
 )
-# Renovar la base primero permite que el nuevo cierre apunte a esa base.
+# Stable processing order; the original base lineage is retained.
 VERSION_TYPES = (
     "base_nocturna_canonica",
     "preview_operativo",
@@ -142,23 +140,47 @@ def _copy_mart_row(
 
 
 def _republish_date(*, track_date: date, target_month: date, targets: dict, job_id: int, generation: int) -> dict:
+    # Do not overwrite an in-flight preview or invalidate a pending close.
     versions = (
         TrackDailyVersionORM.query.filter(
             TrackDailyVersionORM.track_date == track_date,
-            TrackDailyVersionORM.is_current.is_(True),
-            TrackDailyVersionORM.status == "success",
             TrackDailyVersionORM.version_type.in_(VERSION_TYPES),
+            or_(
+                TrackDailyVersionORM.is_current.is_(True),
+                TrackDailyVersionORM.status.in_(("pending", "running")),
+            ),
         )
+        .order_by(TrackDailyVersionORM.id.asc())
+        .with_for_update()
+        .populate_existing()
         .all()
     )
+    if any(v.status in {"pending", "running"} for v in versions):
+        return {
+            "date": track_date.isoformat(),
+            "versions_republished": 0,
+            "rows_copied": 0,
+            "deferred": True,
+        }
+
+    versions = [v for v in versions if v.is_current]
     versions.sort(key=lambda item: VERSION_TYPES.index(item.version_type))
     replaced = 0
     copied_rows = 0
 
-    for old_version in versions:
+    for current in versions:
+        old_version = current
         rows = TrackDailyMartORM.query.filter_by(
-            track_daily_version_id=old_version.id
+            track_daily_version_id=current.id
         ).order_by(TrackDailyMartORM.sucursal_canon.asc()).all()
+        if current.status != "success" or not rows:
+            old_version = resolve_replaced_track_daily_version_with_rows(current)
+            if old_version is None:
+                continue
+            rows = TrackDailyMartORM.query.filter_by(
+                track_daily_version_id=old_version.id
+            ).order_by(TrackDailyMartORM.sucursal_canon.asc()).all()
+
         if not rows or not any(
             _needs_refresh(row, target_month, _target_values(row, targets))
             for row in rows
@@ -170,33 +192,24 @@ def _republish_date(*, track_date: date, target_month: date, targets: dict, job_
             raise TrackTargetsRefreshError(
                 f"Mart con sucursales duplicadas: version_id={old_version.id}"
             )
-        branch_rows = TrackBranchCatalogORM.query.filter(
-            TrackBranchCatalogORM.sucursal_canon.in_(codes)
-        ).all()
-        if {b.sucursal_canon for b in branch_rows} != set(codes):
-            raise TrackTargetsRefreshError(
-                f"Catálogo Track no coincide con version_id={old_version.id}"
-            )
 
-        base_version_id = old_version.base_version_id
-        if old_version.version_type == "cierre_canonico":
-            current_base = get_current_track_daily_version(
-                track_date=track_date, version_type="base_nocturna_canonica"
-            )
-            if current_base is not None and current_base.status == "success":
-                base_version_id = current_base.id
-
+        # Keep the original base lineage. Evidence and upload links remain on
+        # the predecessor chain; a historical copy is NOT a live roster capture.
         successor = replace_current_track_daily_version(
             track_date=track_date,
-            version_type=old_version.version_type,
+            version_type=current.version_type,
             status="running",
             started_at_utc=_now(),
-            base_version_id=base_version_id,
+            base_version_id=old_version.base_version_id,
             requested_by=f"targets_refresh_job:{job_id}:g{generation}",
             trigger_source="monthly_targets_publication",
             retry_count=0,
             auto_commit=False,
         )
+        if successor.replaces_version_id != current.id:
+            raise TrackTargetsRefreshError(
+                f"Versión Track cambió durante republicación: {track_date}"
+            )
         db.session.flush()
 
         copies = [
@@ -210,20 +223,6 @@ def _republish_date(*, track_date: date, target_month: date, targets: dict, job_
         ]
         db.session.add_all(copies)
         db.session.flush()
-        capture_roster_for_version(
-            version_id=successor.id,
-            track_date=track_date,
-            branch_rows=branch_rows,
-            mart_rows=[
-                {
-                    "track_date": track_date.isoformat(),
-                    "generation_mode": row.generation_mode,
-                    "sucursal_canon": row.sucursal_canon,
-                }
-                for row in copies
-            ],
-            generation_mode=rows[0].generation_mode,
-        )
         mark_track_daily_version_success(
             version_id=successor.id,
             generated_at_utc=_now(),
@@ -255,8 +254,10 @@ def _month_dates_with_versions(month: date) -> list[date]:
             .filter(
                 TrackDailyVersionORM.track_date >= month,
                 TrackDailyVersionORM.track_date <= end,
-                TrackDailyVersionORM.is_current.is_(True),
-                TrackDailyVersionORM.status == "success",
+                or_(
+                    TrackDailyVersionORM.is_current.is_(True),
+                    TrackDailyVersionORM.status.in_(("pending", "running")),
+                ),
                 TrackDailyVersionORM.version_type.in_(VERSION_TYPES),
             )
             .distinct()
@@ -266,7 +267,7 @@ def _month_dates_with_versions(month: date) -> list[date]:
     ]
 
 
-def _claim_job() -> tuple[int, date, int] | None:
+def _claim_job() -> tuple[int, date, int, datetime] | None:
     now = _now()
     table = TrackMonthlyTargetsRefreshJobORM
     job = (
@@ -294,9 +295,26 @@ def _claim_job() -> tuple[int, date, int] | None:
     job.attempts += 1
     job.next_retry_at = None
     job.error_message = None
-    result = (job.id, job.target_month, job.processing_generation)
+    result = (job.id, job.target_month, job.processing_generation, job.started_at)
     db.session.commit()
     return result
+
+
+def _lock_job(job_id: int):
+    return (
+        TrackMonthlyTargetsRefreshJobORM.query.filter_by(id=job_id)
+        .with_for_update()
+        .populate_existing()
+        .one()
+    )
+
+
+def _owns_job(job, generation: int, started_at: datetime) -> bool:
+    return (
+        job.status == "running"
+        and job.processing_generation == generation
+        and job.started_at == started_at
+    )
 
 
 def process_next_monthly_targets_refresh() -> dict | None:
@@ -305,11 +323,17 @@ def process_next_monthly_targets_refresh() -> dict | None:
     if claimed is None:
         return None
 
-    job_id, month, generation = claimed
+    job_id, month, generation, started_at = claimed
     results: list[dict] = []
     try:
         dates = _month_dates_with_versions(month)
         for day in dates:
+            job = _lock_job(job_id)
+            if not _owns_job(job, generation, started_at):
+                db.session.rollback()
+                return {"status": "lease_lost", "target_month": month.isoformat()}
+            if job.desired_generation != generation:
+                break
             targets = {
                 row.sucursal_canon: row
                 for row in TrackMonthlyTargetORM.query.filter_by(
@@ -325,25 +349,28 @@ def process_next_monthly_targets_refresh() -> dict | None:
                     generation=generation,
                 )
             )
-            job = db.session.get(TrackMonthlyTargetsRefreshJobORM, job_id)
             job.updated_at = _now()
             db.session.commit()
 
-        job = (
-            TrackMonthlyTargetsRefreshJobORM.query.filter_by(id=job_id)
-            .with_for_update()
-            .one()
-        )
+        job = _lock_job(job_id)
+        if not _owns_job(job, generation, started_at):
+            db.session.rollback()
+            return {"status": "lease_lost", "target_month": month.isoformat()}
         newer_publication = job.desired_generation != generation
-        job.status = "pending" if newer_publication else "completed"
+        deferred = any(row.get("deferred") for row in results)
+        pending = newer_publication or deferred
+        job.status = "pending" if pending else "completed"
         job.processing_generation = None
         job.attempts = 0
-        job.next_retry_at = None
+        job.next_retry_at = (
+            _now() + timedelta(minutes=2) if deferred and not newer_publication else None
+        )
         job.updated_at = _now()
-        job.finished_at = None if newer_publication else _now()
+        job.finished_at = None if pending else _now()
         db.session.commit()
         return {
-            "status": "superseded" if newer_publication else "completed",
+            "status": "superseded" if newer_publication else ("deferred" if deferred else "completed"),
+            "dates_deferred": sum(bool(row.get("deferred")) for row in results),
             "target_month": month.isoformat(),
             "dates_checked": len(results),
             "versions_republished": sum(row["versions_republished"] for row in results),
@@ -351,11 +378,10 @@ def process_next_monthly_targets_refresh() -> dict | None:
         }
     except Exception as exc:
         db.session.rollback()
-        job = (
-            TrackMonthlyTargetsRefreshJobORM.query.filter_by(id=job_id)
-            .with_for_update()
-            .one()
-        )
+        job = _lock_job(job_id)
+        if not _owns_job(job, generation, started_at):
+            db.session.rollback()
+            raise
         newer_publication = job.desired_generation != generation
         retry = not newer_publication and job.attempts < MAX_ATTEMPTS
         job.status = "pending" if newer_publication or retry else "failed"
