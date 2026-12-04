@@ -10,7 +10,7 @@ import calendar
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, case, or_
 from sqlalchemy.dialects.postgresql import insert
 
 from app.extensions import db
@@ -89,11 +89,11 @@ def enqueue_monthly_targets_refresh(*, target_month: date) -> dict:
         index_elements=[table.target_month],
         set_={
             "desired_generation": table.desired_generation + 1,
-            "status": db.case(
+            "status": case(
                 (table.status == "running", "running"),
                 else_="pending",
             ),
-            "attempts": db.case(
+            "attempts": case(
                 (table.status == "running", table.attempts),
                 else_=0,
             ),
