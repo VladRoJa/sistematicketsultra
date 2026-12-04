@@ -44,6 +44,40 @@ def upgrade():
     )
 
 
+    # Recupera las metas ya publicadas al desplegar este cambio (ej. diciembre
+    # publicado tras los cierres 1–4). Solo encola meses recientes con mart
+    # current que todavía carece de metas; NO modifica el mart ni ejecuta Gasca.
+    op.execute(sa.text("""
+        INSERT INTO track_monthly_targets_refresh_jobs
+            (target_month, desired_generation, status)
+        SELECT DISTINCT t.target_month, 1, 'pending'
+          FROM track_monthly_targets AS t
+         WHERE t.is_active IS TRUE
+           AND t.target_month >= (
+               date_trunc(
+                   'month',
+                   CURRENT_TIMESTAMP AT TIME ZONE 'America/Tijuana'
+               ) - INTERVAL '2 months'
+           )::date
+           AND EXISTS (
+               SELECT 1
+                 FROM track_daily_mart AS m
+                 JOIN track_daily_versions AS v
+                   ON v.id = m.track_daily_version_id
+                WHERE m.target_month = t.target_month
+                  AND m.meta_faycgo_mes IS NULL
+                  AND v.is_current IS TRUE
+                  AND v.status = 'success'
+                  AND v.version_type IN (
+                      'cierre_canonico',
+                      'base_nocturna_canonica',
+                      'preview_operativo'
+                  )
+           )
+        ON CONFLICT (target_month) DO NOTHING
+    """))
+
+
 def downgrade():
     bind = op.get_bind()
     has_jobs = bind.execute(
