@@ -120,102 +120,137 @@ def test_queue_contract_and_no_gasca_dependency():
     assert "run_gasca_report_job" not in source
     assert "refresh_track_source_ingresos_daily_for_date" not in source
     assert "replace_current_track_daily_version(" in source
-    assert "capture_roster_for_version(" in source
+    assert "capture_roster_for_version(" not in source
 
 
 
-def test_republish_closed_version_uses_immutable_successor(monkeypatch):
-    """One synthetic closed day: old mart stays untouched, no Gasca is called."""
-    old = _original_mart()
-    old.track_daily_version_id = 5563
-    closed = SimpleNamespace(id=5563, version_type="cierre_canonico", base_version_id=5550)
-    copied = []
-    replaced_calls = []
-    captured = []
-    completed = []
+def test_postgres_republish_all_month_versions_and_defer_running():
+    """Actual PostgreSQL writes, historical/preview resolver and idempotence."""
+    import os
+    from datetime import datetime, timedelta, timezone
+    from zoneinfo import ZoneInfo
+    import sqlalchemy as sa
+    from flask import Flask
+    from app.extensions import db
+    from app.models.warehouse import TrackDailyVersionORM, TrackMonthlyTargetORM
+    from app.warehouse.services.track_daily_version_service import create_track_daily_version
+    from app.warehouse.services.track_daily_query_version_service import resolve_effective_track_daily_version
 
-    class FakeQuery:
-        def __init__(self, rows):
-            self.rows = rows
+    url = os.getenv("TRACK_TARGETS_REFRESH_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("Requires explicitly isolated PostgreSQL URL")
 
-        def filter(self, *args, **kwargs):
-            return self
-
-        def filter_by(self, **kwargs):
-            return self
-
-        def order_by(self, *args):
-            return self
-
-        def all(self):
-            return self.rows
-
-    class FakeSession:
-        def flush(self):
-            pass
-
-        def add_all(self, rows):
-            copied.extend(rows)
-
-    fake_queries = [
-        (refresh.TrackDailyVersionORM, FakeQuery([closed])),
-        (refresh.TrackDailyMartORM, FakeQuery([old])),
-        (
-            refresh.TrackBranchCatalogORM,
-            FakeQuery([SimpleNamespace(sucursal_canon="VILLAS_DEL_REY", sucursal_id=8)]),
-        ),
-    ]
-    # Flask-SQLAlchemy's inherited .query descriptor needs an app context
-    # when accessed by monkeypatch. Shadow it directly, then restore safely.
-    originals = [(model, model.__dict__.get("query")) for model, _ in fake_queries]
-    for model, fake in fake_queries:
-        setattr(model, "query", fake)
+    today = datetime.now(ZoneInfo("America/Tijuana")).date()
+    month = today.replace(day=1)
+    past = today - timedelta(days=1)
+    past_month = past.replace(day=1)
+    engine = sa.create_engine(url)
+    # This test uses its own schema; never drop tables belonging to another test.
+    schema = "track_target_refresh_integration"
+    test_url = sa.engine.make_url(url).update_query_dict(
+        {"options": "-csearch_path=" + schema}
+    )
+    test_engine = sa.create_engine(test_url)
     try:
-        monkeypatch.setattr(refresh, "db", SimpleNamespace(session=FakeSession()))
-        monkeypatch.setattr(
-            refresh,
-            "get_current_track_daily_version",
-            lambda **kwargs: SimpleNamespace(id=5550, status="success"),
-        )
+        with engine.begin() as conn:
+            conn.exec_driver_sql("CREATE SCHEMA " + schema)
+        with test_engine.begin() as conn:
+            conn.exec_driver_sql("CREATE TABLE track_branch_catalog (sucursal_canon TEXT PRIMARY KEY)")
+            conn.exec_driver_sql("INSERT INTO track_branch_catalog VALUES ('VILLAS_DEL_REY')")
+            TrackDailyVersionORM.__table__.create(conn)
+            conn.exec_driver_sql("""
+                CREATE UNIQUE INDEX uq_track_daily_versions_current_per_day_type
+                ON track_daily_versions (track_date, version_type) WHERE is_current = true
+            """)
+            TrackDailyMartORM.__table__.create(conn)
+            TrackMonthlyTargetORM.__table__.create(conn)
+            TrackMonthlyTargetsRefreshJobORM.__table__.create(conn)
 
-        def replace(**kwargs):
-            replaced_calls.append(kwargs)
-            return SimpleNamespace(id=5663)
+        app = Flask("track_target_refresh_integration")
+        app.config["SQLALCHEMY_DATABASE_URI"] = test_url.render_as_string(hide_password=False)
+        db.init_app(app)
+        with app.app_context():
+            def make_version(day, kind, real, base=None):
+                version = create_track_daily_version(
+                    track_date=day, version_type=kind, status="success",
+                    generated_at_utc=datetime.now(timezone.utc),
+                    base_version_id=base, trigger_source="test_original",
+                )
+                row = _original_mart()
+                row.track_date = day
+                row.target_month = day.replace(day=1)
+                row.generation_mode = "manual_preview" if kind == "preview_operativo" else "official_closed_day"
+                row.track_daily_version_id = version.id
+                row.ingreso_real_total_mtd = Decimal(real)
+                db.session.add(row)
+                db.session.flush()
+                return version.id, row.id
 
-        monkeypatch.setattr(refresh, "replace_current_track_daily_version", replace)
-        monkeypatch.setattr(
-            refresh, "capture_roster_for_version", lambda **kwargs: captured.append(kwargs)
-        )
-        monkeypatch.setattr(
-            refresh, "mark_track_daily_version_success", lambda **kwargs: completed.append(kwargs)
-        )
+            base_id, base_row = make_version(past, "base_nocturna_canonica", "10000.00")
+            close_id, close_row = make_version(past, "cierre_canonico", "10500.35", base_id)
+            preview_id, preview_row = make_version(today, "preview_operativo", "25000.25")
+            # A manual reclose already queued must remain untouched.
+            pending = create_track_daily_version(
+                track_date=past, version_type="cierre_canonico", status="pending",
+                base_version_id=base_id, replaces_version_id=close_id,
+                is_current=False, trigger_source="test_pending",
+            )
+            pending_id = pending.id
+            for target_month in {month, past_month}:
+                db.session.add(TrackMonthlyTargetORM(
+                    target_month=target_month, sucursal_canon="VILLAS_DEL_REY",
+                    **vars(_targets()["VILLAS_DEL_REY"]), is_active=True,
+                ))
+            refresh.enqueue_monthly_targets_refresh(target_month=past_month)
+            db.session.commit()
 
-        result = refresh._republish_date(
-            track_date=date(2026, 12, 1),
-            target_month=date(2026, 12, 1),
-            targets=_targets(),
-            job_id=3,
-            generation=2,
-        )
-        assert result["versions_republished"] == 1
-        assert result["rows_copied"] == 1
-        assert old.meta_faycgo_mes is None
-        assert old.track_daily_version_id == 5563
-        assert copied[0].track_daily_version_id == 5663
-        assert copied[0].ingreso_real_total_mtd == old.ingreso_real_total_mtd
-        assert copied[0].source_snapshot_id_ingresos == old.source_snapshot_id_ingresos
-        assert replaced_calls[0]["version_type"] == "cierre_canonico"
-        assert replaced_calls[0]["base_version_id"] == 5550
-        assert replaced_calls[0]["trigger_source"] == "monthly_targets_publication"
-        assert captured[0]["version_id"] == 5663
-        assert completed[0]["version_id"] == 5663
+            first = refresh.process_next_monthly_targets_refresh()
+            assert first["status"] == "deferred"
+            assert first["dates_deferred"] == 1
+            assert db.session.get(TrackDailyVersionORM, pending_id).status == "pending"
+            assert db.session.get(TrackDailyVersionORM, close_id).is_current
+
+            # Simulate the already queued job completing independently (no external service).
+            db.session.get(TrackDailyVersionORM, pending_id).status = "failed"
+            refresh.enqueue_monthly_targets_refresh(target_month=past_month)
+            db.session.commit()
+            second = refresh.process_next_monthly_targets_refresh()
+            assert second["status"] == "completed"
+
+            if month != past_month:
+                refresh.enqueue_monthly_targets_refresh(target_month=month)
+                db.session.commit()
+                assert refresh.process_next_monthly_targets_refresh()["status"] == "completed"
+
+            for day, mode, original_id, original_row_id in (
+                (past, "official_closed_day", close_id, close_row),
+                (today, "manual_preview", preview_id, preview_row),
+            ):
+                version = resolve_effective_track_daily_version(
+                    track_date=day, generation_mode=mode, today=today,
+                )
+                assert version is not None and version.id != original_id
+                row = TrackDailyMartORM.query.filter_by(track_daily_version_id=version.id).one()
+                old = db.session.get(TrackDailyMartORM, original_row_id)
+                assert old.meta_faycgo_mes is None
+                assert row.meta_faycgo_mes == Decimal("120000.00")
+                assert row.ingreso_real_total_mtd == old.ingreso_real_total_mtd
+                assert row.source_snapshot_id_ingresos == old.source_snapshot_id_ingresos
+                assert version.replaces_version_id == original_id
+                if original_id == close_id:
+                    assert version.base_version_id == base_id
+
+            count = TrackDailyVersionORM.query.count()
+            refresh.enqueue_monthly_targets_refresh(target_month=past_month)
+            db.session.commit()
+            assert refresh.process_next_monthly_targets_refresh()["versions_republished"] == 0
+            assert TrackDailyVersionORM.query.count() == count
+            db.session.remove()
     finally:
-        for model, original in originals:
-            if original is None:
-                delattr(model, "query")
-            else:
-                setattr(model, "query", original)
-
+        test_engine.dispose()
+        with engine.begin() as conn:
+            conn.exec_driver_sql("DROP SCHEMA IF EXISTS " + schema + " CASCADE")
+        engine.dispose()
 
 
 def test_postgres_migration_seed_and_generation_coalescing():
