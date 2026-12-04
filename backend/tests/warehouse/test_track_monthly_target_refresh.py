@@ -121,3 +121,84 @@ def test_queue_contract_and_no_gasca_dependency():
     assert "refresh_track_source_ingresos_daily_for_date" not in source
     assert "replace_current_track_daily_version(" in source
     assert "capture_roster_for_version(" in source
+
+
+
+def test_republish_closed_version_uses_immutable_successor(monkeypatch):
+    """One synthetic closed day: old mart stays untouched, no Gasca is called."""
+    old = _original_mart()
+    old.track_daily_version_id = 5563
+    closed = SimpleNamespace(id=5563, version_type="cierre_canonico", base_version_id=5550)
+    copied = []
+    replaced_calls = []
+    captured = []
+    completed = []
+
+    class FakeQuery:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def filter(self, *args, **kwargs):
+            return self
+
+        def filter_by(self, **kwargs):
+            return self
+
+        def order_by(self, *args):
+            return self
+
+        def all(self):
+            return self.rows
+
+    class FakeSession:
+        def flush(self):
+            pass
+
+        def add_all(self, rows):
+            copied.extend(rows)
+
+    monkeypatch.setattr(refresh.TrackDailyVersionORM, "query", FakeQuery([closed]))
+    monkeypatch.setattr(refresh.TrackDailyMartORM, "query", FakeQuery([old]))
+    monkeypatch.setattr(
+        refresh.TrackBranchCatalogORM,
+        "query",
+        FakeQuery([SimpleNamespace(sucursal_canon="VILLAS_DEL_REY", sucursal_id=8)]),
+    )
+    monkeypatch.setattr(refresh, "db", SimpleNamespace(session=FakeSession()))
+    monkeypatch.setattr(
+        refresh,
+        "get_current_track_daily_version",
+        lambda **kwargs: SimpleNamespace(id=5550, status="success"),
+    )
+
+    def replace(**kwargs):
+        replaced_calls.append(kwargs)
+        return SimpleNamespace(id=5663)
+
+    monkeypatch.setattr(refresh, "replace_current_track_daily_version", replace)
+    monkeypatch.setattr(
+        refresh, "capture_roster_for_version", lambda **kwargs: captured.append(kwargs)
+    )
+    monkeypatch.setattr(
+        refresh, "mark_track_daily_version_success", lambda **kwargs: completed.append(kwargs)
+    )
+
+    result = refresh._republish_date(
+        track_date=date(2026, 12, 1),
+        target_month=date(2026, 12, 1),
+        targets=_targets(),
+        job_id=3,
+        generation=2,
+    )
+    assert result["versions_republished"] == 1
+    assert result["rows_copied"] == 1
+    assert old.meta_faycgo_mes is None
+    assert old.track_daily_version_id == 5563
+    assert copied[0].track_daily_version_id == 5663
+    assert copied[0].ingreso_real_total_mtd == old.ingreso_real_total_mtd
+    assert copied[0].source_snapshot_id_ingresos == old.source_snapshot_id_ingresos
+    assert replaced_calls[0]["version_type"] == "cierre_canonico"
+    assert replaced_calls[0]["base_version_id"] == 5550
+    assert replaced_calls[0]["trigger_source"] == "monthly_targets_publication"
+    assert captured[0]["version_id"] == 5663
+    assert completed[0]["version_id"] == 5663
