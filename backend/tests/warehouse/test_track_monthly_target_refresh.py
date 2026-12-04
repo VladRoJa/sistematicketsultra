@@ -157,48 +157,61 @@ def test_republish_closed_version_uses_immutable_successor(monkeypatch):
         def add_all(self, rows):
             copied.extend(rows)
 
-    monkeypatch.setattr(refresh.TrackDailyVersionORM, "query", FakeQuery([closed]))
-    monkeypatch.setattr(refresh.TrackDailyMartORM, "query", FakeQuery([old]))
-    monkeypatch.setattr(
-        refresh.TrackBranchCatalogORM,
-        "query",
-        FakeQuery([SimpleNamespace(sucursal_canon="VILLAS_DEL_REY", sucursal_id=8)]),
-    )
-    monkeypatch.setattr(refresh, "db", SimpleNamespace(session=FakeSession()))
-    monkeypatch.setattr(
-        refresh,
-        "get_current_track_daily_version",
-        lambda **kwargs: SimpleNamespace(id=5550, status="success"),
-    )
+    fake_queries = [
+        (refresh.TrackDailyVersionORM, FakeQuery([closed])),
+        (refresh.TrackDailyMartORM, FakeQuery([old])),
+        (
+            refresh.TrackBranchCatalogORM,
+            FakeQuery([SimpleNamespace(sucursal_canon="VILLAS_DEL_REY", sucursal_id=8)]),
+        ),
+    ]
+    # Flask-SQLAlchemy's inherited .query descriptor needs an app context
+    # when accessed by monkeypatch. Shadow it directly, then restore safely.
+    originals = [(model, model.__dict__.get("query")) for model, _ in fake_queries]
+    for model, fake in fake_queries:
+        setattr(model, "query", fake)
+    try:
+        monkeypatch.setattr(refresh, "db", SimpleNamespace(session=FakeSession()))
+        monkeypatch.setattr(
+            refresh,
+            "get_current_track_daily_version",
+            lambda **kwargs: SimpleNamespace(id=5550, status="success"),
+        )
 
-    def replace(**kwargs):
-        replaced_calls.append(kwargs)
-        return SimpleNamespace(id=5663)
+        def replace(**kwargs):
+            replaced_calls.append(kwargs)
+            return SimpleNamespace(id=5663)
 
-    monkeypatch.setattr(refresh, "replace_current_track_daily_version", replace)
-    monkeypatch.setattr(
-        refresh, "capture_roster_for_version", lambda **kwargs: captured.append(kwargs)
-    )
-    monkeypatch.setattr(
-        refresh, "mark_track_daily_version_success", lambda **kwargs: completed.append(kwargs)
-    )
+        monkeypatch.setattr(refresh, "replace_current_track_daily_version", replace)
+        monkeypatch.setattr(
+            refresh, "capture_roster_for_version", lambda **kwargs: captured.append(kwargs)
+        )
+        monkeypatch.setattr(
+            refresh, "mark_track_daily_version_success", lambda **kwargs: completed.append(kwargs)
+        )
 
-    result = refresh._republish_date(
-        track_date=date(2026, 12, 1),
-        target_month=date(2026, 12, 1),
-        targets=_targets(),
-        job_id=3,
-        generation=2,
-    )
-    assert result["versions_republished"] == 1
-    assert result["rows_copied"] == 1
-    assert old.meta_faycgo_mes is None
-    assert old.track_daily_version_id == 5563
-    assert copied[0].track_daily_version_id == 5663
-    assert copied[0].ingreso_real_total_mtd == old.ingreso_real_total_mtd
-    assert copied[0].source_snapshot_id_ingresos == old.source_snapshot_id_ingresos
-    assert replaced_calls[0]["version_type"] == "cierre_canonico"
-    assert replaced_calls[0]["base_version_id"] == 5550
-    assert replaced_calls[0]["trigger_source"] == "monthly_targets_publication"
-    assert captured[0]["version_id"] == 5663
-    assert completed[0]["version_id"] == 5663
+        result = refresh._republish_date(
+            track_date=date(2026, 12, 1),
+            target_month=date(2026, 12, 1),
+            targets=_targets(),
+            job_id=3,
+            generation=2,
+        )
+        assert result["versions_republished"] == 1
+        assert result["rows_copied"] == 1
+        assert old.meta_faycgo_mes is None
+        assert old.track_daily_version_id == 5563
+        assert copied[0].track_daily_version_id == 5663
+        assert copied[0].ingreso_real_total_mtd == old.ingreso_real_total_mtd
+        assert copied[0].source_snapshot_id_ingresos == old.source_snapshot_id_ingresos
+        assert replaced_calls[0]["version_type"] == "cierre_canonico"
+        assert replaced_calls[0]["base_version_id"] == 5550
+        assert replaced_calls[0]["trigger_source"] == "monthly_targets_publication"
+        assert captured[0]["version_id"] == 5663
+        assert completed[0]["version_id"] == 5663
+    finally:
+        for model, original in originals:
+            if original is None:
+                delattr(model, "query")
+            else:
+                setattr(model, "query", original)
