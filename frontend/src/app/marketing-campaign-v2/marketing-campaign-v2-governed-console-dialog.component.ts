@@ -209,11 +209,11 @@ export class MarketingCampaignV2GovernedConsoleDialogComponent implements OnInit
   get quotaStatusLabel(): string {
     const quota = this.preflight?.quota;
     if (!quota) { return 'Pendiente de revisión'; }
-    if (quota.basis === 'SUITE_BRANCH_EXCEPTION_CAPS_V1') {
+    if ((quota.basis === 'SUITE_BRANCH_EXCEPTION_CAPS_V1' || quota.basis === 'SUITE_BRANCH_EXCEPTION_CAPS_V2')) {
       const restricted = quota.batches.some(row =>
-        row.restriction_kind === 'CHANNEL_250_ROLLING_24H');
+        row.restriction_kind === 'CHANNEL_250_ROLLING_24H' || row.restriction_kind === 'CHANNEL_10000_ROLLING_24H');
       return quota.status === 'REVIEWABLE'
-        ? (restricted ? '250 diarios por canal: correcto' : 'Sin límite interno diario')
+        ? (restricted ? 'Límites especiales por canal: correctos' : 'Sin límite interno diario')
         : 'Revisar límite especial o canal';
     }
     return quota.status === 'REVIEWABLE'
@@ -239,8 +239,8 @@ export class MarketingCampaignV2GovernedConsoleDialogComponent implements OnInit
       return 'Aún no está disponible el costo estimado automático en USD. Vuelve a revisar los destinatarios.';
     }
     if (plan.quota?.status !== 'REVIEWABLE') {
-      return plan.quota?.basis === 'SUITE_BRANCH_EXCEPTION_CAPS_V1'
-        ? 'Si Insurgentes o Independencia alcanzaron 250 diarios o tienen resultados inciertos, marca esos lotes en espera y registra el motivo para continuar con las demás sucursales. Un canal sin identificar siempre bloquea la preparación.'
+      return (plan.quota?.basis === 'SUITE_BRANCH_EXCEPTION_CAPS_V1' || plan.quota?.basis === 'SUITE_BRANCH_EXCEPTION_CAPS_V2')
+        ? 'Si Insurgentes o Independencia alcanzaron su límite diario o tienen resultados inciertos, marca esos lotes en espera y registra el motivo para continuar con las demás sucursales. Un canal sin identificar siempre bloquea la preparación.'
         : 'Falta revisar la capacidad de envío de este canal en Límites de envío. La aprobación continuará bloqueada.';
     }
     return '';
@@ -327,7 +327,7 @@ export class MarketingCampaignV2GovernedConsoleDialogComponent implements OnInit
     const blocked = quota.batches.filter(row => row.recommendation === 'REVIEW_HOLD');
     // Never allow a missing channel to be bypassed as an exception.
     return blocked.length > 0 && blocked.every(row =>
-      ['CHANNEL_EXCEPTION_250_EXCEEDED', 'UNRESOLVED_PROVIDER_ACTIVITY']
+      ['CHANNEL_EXCEPTION_250_EXCEEDED', 'CHANNEL_EXCEPTION_10000_EXCEEDED', 'UNRESOLVED_PROVIDER_ACTIVITY']
         .includes(row.blocking_reason || '') &&
       this.heldBranches.includes(row.sucursal_canon) &&
       !!this.heldSources[row.sucursal_canon]

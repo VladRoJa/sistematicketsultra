@@ -139,3 +139,77 @@ def test_exceptions_still_need_positive_quota_and_no_manual_bypass():
 def test_legacy_reservation_classification_unchanged():
     assert monitor._classify(approval=None, execution=None, children=[],
                              timestamp=NOW) == ("NO_GOVERNED_APPROVAL", None)
+
+
+@pytest.mark.parametrize("prior,reserved,count,expected", [
+    (54, 0, 2597, "REVIEWABLE"),
+    (54, 46, 9900, "REVIEWABLE"),
+    (54, 46, 9901, "INCOMPLETE"),
+])
+@pytest.mark.parametrize("branch,channel", [("INSURGENTES", rules.INSURGENTES_CHANNEL_ID), ("INDEPENDENCIA", rules.INDEPENDENCIA_CHANNEL_ID)])
+def test_verified_channels_10000_rolling_cap(prior, reserved, count, expected, branch, channel):
+    evt = NS(provider_channel_id=channel, campaign_v2_id=1,
+             status="SUBMITTED", reconciliation_resolution=None,
+             submit_started_at=NOW - timedelta(hours=2),
+             submitted_at=None, created_at=NOW, recipient_count=prior)
+    reservations = [NS(scope_key=channel, reserved_messages=reserved)] if reserved else []
+    p = plan(batch(branch, channel, count),
+             batch("AZAHARES_CUL", "chan-az", 250))
+    result = rules.assess_branch_exception_capacity(
+        plan=p, session=fake_session([evt], reservations), now=NOW,
+    )
+    assert result["status"] == expected
+    ins, ind = result["batches"]
+    assert ins["operator_channel_cap"] == 10000
+    assert ins["restriction_kind"] == "CHANNEL_10000_ROLLING_24H"
+    assert ins["blocking_reason"] == (None if expected == "REVIEWABLE" else "CHANNEL_EXCEPTION_10000_EXCEEDED")
+    assert ind["operator_channel_cap"] is None
+    assert ind["blocking_reason"] is None
+
+
+def test_insurgentes_reassignment_or_wrong_identity_retains_250():
+    for branch, channel in [
+        ("INSURGENTES", "different-channel"),
+        ("INDEPENDENCIA", "different-channel"),
+        ("INSURGENTES", rules.INDEPENDENCIA_CHANNEL_ID),
+        ("INDEPENDENCIA", rules.INSURGENTES_CHANNEL_ID),
+        ("OTHER", rules.INSURGENTES_CHANNEL_ID),
+    ]:
+        result = rules.assess_branch_exception_capacity(
+            plan=plan(batch(branch, channel, 251)), session=fake_session(), now=NOW,
+        )
+        assert result["status"] == "INCOMPLETE"
+        assert result["batches"][0]["operator_channel_cap"] == 250
+
+
+def test_shared_mismatched_identity_uses_stricter_cap():
+    channel = rules.INSURGENTES_CHANNEL_ID
+    result = rules.assess_branch_exception_capacity(
+        plan=plan(batch("INSURGENTES", channel, 250),
+                  batch("INDEPENDENCIA", channel, 1)),
+        session=fake_session(), now=NOW,
+    )
+    assert result["status"] == "INCOMPLETE"
+    assert all(row["operator_channel_cap"] == 250 for row in result["batches"])
+
+
+def test_old_approval_basis_retains_250_on_verified_channels():
+    p = plan(batch("INSURGENTES", rules.INSURGENTES_CHANNEL_ID, 251),
+             batch("INDEPENDENCIA", rules.INDEPENDENCIA_CHANNEL_ID, 251))
+    result = quota_service.assess_preflight_capacity(
+        plan=p, session=fake_session(), now=NOW, basis_preference=rules.LEGACY_BASIS,
+    )
+    assert result["basis"] == rules.LEGACY_BASIS
+    assert result["status"] == "INCOMPLETE"
+    assert all(row["operator_channel_cap"] == 250 for row in result["batches"])
+
+
+def test_verified_channels_have_independent_10000_caps():
+    p = plan(batch("INSURGENTES", rules.INSURGENTES_CHANNEL_ID, 10000),
+             batch("INDEPENDENCIA", rules.INDEPENDENCIA_CHANNEL_ID, 10000))
+    result = quota_service.assess_preflight_capacity(
+        plan=p, session=fake_session(), now=NOW,
+    )
+    assert result["basis"] == rules.BASIS
+    assert result["status"] == "REVIEWABLE"
+    assert result["reviewed_recipients"] == 20000

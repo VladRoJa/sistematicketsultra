@@ -1,7 +1,7 @@
 """Campaign V2 capacity contract: no manual quota for regular branches.
 
-Insurgentes and Independencia have independent 250-message rolling 24-hour
-limits, enforced per provider channel. This is NOT a Meta balance, nor proof
+Insurgentes and Independencia have independent rolling 24-hour 10,000-message
+limits on their verified provider channels. This is NOT a Meta balance, nor proof
 of channel->portfolio mapping. Persisted approvals keep their original basis.
 
 Only Suite-observed attempts/reservations can be counted: unresolvable
@@ -22,17 +22,22 @@ from app.services.marketing_campaign_v2_operational_capacity_service import (
     POSSIBLY_ATTEMPTED, UNRESOLVED,
 )
 
-BASIS = "SUITE_BRANCH_EXCEPTION_CAPS_V1"
+LEGACY_BASIS = "SUITE_BRANCH_EXCEPTION_CAPS_V1"
+BASIS = "SUITE_BRANCH_EXCEPTION_CAPS_V2"
+EXCEPTION_BASES = frozenset({LEGACY_BASIS, BASIS})
 WINDOW = timedelta(hours=24)
 RESTRICTED_BRANCHES = frozenset({"INDEPENDENCIA", "INSURGENTES"})
 # Exact iVentas channel IDs grounded in Alembic f3c8a1b2d4e6.
 # Protect both canonical branch identity and provider identity so neither a
-# branch-label change nor a binding reassignment silently removes a 250 cap.
+# branch-label change nor a binding reassignment silently removes a cap.
 RESTRICTED_CHANNEL_IDS = frozenset({
     "6a29c8ffe83fa20008b5a789",  # INDEPENDENCIA
     "6a2aff2d555186000912586d",  # INSURGENTES
 })
 RESTRICTED_CHANNEL_LIMIT = 250
+INSURGENTES_CHANNEL_ID = "6a2aff2d555186000912586d"
+VERIFIED_CHANNEL_LIMIT = 10_000
+INDEPENDENCIA_CHANNEL_ID = "6a29c8ffe83fa20008b5a789"
 
 
 def _utc(value: datetime) -> datetime:
@@ -59,15 +64,31 @@ def restricted_batch(batch: Any) -> bool:
     return restricted_branch(outbound or batch.sucursal_canon, batch.provider_channel_id)
 
 
+def restricted_batch_limit(batch: Any, *, basis: str = BASIS) -> int:
+    # A higher limit is specific to each verified channel and sender.
+    # An unexpected identity or reassignment retains the conservative 250 cap.
+    sender = _branch_key(getattr(batch, "send_via_sucursal_canon", None) or batch.sucursal_canon)
+    channel = str(batch.provider_channel_id or "").strip()
+    if basis == BASIS and (sender, channel) in {
+        ("INSURGENTES", INSURGENTES_CHANNEL_ID),
+        ("INDEPENDENCIA", INDEPENDENCIA_CHANNEL_ID),
+    }:
+        return VERIFIED_CHANNEL_LIMIT
+    return RESTRICTED_CHANNEL_LIMIT
+
+
 def assess_branch_exception_capacity(
     *, plan: Any, session: Any, now: datetime,
     ignore_campaign_id: int | None = None,
+    basis: str = BASIS,
 ) -> dict[str, Any]:
     """Read-only check; caller obtains advisory locks and checks again.
 
     Never trust a browser-supplied status or quota. Missing channel identities
     fail closed, including on regular branches.
     """
+    if basis not in EXCEPTION_BASES:
+        raise ValueError("Unknown exception capacity basis")
     timestamp = _utc(now)
     cutoff = timestamp - WINDOW
     limited_channels = {
@@ -125,9 +146,13 @@ def assess_branch_exception_capacity(
             reserved[str(row.scope_key)] += row.reserved_messages
 
     demand = defaultdict(int)
+    limits = {}
     for batch in plan.batches:
         if restricted_batch(batch) and batch.provider_channel_id:
-            demand[str(batch.provider_channel_id)] += len(batch.recipients)
+            channel = str(batch.provider_channel_id)
+            demand[channel] += len(batch.recipients)
+            limit = restricted_batch_limit(batch, basis=basis)
+            limits[channel] = min(limits.get(channel, limit), limit)
 
     rows = []
     ready = held = 0
@@ -135,6 +160,7 @@ def assess_branch_exception_capacity(
         channel = str(batch.provider_channel_id or "")
         count = len(batch.recipients)
         restricted = restricted_batch(batch)
+        limit = limits.get(channel, RESTRICTED_CHANNEL_LIMIT) if restricted else None
         reason = None
         if not channel:
             reason = "MISSING_CHANNEL"
@@ -142,9 +168,9 @@ def assess_branch_exception_capacity(
             reason = "UNRESOLVED_PROVIDER_ACTIVITY"
         elif restricted and (
             demand[channel] + attempted[channel] + reserved[channel] >
-            RESTRICTED_CHANNEL_LIMIT
+            limit
         ):
-            reason = "CHANNEL_EXCEPTION_250_EXCEEDED"
+            reason = f"CHANNEL_EXCEPTION_{limit}_EXCEEDED"
         if reason:
             held += count
         else:
@@ -156,8 +182,8 @@ def assess_branch_exception_capacity(
             "account_key": None,
             "phone_alias": None,
             "reset_timezone": "America/Tijuana",
-            "reported_nominal_channel_limit": RESTRICTED_CHANNEL_LIMIT if restricted else None,
-            "operator_channel_cap": RESTRICTED_CHANNEL_LIMIT if restricted else None,
+            "reported_nominal_channel_limit": limit,
+            "operator_channel_cap": limit,
             "operator_portfolio_cap": None,
             "policy_revision_id": None,
             "channel_evidence_id": None,
@@ -169,10 +195,10 @@ def assess_branch_exception_capacity(
             "recipients": count,
             "recommendation": "REVIEW_HOLD" if reason else "CAPACITY_REVIEWED",
             "blocking_reason": reason,
-            "restriction_kind": "CHANNEL_250_ROLLING_24H" if restricted else "NO_SUITE_DAILY_QUOTA",
+            "restriction_kind": f"CHANNEL_{limit}_ROLLING_24H" if restricted else "NO_SUITE_DAILY_QUOTA",
         })
     return {
-        "basis": BASIS,
+        "basis": basis,
         "status": "REVIEWABLE" if rows and not held else "INCOMPLETE",
         "send_authorized": False,
         "actual_meta_remaining": None,

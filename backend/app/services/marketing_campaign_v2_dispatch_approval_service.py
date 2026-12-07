@@ -31,7 +31,7 @@ from app.services.marketing_campaign_v2_quota_service import (
     assess_preflight_capacity, _database_date,
 )
 from app.services.marketing_campaign_v2_operational_capacity_service import BASIS as OPERATIONAL_BASIS
-from app.services.marketing_campaign_v2_branch_exception_capacity import BASIS as EXCEPTION_BASIS
+from app.services.marketing_campaign_v2_branch_exception_capacity import EXCEPTION_BASES
 
 APPROVAL_TTL = timedelta(minutes=15)
 
@@ -132,7 +132,7 @@ def _assess_scopes(
         )
 
     operational = quota.get("basis") == OPERATIONAL_BASIS
-    exception = quota.get("basis") == EXCEPTION_BASIS
+    exception = quota.get("basis") in EXCEPTION_BASES
     quantities = defaultdict(int)
     evidence_ids = {}
     by_branch = {}
@@ -200,12 +200,12 @@ def _reserve_locked(
         raise CampaignV2ApprovalConflictError("Presupuesto o destinatarios cambiaron.")
 
     operational = (
-        capacity_basis == EXCEPTION_BASIS or
+        capacity_basis in EXCEPTION_BASES or
         (bool(quota_rows) and all(
             row.get("policy_revision_id") is not None for row in quota_rows.values()
         ))
     )
-    if capacity_basis == EXCEPTION_BASIS and (
+    if capacity_basis in EXCEPTION_BASES and (
         any(evidence_id is not None for evidence_id in evidence_ids.values()) or
         any(row.get("operator_portfolio_cap") is not None for row in quota_rows.values())
     ):
@@ -299,7 +299,7 @@ def _reserve_locked(
             "pricing_currency": currency,
             "pricing_basis": budget.get("basis"),
             "pricing_rate_version": budget.get("rate_version"),
-            "basis": capacity_basis if capacity_basis == EXCEPTION_BASIS else (
+            "basis": capacity_basis if capacity_basis in EXCEPTION_BASES else (
                 OPERATIONAL_BASIS if operational else "OPERATOR_ATTESTED_NOT_META_VERIFIED"
             ),
             "send_authorized": False,

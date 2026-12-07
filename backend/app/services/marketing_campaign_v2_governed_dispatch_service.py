@@ -269,7 +269,7 @@ def _locked_review(*, campaign_id: int, session: Any, now: datetime,
         scopes_plan, session=session, timestamp=now,
         ignore_campaign_id=None if continuing_before else (
             campaign_id if ignore_self or approved_basis in {
-                "SUITE_OPERATOR_ROLLING_24H_V1", "SUITE_BRANCH_EXCEPTION_CAPS_V1",
+                "SUITE_OPERATOR_ROLLING_24H_V1", "SUITE_BRANCH_EXCEPTION_CAPS_V1", "SUITE_BRANCH_EXCEPTION_CAPS_V2",
             } else None
         ),
         basis_preference=approved_basis,
@@ -315,7 +315,7 @@ def _locked_review(*, campaign_id: int, session: Any, now: datetime,
         scopes_plan, session=session, timestamp=effective_now,
         ignore_campaign_id=None if continuing_after else (
             campaign_id if ignore_self or approved_basis in {
-                "SUITE_OPERATOR_ROLLING_24H_V1", "SUITE_BRANCH_EXCEPTION_CAPS_V1",
+                "SUITE_OPERATOR_ROLLING_24H_V1", "SUITE_BRANCH_EXCEPTION_CAPS_V1", "SUITE_BRANCH_EXCEPTION_CAPS_V2",
             } else None
         ),
         basis_preference=approved_basis,

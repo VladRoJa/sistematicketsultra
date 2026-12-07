@@ -49,3 +49,14 @@ Validar ambos flags apagados, endpoint de preflight sólo lectura para
 la campaña #16 y que la vista informe «Sin límite interno diario».
 El despliegue no autoriza enviar a Insurgentes/Independencia ni liberar
 los lotes retenidos de campañas anteriores.
+
+
+## Actualización operativa 2026-12-07
+
+El operador informa que ambos canales exactos ya tienen límite de 10,000.
+Las nuevas aprobaciones usan `SUITE_BRANCH_EXCEPTION_CAPS_V2`: 10,000 por
+canal en 24 horas únicamente si coinciden identidad de emisor y canal
+verificado. Cualquier identidad inesperada conserva el cap conservador de 250.
+Las aprobaciones V1 existentes mantienen su regla de 250, reservas y auditoría.
+El saldo real Meta continúa desconocido. No cambia ninguna autorización
+de despacho ni se liberan lotes históricos.

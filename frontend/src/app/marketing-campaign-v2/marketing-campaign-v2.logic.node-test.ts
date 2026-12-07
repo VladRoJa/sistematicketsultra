@@ -2284,3 +2284,22 @@ test('modal inserta resumen sobre filtros y mantiene toda la lógica fuera del H
   assert.ok(component.includes('result.status_summary'));
   assert.ok(component.includes('campaignV2RecipientStatusPresentation('));
 });
+
+
+test('verified own channels have 10k caps; legacy route and unexpected channel remain conservative', () => {
+  const ind = '6a29c8ffe83fa20008b5a789';
+  const ins = '6a2aff2d555186000912586d';
+  const tec = '6a86010a24aa9a00076c9800';
+  const template = { id: 1, is_active: true, compatible_channel_ids: [ind, ins, tec, 'unexpected'] } as CampaignV2DispatchTemplate;
+  const bindings = [
+    { id: 1, provider_channel_id: ind, sucursal_canon: 'INDEPENDENCIA', is_active: true, is_default: true },
+    { id: 2, provider_channel_id: ins, sucursal_canon: 'INSURGENTES', is_active: true, is_default: true },
+    { id: 3, provider_channel_id: tec, sucursal_canon: 'TEC_MXL', is_active: true, is_default: true },
+  ] as CampaignV2ChannelBinding[];
+  const caps = () => Object.fromEntries(campaignV2BuildReadinessRows(template, bindings, [], []).map(r => [r.sucursalCanon, r.operationalChannelCap]));
+  assert.deepEqual(caps(), { INDEPENDENCIA: 10000, INSURGENTES: 10000, TEC_MXL: null });
+  bindings[0].metadata = { dispatch_via_binding_id: 3 };
+  assert.equal(caps().INDEPENDENCIA, null);
+  bindings[1].provider_channel_id = 'unexpected';
+  assert.equal(caps().INSURGENTES, 250);
+});
