@@ -132,7 +132,7 @@ def read_governed_dispatch_monitor(*, campaign_id: int, session: Any | None = No
     approved_basis = ((approval.manifest_json or {}).get("basis") if approval is not None
                       else "OPERATOR_ATTESTED_NOT_META_VERIFIED")
     operator_mode = approved_basis in {
-        "SUITE_OPERATOR_ROLLING_24H_V1", "SUITE_BRANCH_EXCEPTION_CAPS_V1",
+        "SUITE_OPERATOR_ROLLING_24H_V1", "SUITE_BRANCH_EXCEPTION_CAPS_V1", "SUITE_BRANCH_EXCEPTION_CAPS_V2",
     }
     quota_rows = []
     for row in reservations:
