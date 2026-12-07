@@ -5,9 +5,9 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from flask import Blueprint, jsonify, request
-from flask_jwt_extended import get_jwt_identity, jwt_required
+from flask_jwt_extended import jwt_required
 
-from app.models.user_model import UserORM
+from app.routes.track_routes import _require_track_read_role
 from app.warehouse.services.kpi_desempeno_query_service import (
     KpiDesempenoQueryServiceError,
     build_historical_branch_series_section,
@@ -23,32 +23,6 @@ track_kpi_desempeno_bp = Blueprint(
     "track_kpi_desempeno_bp",
     __name__,
 )
-
-
-def _get_current_role() -> str:
-    try:
-        user_id = int(get_jwt_identity())
-    except (TypeError, ValueError):
-        return ""
-
-    user = UserORM.get_by_id(user_id)
-    if not user:
-        return ""
-
-    return str(getattr(user, "rol", "") or "").strip().upper()
-
-
-def _require_kpi_desempeno_read_role() -> None:
-    role = _get_current_role()
-
-    if role not in {
-        "ADMIN",
-        "ADMINISTRADOR",
-        "SUPER_ADMIN",
-        "LECTOR_GLOBAL",
-        
-    }:
-        raise PermissionError("No autorizado para consultar KPI Desempeño.")
 
 
 def _get_default_target_month() -> str:
@@ -68,7 +42,7 @@ def get_kpi_desempeno_monthly_report_endpoint():
     - histórico desde 2023 con granularidad controlada
     """
     try:
-        _require_kpi_desempeno_read_role()
+        _require_track_read_role()
 
         target_month = (
             request.args.get("target_month")
@@ -128,7 +102,7 @@ def get_kpi_desempeno_monthly_report_endpoint():
                 "start_month": start_month,
                 "history_granularity": history_granularity,
                 "timezone": "America/Tijuana",
-                "permissions_mode": "beta_admin_only",
+                "permissions_mode": "track_read",
             },
             "sections": [
                 weekly_branch_series_section,
