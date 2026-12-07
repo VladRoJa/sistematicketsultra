@@ -333,7 +333,7 @@ ngOnInit(): void {
     });
   }
 
-  if (this.puedeVerKpiDesempenoPorRol()) {
+  if (this.puedeVerTrackDiarioPorRol()) {
     trackSubmenu.push({
       label: 'KPI Desempeño',
       path: '/warehouse/track/kpi-desempeno',
@@ -1831,18 +1831,6 @@ private puedeVerTrackForecastCenterPorRol(): boolean {
     'LECTOR_GLOBAL',
     'GERENTE',
     'GERENTE_REGIONAL',
-  ].includes(rol);
-}
-
-private puedeVerKpiDesempenoPorRol(): boolean {
-  const user = this.authService.getUser();
-  const rol = (user?.rol || '').toString().trim().toUpperCase();
-
-  return [
-    'ADMIN',
-    'ADMINISTRADOR',
-    'SUPER_ADMIN',
-    'LECTOR_GLOBAL',
   ].includes(rol);
 }
 
