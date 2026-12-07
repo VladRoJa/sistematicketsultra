@@ -1,7 +1,7 @@
 """Campaign V2 capacity contract: no manual quota for regular branches.
 
-Insurgentes and Independencia have independent rolling 24-hour 10,000-message limits on verified channels
-limits, enforced per provider channel. This is NOT a Meta balance, nor proof
+Insurgentes and Independencia have independent rolling 24-hour 10,000-message
+limits on their verified provider channels. This is NOT a Meta balance, nor proof
 of channel->portfolio mapping. Persisted approvals keep their original basis.
 
 Only Suite-observed attempts/reservations can be counted: unresolvable
@@ -65,7 +65,7 @@ def restricted_batch(batch: Any) -> bool:
 
 
 def restricted_batch_limit(batch: Any, *, basis: str = BASIS) -> int:
-    # A higher limit is specific to the verified Insurgentes channel and sender.
+    # A higher limit is specific to each verified channel and sender.
     # An unexpected identity or reassignment retains the conservative 250 cap.
     sender = _branch_key(getattr(batch, "send_via_sucursal_canon", None) or batch.sucursal_canon)
     channel = str(batch.provider_channel_id or "").strip()
