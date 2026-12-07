@@ -81,7 +81,7 @@
           <td><strong>{{ row.sucursalCanon }}</strong><small>{{ row.channelId }}</small></td>
           <td>{{ row.mappingBusinessId || 'Sin asociar' }}<small>{{ row.mappingStatus }}</small><small *ngIf="row.mappingSource">Evidencia: {{ row.mappingSource }}</small></td>
           <td>{{ row.portfolioKey || 'Sin identificar' }}<small *ngIf="row.policySource">Fuente: {{ row.policySource }}</small></td>
-          <td>{{ row.operationalChannelCap === 250 ? 'Máximo 250 por canal / 24 h' : 'Sin límite interno diario' }}</td>
+          <td>{{ row.operationalChannelCap === 10000 ? 'Máximo 10,000 por canal / 24 h' : (row.operationalChannelCap === 250 ? 'Máximo 250 por canal / 24 h' : 'Sin límite interno diario') }}</td>
           <td>
             <span [class.complete]="row.configured" class="status">{{ row.configured ? 'Completa*' : 'Pendiente' }}</span>
             <small *ngFor="let issue of row.issues">{{ issue }}</small>
