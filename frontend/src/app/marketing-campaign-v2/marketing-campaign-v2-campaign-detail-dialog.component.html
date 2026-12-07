@@ -489,11 +489,11 @@
             <p class="muted">Tarifa general automática; no requiere capturar un precio por canal. El límite de envío sigue siendo obligatorio.</p>
           </section>
           <section *ngIf="plan.quota as quota" class="budget-preview" aria-label="Revisión de límites y excepciones">
-            <h4>{{ quota.basis === 'SUITE_BRANCH_EXCEPTION_CAPS_V1' ? 'Reglas de envío por sucursal · No autoriza envío' : 'Capacidad operativa reportada · Sin autorización de envío' }}</h4>
-            <p class="muted" *ngIf="quota.basis === 'SUITE_BRANCH_EXCEPTION_CAPS_V1'">
-              Sin cupo diario interno para sucursales normales. Insurgentes: máximo 10,000 en su canal verificado; Independencia: máximo 250 por canal en 24 horas, comprobado con los envíos conocidos por Suite. No incluye envíos externos en iVentas ni confirma saldo Meta.
+            <h4>{{ (quota.basis === 'SUITE_BRANCH_EXCEPTION_CAPS_V1' || quota.basis === 'SUITE_BRANCH_EXCEPTION_CAPS_V2') ? 'Reglas de envío por sucursal · No autoriza envío' : 'Capacidad operativa reportada · Sin autorización de envío' }}</h4>
+            <p class="muted" *ngIf="(quota.basis === 'SUITE_BRANCH_EXCEPTION_CAPS_V1' || quota.basis === 'SUITE_BRANCH_EXCEPTION_CAPS_V2')">
+              Sin cupo diario interno para sucursales normales. Insurgentes e Independencia: límites por canal y ventana móvil de 24 horas según la versión de la política, comprobado con los envíos conocidos por Suite. No incluye envíos externos en iVentas ni confirma saldo Meta.
             </p>
-            <p class="muted" *ngIf="quota.basis !== 'SUITE_BRANCH_EXCEPTION_CAPS_V1'">
+            <p class="muted" *ngIf="quota.basis !== 'SUITE_BRANCH_EXCEPTION_CAPS_V1' && quota.basis !== 'SUITE_BRANCH_EXCEPTION_CAPS_V2'">
               Evaluación de solo lectura basada en reportes manuales; Suite no verifica
               en vivo Meta. Los números nominales diarios no son cupo restante.
               El envío gobernado requiere aprobación y reserva adicionales.
@@ -507,7 +507,7 @@
             </div>
             <details class="campaign-detail-disclosure">
               <summary>Ver límites y capacidad por sucursal</summary>
-            <div class="table-wrap preflight-batches" *ngIf="quota.basis === 'SUITE_BRANCH_EXCEPTION_CAPS_V1'">
+            <div class="table-wrap preflight-batches" *ngIf="(quota.basis === 'SUITE_BRANCH_EXCEPTION_CAPS_V1' || quota.basis === 'SUITE_BRANCH_EXCEPTION_CAPS_V2')">
               <table>
                 <thead><tr><th>Sucursal</th><th>Destinatarios</th><th>Regla</th><th>Resultado</th></tr></thead>
                 <tbody><tr *ngFor="let item of quota.batches">
