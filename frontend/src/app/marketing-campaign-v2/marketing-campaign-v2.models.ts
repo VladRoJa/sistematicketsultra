@@ -821,7 +821,7 @@ export interface CampaignV2QuotaAttestationRequest {
 }
 
 export interface CampaignV2PreflightQuota {
-  basis: 'OPERATOR_ATTESTED_NOT_META_VERIFIED' | 'SUITE_OPERATOR_ROLLING_24H_V1' | 'SUITE_BRANCH_EXCEPTION_CAPS_V1';
+  basis: 'OPERATOR_ATTESTED_NOT_META_VERIFIED' | 'SUITE_OPERATOR_ROLLING_24H_V1' | 'SUITE_BRANCH_EXCEPTION_CAPS_V1' | 'SUITE_BRANCH_EXCEPTION_CAPS_V2';
   status: 'REVIEWABLE' | 'INCOMPLETE';
   send_authorized: false;
   as_of: string;
