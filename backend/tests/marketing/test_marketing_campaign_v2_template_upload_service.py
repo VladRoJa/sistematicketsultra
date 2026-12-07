@@ -276,3 +276,16 @@ def test_postgres_upgrade_preserves_catalog_and_upload_history():
             assert connection.exec_driver_sql("SELECT * FROM marketing_iventas_template_uploads").one() == (202,)
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize("message,start", [("Ana, vuelve hoy.",0),("  Ana, vuelve hoy.",2)])
+def test_rejects_variable_at_start(session,message,start):
+    with pytest.raises(service.TemplateUploadError,match="antes del primer campo"):
+        service.create_upload(_request(message=message,fields=[{"start":start,"end":start+3}]),
+                              None,actor_id=47,session=session)
+    assert not service.upload_history(session=session)
+
+
+def test_accepts_literal_opening_punctuation_before_first_field():
+    checked=service.validate_template(_request(message="¡Ana, vuelve hoy!",fields=[{"start":1,"end":4}]))
+    assert checked["fields"][0]["example"]=="Ana"

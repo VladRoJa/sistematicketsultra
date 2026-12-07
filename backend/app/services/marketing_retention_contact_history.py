@@ -8,7 +8,7 @@ from app.models.marketing import (
 from app.services.marketing_campaign_v2_confirmed_rejection import confirmed_rejected_child
 from app.services.marketing_phone import normalize_phone, format_mexico_international_phone
 from app.services.marketing_retention_sequence import (
-    ContactEvidence, TEMPLATE_NAMES, CAMPAIGN_PREFIX, JOB_KEY, is_retention_campaign,
+    ContactEvidence, STAGE_BY_TEMPLATE, CAMPAIGN_PREFIX, JOB_KEY, is_retention_campaign,
 )
 
 
@@ -19,7 +19,7 @@ def classify_campaign(campaign, recipients, batches):
     by_phone = defaultdict(list)
     for recipient in recipients:
         by_phone[normalize_phone(recipient.phone_mx10)].append(recipient)
-    stage_by_name = {v:k for k,v in TEMPLATE_NAMES.items()}
+    stage_by_name = STAGE_BY_TEMPLATE
     marked = is_retention_campaign(campaign)
     events = []
 
@@ -77,11 +77,11 @@ def load_history(*, session, exclude_campaign_id=None):
     # Include manual uses of the exact templates; prefix/metadata also catch
     # frozen automation campaigns before they have a child. No date truncation.
     metadata = Campaign.audience_definition_json["source_metadata"]
-    child_campaigns = session.query(Batch.campaign_v2_id).filter(Batch.template_name.in_(list(TEMPLATE_NAMES.values())))
+    child_campaigns = session.query(Batch.campaign_v2_id).filter(Batch.template_name.in_(list(STAGE_BY_TEMPLATE)))
     query = session.query(Campaign).filter(or_(
         Campaign.name.startswith(CAMPAIGN_PREFIX),
         metadata["automation_job"].as_string() == JOB_KEY,
-        metadata["template_name_at_freeze"].as_string().in_(list(TEMPLATE_NAMES.values())),
+        metadata["template_name_at_freeze"].as_string().in_(list(STAGE_BY_TEMPLATE)),
         Campaign.id.in_(child_campaigns),
     ))
     if exclude_campaign_id is not None:

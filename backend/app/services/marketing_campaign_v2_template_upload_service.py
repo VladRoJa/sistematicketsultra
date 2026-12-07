@@ -86,6 +86,8 @@ def validate_template(data: dict) -> dict:
             raise TemplateUploadError("Los campos deben tener texto y sus selecciones no pueden superponerse.")
         checked_fields.append({"start": start, "end": end, "example": selected})
         previous_end = end
+    if checked_fields and not encoded_message[:checked_fields[0]["start"] * 2].decode("utf-16-le", "surrogatepass").strip():
+        raise TemplateUploadError("Escribe texto antes del primer campo.")
     if checked_fields and not re.search(r"[^\W_]", encoded_message[previous_end * 2:].decode("utf-16-le", "surrogatepass")):
         raise TemplateUploadError("Escribe una palabra después del último campo.")
 

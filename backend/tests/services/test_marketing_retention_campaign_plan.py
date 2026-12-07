@@ -148,9 +148,10 @@ def test_live_rechecks_closed_attendance_and_current_active_snapshot(monkeypatch
 def test_all_four_payloads_match_registered_manifest():
     from pathlib import Path
     root=Path(__file__).resolve().parents[3]
-    first=json.loads((root/"docs/operaciones/PREVENCION_DESERCION_PLANTILLA_V1.json").read_text(encoding="utf-8"))
-    others=json.loads((root/"docs/operaciones/PREVENCION_DESERCION_ROTACION_V1.json").read_text(encoding="utf-8"))["templates"]
-    for stage,entry in enumerate([first,*others],1):
+    entries=json.loads((root/"docs/operaciones/PREVENCION_DESERCION_ROTACION_V2.json").read_text(encoding="utf-8"))["templates"]
+    for stage,entry in enumerate(entries,1):
+        assert entry["payload"]["name"] == f"prevencion_desercion_v{stage + 4}"
+        assert "HOY ENTRENO" in entry["payload"]["message"]
         assert plan.template_payload(stage)==entry["payload"]
         assert plan.expected_fingerprint(stage)==entry["expected_fingerprint"]
         assert plan._template_status(template(template_name=plan.TEMPLATE_NAMES[stage],
