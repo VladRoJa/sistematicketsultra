@@ -857,7 +857,7 @@ export interface CampaignV2PreflightQuota {
     recipients: number;
     recommendation: 'REVIEW_HOLD' | 'CAPACITY_REVIEWED';
     blocking_reason: string | null;
-    restriction_kind?: 'CHANNEL_250_ROLLING_24H' | 'NO_SUITE_DAILY_QUOTA';
+    restriction_kind?: 'CHANNEL_250_ROLLING_24H' | 'CHANNEL_10000_ROLLING_24H' | 'NO_SUITE_DAILY_QUOTA';
   }>;
 }
 
