@@ -86,8 +86,9 @@ export function campaignV2BuildReadinessRows(
       portfolioKey: policy?.portfolio_key || null,
       portfolioVerified: false as const,
       accountAlias: policy?.account_key || null,
-      operationalChannelCap: (!routed && binding.sucursal_canon.trim().toUpperCase() === 'INSURGENTES'
-        && channelId === '6a2aff2d555186000912586d') ? 10000 : (
+      operationalChannelCap: (!routed && ((binding.sucursal_canon.trim().toUpperCase() === 'INSURGENTES'
+        && channelId === '6a2aff2d555186000912586d') || (binding.sucursal_canon.trim().toUpperCase() === 'INDEPENDENCIA'
+        && channelId === '6a29c8ffe83fa20008b5a789'))) ? 10000 : (
         (['INDEPENDENCIA', 'INSURGENTES'].includes(binding.sucursal_canon.trim().toUpperCase())
           && !(routed && approvedRoute)) ||
         ['INDEPENDENCIA', 'INSURGENTES'].includes((sender?.sucursal_canon ?? binding.sucursal_canon).trim().toUpperCase()) ||
