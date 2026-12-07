@@ -162,7 +162,9 @@ def test_history_query_postgres(monkeypatch):
                         R(id=1,campaign_id=7,member_id="100",phone_mx10=PHONE),
                         R(id=2,campaign_id=9,member_id="100",phone_mx10=PHONE),
                         R(id=3,campaign_id=10,member_id="200",phone_mx10=OTHER),
-                        B(**vars(fixture()[2][0])),
+                        B(**{**vars(fixture()[2][0]), "template_name":"prevencion_desercion_v1",
+                             "request_snapshot_json":{**fixture()[2][0].request_snapshot_json,
+                                                      "template_name":"prevencion_desercion_v1"}}),
                     ])
                     session.flush()
                     events=load_history(session=session)
@@ -175,3 +177,32 @@ def test_history_query_postgres(monkeypatch):
                 tx.rollback()
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize("version", [1, 5])
+def test_legacy_and_new_templates_share_stage_and_cooldown(version):
+    c,r,b=fixture()
+    c.name="MANUAL"
+    name=f"prevencion_desercion_v{version}"
+    b[0].template_name=name
+    b[0].request_snapshot_json["template_name"]=name
+    assert decision(*classify_campaign(c,r,b)).stage==2
+    b[0].submitted_at=NOW-timedelta(days=29)
+    assert decision(*classify_campaign(c,r,b)).reason=="CONTACT_COOLDOWN_30D"
+    with pytest.raises(CampaignV2ContactGateConflict,match="Retencion"):
+        verify_outbound_contact_admission(child=b[0],session=NS(get=lambda *a:c))
+
+
+def test_mixed_versions_preserve_sequence():
+    events=[]
+    for version,stage in [(1,1),(6,2),(7,3),(8,4)]:
+        c,r,b=fixture()
+        name=f"prevencion_desercion_v{version}"
+        b[0].template_name=name
+        b[0].request_snapshot_json["template_name"]=name
+        b[0].id=stage
+        b[0].provider_campaign_id=str(stage)
+        b[0].submitted_at=NOW-timedelta(days=30*(5-stage))
+        events.extend(classify_campaign(c,r,b))
+    assert [e.stage for e in events]==[1,2,3,4]
+    assert decision(*events).stage==1

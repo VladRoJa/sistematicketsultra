@@ -221,7 +221,7 @@ def test_read_only_source_preview_filters_without_freeze_or_queue(monkeypatch):
         assert f(NS(id_socio="200",telefono_digits=OTHER,pin="003"), 1) is None
         # Initial opt-outs are already excluded by the shared campaign planner.
         report={"branch_id":1,"branch":"A","stage":1,"template_id":70,
-                "template_name":"prevencion_desercion_v1","outbound_channel_id":"c",
+                "template_name":"prevencion_desercion_v5","outbound_channel_id":"c",
                 "campaign_name":"PREVENCION DESERCION - 2026-11-30 - A - 1",
                 "preview_fingerprint":"a"*64,"status":"IMPORT_PREVIEW_MATCH",
                 "potential_recipients":1,"operational_status":"TECHNICAL_PREVIEW_MATCH"}
@@ -382,7 +382,7 @@ def test_fresh_contacts_checks_current_roster_blacklist_and_rotation(monkeypatch
     monkeypatch.setattr(svc,"CampaignV2DispatchBranchResolver",lambda **kw:NS(resolve=lambda v:branch))
     monkeypatch.setattr(svc,"resolve_frozen_recipient_branch",lambda *a,**kw:branch)
     spec={"branch_id":1,"branch":"A","stage":1,"recipients":1,"template_id":70,
-          "template_name":"prevencion_desercion_v1","template_fingerprint":svc.expected_fingerprint(1),
+          "template_name":"prevencion_desercion_v5","template_fingerprint":svc.expected_fingerprint(1),
           "channel":"c","audience_sha256":svc._identity_hash([svc._active_identity(row)])}
     route={"status":"CATALOG_APPROVED_PRECHECK_ONLY","branch":"A","outbound_channel_id":"c"}
     monkeypatch.setattr(svc,"_inspect_templates",lambda *a:(NS(id=70,template_name=spec["template_name"]),{1:route},None,None))

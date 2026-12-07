@@ -192,6 +192,11 @@ export class MarketingCampaignV2TemplateUploadDialogComponent implements OnInit 
     this.error = '';
     this.notice = '';
     const request = this.form.getRawValue();
+    const firstField = this.fields[0];
+    if (firstField && !request.message.slice(0, firstField.start).trim()) {
+      this.fieldFeedback = 'Escribe texto antes del primer campo.';
+      return;
+    }
     const lastField = this.fields.at(-1);
     if (lastField && !/[\p{L}\p{N}]/u.test(request.message.slice(lastField.end))) {
       this.fieldFeedback = 'Escribe una palabra después del último campo.';

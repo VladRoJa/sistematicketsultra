@@ -1,0 +1,122 @@
+{
+  "version": "2.0.0",
+  "status": "CATALOG_APPROVED_USER_VERIFIED",
+  "templates": [
+    {
+      "stage": 1,
+      "upload_id": 72,
+      "payload": {
+        "name": "prevencion_desercion_v5",
+        "message": "¡Hola, Ana! 💪\n\nYa diste el primer paso al inscribirte. Ahora toca cumplir con ese compromiso que hiciste contigo.\n\nNo dejes que la falta de entrenamiento te aleje de tus objetivos.\n\n🔥 ¡Rompe la racha de inactividad!\n\nTe esperamos HOY en Ultra Gym Mexicali Centro. ¡Retoma tu entrenamiento!\n\n¿Aceptas el reto? Responde HOY ENTRENO.",
+        "category": "MARKETING",
+        "fields": [
+          {
+            "start": 7,
+            "end": 10
+          },
+          {
+            "start": 249,
+            "end": 264
+          }
+        ],
+        "buttons": [],
+        "catalog": {
+          "purpose": "ACTIVE_MEMBERS",
+          "sources": [
+            "first_name",
+            "branch"
+          ],
+          "file_url": ""
+        }
+      },
+      "expected_fingerprint": "6e987071089ecff463d529f5004507fa3d9788021a5de45b8bf16ff6efacf329"
+    },
+    {
+      "stage": 2,
+      "upload_id": 73,
+      "payload": {
+        "name": "prevencion_desercion_v6",
+        "message": "¡Ana, es momento de volver! 🔥\n\nTus objetivos no se van a cumplir solos. Cada entrenamiento cuenta y seguir posponiéndolo te aleja de lo que quieres conseguir.\n\nNo esperes al lunes ni al próximo mes.\n\n💪 Prepara tu ropa deportiva y ven HOY a Ultra Gym Mexicali Centro.\n\n¿Aceptas el reto? Responde HOY ENTRENO.",
+        "category": "MARKETING",
+        "fields": [
+          {
+            "start": 1,
+            "end": 4
+          },
+          {
+            "start": 252,
+            "end": 267
+          }
+        ],
+        "buttons": [],
+        "catalog": {
+          "purpose": "ACTIVE_MEMBERS",
+          "sources": [
+            "first_name",
+            "branch"
+          ],
+          "file_url": ""
+        }
+      },
+      "expected_fingerprint": "31aadb6f1dc74b61064d69db44bec455a46e5352d5f353306f22e33a4805e224"
+    },
+    {
+      "stage": 3,
+      "upload_id": 77,
+      "payload": {
+        "name": "prevencion_desercion_v7",
+        "message": "¡Hola, Ana! Recuerda por qué empezaste.\n\nTomaste la decisión de mejorar tu condición física. No permitas que esa decisión se quede solamente en una intención.\n\nHoy tienes una nueva oportunidad para avanzar.\n\n🎯 Ponte una meta: entrenar al menos 3 veces esta semana.\n\n¡Empieza hoy en Ultra Gym Mexicali Centro!\n\n¿Aceptas el reto? Responde HOY ENTRENO.",
+        "category": "MARKETING",
+        "fields": [
+          {
+            "start": 7,
+            "end": 10
+          },
+          {
+            "start": 293,
+            "end": 308
+          }
+        ],
+        "buttons": [],
+        "catalog": {
+          "purpose": "ACTIVE_MEMBERS",
+          "sources": [
+            "first_name",
+            "branch"
+          ],
+          "file_url": ""
+        }
+      },
+      "expected_fingerprint": "d9c30dfdbce1d95f76d995bd09d8ecb8d9be75c622c3f33210ee6fead8af2485"
+    },
+    {
+      "stage": 4,
+      "upload_id": 75,
+      "payload": {
+        "name": "prevencion_desercion_v8",
+        "message": "¡Ana, aprovecha tu membresía! 💪\n\nYa invertiste en ti. Ahora convierte esa inversión en resultados.\n\nDeja de posponer tu regreso y recupera el ritmo de entrenamiento. No necesitas una rutina perfecta, necesitas empezar.\n\n🔥 Tu reto de hoy: llegar a Ultra Gym Mexicali Centro y completar tu entrenamiento.\n\n¿Aceptas el reto? Responde HOY ENTRENO.",
+        "category": "MARKETING",
+        "fields": [
+          {
+            "start": 1,
+            "end": 4
+          },
+          {
+            "start": 259,
+            "end": 274
+          }
+        ],
+        "buttons": [],
+        "catalog": {
+          "purpose": "ACTIVE_MEMBERS",
+          "sources": [
+            "first_name",
+            "branch"
+          ],
+          "file_url": ""
+        }
+      },
+      "expected_fingerprint": "6b55fcefa3edad5c87c310a0dfe634d15ae00254e9f2a93027840d2b26d16dd0"
+    }
+  ]
+}

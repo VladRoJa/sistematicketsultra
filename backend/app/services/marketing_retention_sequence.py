@@ -7,9 +7,19 @@ JOB_KEY = "reports.retention_iventas"
 DISPATCH_MANDATE_ACTION = "RETENTION_DISPATCH_MANDATE"
 OPERATIONAL_PREVIEW_ACTION = "RETENTION_OPERATIONAL_PREVIEW"
 SCHEDULER_BLOCK_ACTION = "RETENTION_SCHEDULER_BLOCK"
-TEMPLATE_NAMES = {i: f"prevencion_desercion_v{i}" for i in range(1, 5)}
+# Stage is independent from template version: previous accepted contacts remain valid.
+TEMPLATE_NAMES = {i: f"prevencion_desercion_v{i + 4}" for i in range(1, 5)}
+STAGE_BY_TEMPLATE = {
+    **{f"prevencion_desercion_v{i}": i for i in range(1, 5)},
+    **{name: stage for stage, name in TEMPLATE_NAMES.items()},
+}
 COOLDOWN = timedelta(days=30)
-MESSAGES = {1: '\xa1Hola, Ana! \U0001f4aa\n\nSabemos que a veces la rutina diaria complica encontrar tiempo para entrenar.\n\nNo necesitas empezar de cero, solo dar el siguiente paso. Retoma tus objetivos y sigue construyendo tu mejor versi\xf3n.\n\n\xa1Te esperamos en Ultra Gym Mexicali Centro! Hoy es un buen d\xeda para volver. \U0001f525', 2: '\xa1Hola, Ana! \U0001f64c\n\nLos grandes cambios comienzan con peque\xf1os pasos. No tienes que recuperar todos los entrenamientos que te perdiste; basta con retomar el de hoy.\n\nEn Ultra Gym Mexicali Centro te esperamos para seguir avanzando a tu ritmo. \xa1Hazlo por ti! \U0001f4aa', 3: '\xa1Hola, Ana!\n\nRetomar el entrenamiento puede ser m\xe1s f\xe1cil cuando tienes apoyo. Si necesitas orientaci\xf3n para volver a tu rutina, ac\xe9rcate a nuestros entrenadores.\n\nEn Ultra Gym Mexicali Centro queremos acompa\xf1arte en cada paso de tu progreso. \xa1Vamos juntos! \U0001f4aa', 4: '\xa1Hola, Ana! \u2728\n\nEntrenar es regalarte un momento para ti, liberar el estr\xe9s y recuperar energ\xeda.\n\nDate ese espacio que mereces. En Ultra Gym Mexicali Centro te esperamos para seguir trabajando en tu bienestar. \xa1Hoy es un buen d\xeda para entrenar!'}
+MESSAGES = {
+    1: '\xa1Hola, Ana! \U0001f4aa\n\nYa diste el primer paso al inscribirte. Ahora toca cumplir con ese compromiso que hiciste contigo.\n\nNo dejes que la falta de entrenamiento te aleje de tus objetivos.\n\n\U0001f525 \xa1Rompe la racha de inactividad!\n\nTe esperamos HOY en Ultra Gym Mexicali Centro. \xa1Retoma tu entrenamiento!\n\n\xbfAceptas el reto? Responde HOY ENTRENO.',
+    2: '\xa1Ana, es momento de volver! \U0001f525\n\nTus objetivos no se van a cumplir solos. Cada entrenamiento cuenta y seguir posponi\xe9ndolo te aleja de lo que quieres conseguir.\n\nNo esperes al lunes ni al pr\xf3ximo mes.\n\n\U0001f4aa Prepara tu ropa deportiva y ven HOY a Ultra Gym Mexicali Centro.\n\n\xbfAceptas el reto? Responde HOY ENTRENO.',
+    3: '\xa1Hola, Ana! Recuerda por qu\xe9 empezaste.\n\nTomaste la decisi\xf3n de mejorar tu condici\xf3n f\xedsica. No permitas que esa decisi\xf3n se quede solamente en una intenci\xf3n.\n\nHoy tienes una nueva oportunidad para avanzar.\n\n\U0001f3af Ponte una meta: entrenar al menos 3 veces esta semana.\n\n\xa1Empieza hoy en Ultra Gym Mexicali Centro!\n\n\xbfAceptas el reto? Responde HOY ENTRENO.',
+    4: '\xa1Ana, aprovecha tu membres\xeda! \U0001f4aa\n\nYa invertiste en ti. Ahora convierte esa inversi\xf3n en resultados.\n\nDeja de posponer tu regreso y recupera el ritmo de entrenamiento. No necesitas una rutina perfecta, necesitas empezar.\n\n\U0001f525 Tu reto de hoy: llegar a Ultra Gym Mexicali Centro y completar tu entrenamiento.\n\n\xbfAceptas el reto? Responde HOY ENTRENO.',
+}
 
 @dataclass(frozen=True)
 class ContactEvidence:
@@ -58,5 +68,5 @@ def is_retention_campaign(campaign, child=None):
     meta = (getattr(campaign, "audience_definition_json", None) or {}).get("source_metadata") or {}
     return (meta.get("automation_job") == JOB_KEY
             or str(getattr(campaign, "name", "")).startswith(CAMPAIGN_PREFIX)
-            or getattr(child, "template_name", None) in TEMPLATE_NAMES.values()
-            or meta.get("template_name_at_freeze") in TEMPLATE_NAMES.values())
+            or getattr(child, "template_name", None) in STAGE_BY_TEMPLATE
+            or meta.get("template_name_at_freeze") in STAGE_BY_TEMPLATE)
