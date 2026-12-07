@@ -6,6 +6,9 @@ on:
       - 'backend/app/warehouse/services/kpi_desempeno_query_service.py'
       - 'backend/app/routes/track_kpi_desempeno_routes.py'
       - 'backend/tests/warehouse/test_kpi_desempeno_current_month.py'
+      - 'backend/tests/warehouse/test_kpi_desempeno_read_permissions.py'
+      - 'backend/app/routes/track_routes.py'
+      - 'frontend/src/app/layout/layout.component.ts'
       - 'frontend/src/app/warehouse/track-kpi-desempeno/**'
       - 'frontend/src/app/warehouse/services/track-kpi-desempeno.service.ts'
       - '.github/workflows/kpi-desempeno-current-month.yml'
@@ -37,7 +40,7 @@ jobs:
       - run: python -m pip install -r requirements.txt pytest==8.3.5
       - run: |
           python -m py_compile app/warehouse/services/kpi_desempeno_query_service.py app/routes/track_kpi_desempeno_routes.py
-          python -m pytest -q --tb=short -o addopts= tests/warehouse/test_kpi_desempeno_current_month.py tests/warehouse/test_kpi_desempeno_monthly_closing_continuity.py
+          python -m pytest -q --tb=short -o addopts= tests/warehouse/test_kpi_desempeno_current_month.py tests/warehouse/test_kpi_desempeno_monthly_closing_continuity.py tests/warehouse/test_kpi_desempeno_read_permissions.py
   angular:
     runs-on: ubuntu-latest
     timeout-minutes: 25
