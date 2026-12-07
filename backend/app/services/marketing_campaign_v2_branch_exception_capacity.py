@@ -1,6 +1,6 @@
 """Campaign V2 capacity contract: no manual quota for regular branches.
 
-Insurgentes and Independencia have independent 250-message rolling 24-hour
+Insurgentes (10,000 on its verified channel) and Independencia (250) have independent rolling 24-hour
 limits, enforced per provider channel. This is NOT a Meta balance, nor proof
 of channel->portfolio mapping. Persisted approvals keep their original basis.
 
@@ -27,12 +27,14 @@ WINDOW = timedelta(hours=24)
 RESTRICTED_BRANCHES = frozenset({"INDEPENDENCIA", "INSURGENTES"})
 # Exact iVentas channel IDs grounded in Alembic f3c8a1b2d4e6.
 # Protect both canonical branch identity and provider identity so neither a
-# branch-label change nor a binding reassignment silently removes a 250 cap.
+# branch-label change nor a binding reassignment silently removes a cap.
 RESTRICTED_CHANNEL_IDS = frozenset({
     "6a29c8ffe83fa20008b5a789",  # INDEPENDENCIA
     "6a2aff2d555186000912586d",  # INSURGENTES
 })
 RESTRICTED_CHANNEL_LIMIT = 250
+INSURGENTES_CHANNEL_ID = "6a2aff2d555186000912586d"
+INSURGENTES_CHANNEL_LIMIT = 10_000
 
 
 def _utc(value: datetime) -> datetime:
@@ -57,6 +59,15 @@ def restricted_batch(batch: Any) -> bool:
     """
     outbound = getattr(batch, "send_via_sucursal_canon", None)
     return restricted_branch(outbound or batch.sucursal_canon, batch.provider_channel_id)
+
+
+def restricted_batch_limit(batch: Any) -> int:
+    # A higher limit is specific to the verified Insurgentes channel and sender.
+    # An unexpected identity or reassignment retains the conservative 250 cap.
+    sender = _branch_key(getattr(batch, "send_via_sucursal_canon", None) or batch.sucursal_canon)
+    if sender == "INSURGENTES" and str(batch.provider_channel_id or "").strip() == INSURGENTES_CHANNEL_ID:
+        return INSURGENTES_CHANNEL_LIMIT
+    return RESTRICTED_CHANNEL_LIMIT
 
 
 def assess_branch_exception_capacity(
@@ -125,9 +136,13 @@ def assess_branch_exception_capacity(
             reserved[str(row.scope_key)] += row.reserved_messages
 
     demand = defaultdict(int)
+    limits = {}
     for batch in plan.batches:
         if restricted_batch(batch) and batch.provider_channel_id:
-            demand[str(batch.provider_channel_id)] += len(batch.recipients)
+            channel = str(batch.provider_channel_id)
+            demand[channel] += len(batch.recipients)
+            limit = restricted_batch_limit(batch)
+            limits[channel] = min(limits.get(channel, limit), limit)
 
     rows = []
     ready = held = 0
@@ -135,6 +150,7 @@ def assess_branch_exception_capacity(
         channel = str(batch.provider_channel_id or "")
         count = len(batch.recipients)
         restricted = restricted_batch(batch)
+        limit = limits.get(channel, RESTRICTED_CHANNEL_LIMIT) if restricted else None
         reason = None
         if not channel:
             reason = "MISSING_CHANNEL"
@@ -142,9 +158,9 @@ def assess_branch_exception_capacity(
             reason = "UNRESOLVED_PROVIDER_ACTIVITY"
         elif restricted and (
             demand[channel] + attempted[channel] + reserved[channel] >
-            RESTRICTED_CHANNEL_LIMIT
+            limit
         ):
-            reason = "CHANNEL_EXCEPTION_250_EXCEEDED"
+            reason = f"CHANNEL_EXCEPTION_{limit}_EXCEEDED"
         if reason:
             held += count
         else:
@@ -156,8 +172,8 @@ def assess_branch_exception_capacity(
             "account_key": None,
             "phone_alias": None,
             "reset_timezone": "America/Tijuana",
-            "reported_nominal_channel_limit": RESTRICTED_CHANNEL_LIMIT if restricted else None,
-            "operator_channel_cap": RESTRICTED_CHANNEL_LIMIT if restricted else None,
+            "reported_nominal_channel_limit": limit,
+            "operator_channel_cap": limit,
             "operator_portfolio_cap": None,
             "policy_revision_id": None,
             "channel_evidence_id": None,
@@ -169,7 +185,7 @@ def assess_branch_exception_capacity(
             "recipients": count,
             "recommendation": "REVIEW_HOLD" if reason else "CAPACITY_REVIEWED",
             "blocking_reason": reason,
-            "restriction_kind": "CHANNEL_250_ROLLING_24H" if restricted else "NO_SUITE_DAILY_QUOTA",
+            "restriction_kind": f"CHANNEL_{limit}_ROLLING_24H" if restricted else "NO_SUITE_DAILY_QUOTA",
         })
     return {
         "basis": BASIS,
