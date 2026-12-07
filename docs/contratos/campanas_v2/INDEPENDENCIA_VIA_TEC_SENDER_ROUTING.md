@@ -63,3 +63,14 @@ provider children conservan ambas dimensiones:
   Insurgentes: bloqueo antes del POST.
 - Roles sin configuración global: 403 por endpoint actual.
 - Sin cambios de esquema, sin Alembic, sin WhatsApps desde las pruebas.
+
+
+## Actualización 2026-12-07
+
+Con el aumento reportado a 10,000 en el canal original de Independencia,
+se retira la configuración alternativa desde Administrar canales (emisor
+propio), conservando el binding original. Nuevas campañas usan su propio
+canal. Las campañas congeladas con TEC no se alteran; si no fueron enviadas,
+se prepara una nueva cohorte auditada, tras verificar ausencia de aprobación,
+lotes y ejecución anteriores. La revocación bloquea el preflight de la ruta
+anterior. Los envíos históricos conservan su emisor real.
