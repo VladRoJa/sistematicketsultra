@@ -225,7 +225,7 @@
                   [class.selected]="selectedSegments.includes(segment.key)" [checked]="selectedSegments.includes(segment.key)"
                   (change)="setSegmentSelected(segment.key, $event)">{{ segment.label }}</mat-checkbox>
               </div>
-              <mat-form-field appearance="outline" class="commercial-tariff-filter">
+              <mat-form-field appearance="fill" class="commercial-tariff-filter">
                 <mat-label>Tarifas específicas (opcional)</mat-label>
                 <mat-select multiple [value]="selectedTariffKeys" [disabled]="loadingCommercialTariffs || !selectedSegments.length"
                   (selectionChange)="setSelectedTariffKeys($event.value)">
