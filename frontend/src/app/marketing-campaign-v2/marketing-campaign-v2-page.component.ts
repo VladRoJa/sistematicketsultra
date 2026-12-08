@@ -1112,6 +1112,7 @@ export class MarketingCampaignV2PageComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => {
         this.invalidatePreview();
+        if (this.options?.commercial_segments) { this.loadCommercialTariffs(); }
         this.success = 'Clasificación guardada. Revisa la audiencia nuevamente antes de congelar.';
       });
   }
