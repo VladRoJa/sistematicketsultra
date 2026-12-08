@@ -280,10 +280,13 @@ class MarketingCampaignV2RouteValidationError(ValueError):
 @jwt_required()
 def campaign_v2_commercial_tariffs_endpoint():
     try:
-        _resolve_campaign_v2_request()
+        _, access = _resolve_campaign_v2_request()
+        _campaign_v2_allowed_sucursal_keys(access)
         return jsonify({"tariffs": audience.commercial_tariff_options(session=db.session)})
     except MarketingAuthorizationError as exc:
         return _error(str(exc), 403)
+    except Exception:
+        return _error("Falló la consulta del catálogo comercial.", 500)
 
 
 @marketing_campaign_v2_bp.get("/campaigns-v2/options")
