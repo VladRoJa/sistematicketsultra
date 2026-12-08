@@ -671,6 +671,32 @@ class TestMarketingCampaignV2Routes:
         mocked.assert_called_once()
         assert body["scope"] == {"is_global": True, "allowed_sucursal_keys": None, "can_manage_dispatch_config": True}
 
+    def test_commercial_tariff_catalog_uses_authorized_scope(self):
+        with self._auth(), patch.object(
+            routes.audience, "commercial_tariff_options",
+            return_value=[{"tariff_key": "GYMPASS", "segment": "AGREGADORA"}],
+        ):
+            response = self.client.get(
+                "/api/marketing/campaigns-v2/commercial-tariffs", headers=self.headers,
+            )
+        assert response.status_code == 200
+        assert response.get_json()["tariffs"] == [{"tariff_key": "GYMPASS", "segment": "AGREGADORA"}]
+
+    def test_commercial_segment_filters_reach_preview_and_freeze(self):
+        payload = {
+            "source": "ACTIVE_MEMBERS", "commercial_segments": ["AGREGADORA"],
+            "tariff_keys": ["GYMPASS"],
+        }
+        with self._auth(), patch.object(
+            routes, "build_campaign_v2_freeze_preview",
+            return_value={"preview_fingerprint": "a" * 64},
+        ) as preview:
+            response = self.client.post("/api/marketing/campaigns-v2/preview", headers=self.headers, json=payload)
+        assert response.status_code == 200
+        assert preview.call_args.kwargs["commercial_segments"] == ["AGREGADORA"]
+        assert preview.call_args.kwargs["tariff_keys"] == ["GYMPASS"]
+        assert preview.call_args.kwargs["audience_families"] is None
+
     def test_partial_scope_is_derived_from_backend_branch_ids(self):
         expected = {11: "BRANCH A", 22: "BRANCH B"}
         preview = {"preview_fingerprint": "a" * 64}
