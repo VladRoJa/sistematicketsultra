@@ -16,7 +16,7 @@ from app.config import Config
 
 BLUEPRINTS = {
     "marketing": (7, 1),
-    "marketing_campaign_v2": (89, 50),
+    "marketing_campaign_v2": (90, 50),
     "marketing_sales_funnel": (4, 0),
 }
 HTTP = {"GET", "POST", "PUT", "PATCH", "DELETE"}
@@ -92,12 +92,13 @@ def test_p26_9_active_blueprints_have_exact_reviewed_route_counts():
     for blueprint, (expected_total, expected_mutations) in BLUEPRINTS.items():
         assert counts[blueprint] == expected_total, blueprint
         assert mutations[blueprint] == expected_mutations, blueprint
-    assert len(routes) == 100
+    assert len(routes) == 101
     assert sum(mutations.values()) == 51
     # Every new endpoint is explicitly accounted for in this reviewed census.
     route_methods = {(method, path) for _, method, path, _ in routes}
     assert {
         ("GET", "/api/marketing/campaigns-v2/performance"),
+        ("GET", "/api/marketing/campaigns-v2/commercial-tariffs"),
         ("GET", "/api/marketing/campaigns-v2/dispatch/template-certifications/<int:template_id>"),
         ("POST", "/api/marketing/campaigns-v2/dispatch/template-certifications/<int:template_id>"),
         ("GET", "/api/marketing/campaigns-v2/dispatch/template-uploads"),
@@ -158,3 +159,12 @@ def test_p26_9_all_active_mutation_handlers_reach_backend_access_resolution():
         else:
             missing.append((method, path, function.__name__, "unreviewed blueprint"))
     assert missing == []
+
+
+def test_commercial_tariff_catalog_has_management_and_scope_gates():
+    matching = [function for _, method, path, function in _active_routes()
+                if method == "GET" and path == "/api/marketing/campaigns-v2/commercial-tariffs"]
+    assert len(matching) == 1
+    tree = _source_tree(matching[0])
+    assert _has_jwt_decorator(tree)
+    assert {"_resolve_campaign_v2_request", "_campaign_v2_allowed_sucursal_keys"} <= _calls(tree)
