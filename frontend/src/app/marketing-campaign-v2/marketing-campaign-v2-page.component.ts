@@ -47,6 +47,8 @@ import {
 import {
   CampaignV2AudienceDefinitionRequest,
   CampaignV2AudienceFamily,
+  CampaignV2CommercialTariff,
+  CampaignV2CommercialSegment,
   CampaignV2BlacklistSummary,
   CampaignV2CampaignSummary,
   CampaignV2CommercialAttributionSummary,
@@ -184,6 +186,61 @@ export class MarketingCampaignV2PageComponent implements OnInit {
 
   options: CampaignV2OptionsResponse | null = null;
   selectedFamilies: CampaignV2AudienceFamily[] = [];
+  selectedSegments: string[] = [];
+  selectedTariffKeys: string[] = [];
+  commercialTariffs: CampaignV2CommercialTariff[] = [];
+  loadingCommercialTariffs = false;
+  commercialTariffError = '';
+
+  get membershipSegments(): CampaignV2CommercialSegment[] {
+    return this.options?.commercial_segments?.memberships ?? [];
+  }
+
+  get specialSegments(): CampaignV2CommercialSegment[] {
+    return this.options?.commercial_segments?.special ?? [];
+  }
+
+  get visibleCommercialTariffs(): CampaignV2CommercialTariff[] {
+    return this.commercialTariffs.filter(t => this.selectedSegments.includes(t.segment) || this.selectedTariffKeys.includes(t.tariff_key));
+  }
+
+  loadCommercialTariffs(): void {
+    if (this.loadingCommercialTariffs) { return; }
+    this.loadingCommercialTariffs = true;
+    this.commercialTariffError = '';
+    this.service.getCommercialTariffs().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: result => {
+        this.commercialTariffs = result.tariffs;
+        this.loadingCommercialTariffs = false;
+      },
+      error: () => {
+        this.loadingCommercialTariffs = false;
+        this.commercialTariffError = 'No se pudo cargar el catálogo de tarifas.';
+      },
+    });
+  }
+
+  setSegmentSelected(key: string, event: MatCheckboxChange): void {
+    const next = new Set(this.selectedSegments);
+    event.checked ? next.add(key) : next.delete(key);
+    this.selectedSegments = [...next];
+    this.invalidatePreview();
+  }
+
+  selectMembershipSegments(): void {
+    // Never silently select special audiences.
+    this.selectedSegments = this.membershipSegments.map(segment => segment.key);
+    this.invalidatePreview();
+  }
+
+  setSelectedTariffKeys(keys: string[]): void {
+    this.selectedTariffKeys = [...keys];
+    this.invalidatePreview();
+  }
+
+  segmentCount(key: string): number {
+    return this.preview?.segment_counts?.[key] ?? 0;
+  }
   selectedIventasCurrentStatuses: CampaignV2IventasCurrentStatus[] = [];
   selectedHistoryDeliveryBuckets: CampaignV2HistoryDeliveryBucket[] = [];
   selectedHistoryOutcomes: CampaignV2HistoryOutcome[] = [];
@@ -969,6 +1026,8 @@ export class MarketingCampaignV2PageComponent implements OnInit {
 
   clearFamilies(): void {
     this.selectedFamilies = [];
+    this.selectedSegments = [];
+    this.selectedTariffKeys = [];
     this.invalidatePreview();
   }
 
@@ -1549,6 +1608,8 @@ export class MarketingCampaignV2PageComponent implements OnInit {
     return {
       source: this.source.value,
       audienceFamilies: this.selectedFamilies,
+      commercialSegments: this.selectedSegments,
+      tariffKeys: this.selectedTariffKeys,
       expirationDateFrom: this.expirationDateFrom.value,
       expirationDateTo: this.expirationDateTo.value,
       adeudoMin: this.adeudoMin.value,
@@ -1578,6 +1639,8 @@ export class MarketingCampaignV2PageComponent implements OnInit {
   private resetBuilderAfterFreeze(): void {
     this.invalidatePreview();
     this.selectedFamilies = [];
+    this.selectedSegments = [];
+    this.selectedTariffKeys = [];
     this.expirationDateFrom.setValue('', { emitEvent: false });
     this.expirationDateTo.setValue('', { emitEvent: false });
     this.adeudoMin.setValue('', { emitEvent: false });
@@ -1617,6 +1680,7 @@ export class MarketingCampaignV2PageComponent implements OnInit {
         this.purpose.setValue(purpose, { emitEvent: false });
       }
     }
+    if (options.commercial_segments) { this.loadCommercialTariffs(); }
     this.selectedFamilies = this.selectedFamilies.filter(value =>
       options.selectable_audience_families.includes(value),
     );
@@ -1657,7 +1721,7 @@ export class MarketingCampaignV2PageComponent implements OnInit {
   }
 
   private audienceValidationMessage(): string {
-    if (this.showsAudienceFamilies && !this.selectedFamilies.length) {
+    if (this.showsAudienceFamilies && !(this.options?.commercial_segments ? this.selectedSegments.length : this.selectedFamilies.length)) {
       return 'Selecciona al menos una familia comercial.';
     }
     if (this.isFunnelSource && !this.funnelMonth.value) {
