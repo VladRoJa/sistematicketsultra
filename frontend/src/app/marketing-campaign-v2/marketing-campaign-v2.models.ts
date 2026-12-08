@@ -159,7 +159,11 @@ export interface CampaignV2SourceFilterContract {
   cutoff_policy?: string;
 }
 
+export interface CampaignV2CommercialSegment { key: string; label: string; }
+export interface CampaignV2CommercialTariff { tariff_key: string; segment: string; }
+
 export interface CampaignV2OptionsResponse {
+  commercial_segments?: { memberships: CampaignV2CommercialSegment[]; special: CampaignV2CommercialSegment[] };
   sources: CampaignV2Source[];
   source_filters?: Partial<Record<CampaignV2Source, CampaignV2SourceFilterContract>>;
   selectable_audience_families: CampaignV2AudienceFamily[];
@@ -175,6 +179,8 @@ export interface CampaignV2OptionsResponse {
 export interface CampaignV2AudienceDefinitionRequest {
   source: CampaignV2Source;
   audience_families?: CampaignV2AudienceFamily[];
+  commercial_segments?: string[];
+  tariff_keys?: string[];
   expiration_date_from?: string;
   expiration_date_to?: string;
   adeudo_min?: string;
@@ -237,6 +243,8 @@ export interface CampaignV2SourceMetadata {
 export interface CampaignV2PreviewFilters {
   source: CampaignV2Source;
   audience_families?: CampaignV2AudienceFamily[];
+  commercial_segments?: string[];
+  tariff_keys?: string[];
   allowed_sucursal_keys: string[] | null;
   expiration_date_from?: string;
   expiration_date_to?: string;
@@ -252,6 +260,7 @@ export interface CampaignV2PreviewFilters {
 }
 
 export interface CampaignV2PreviewSummary {
+  segment_counts?: Record<string, number>;
   universe_count: number;
   scoped_count: number;
   current_status_counts: Record<string, number>;
