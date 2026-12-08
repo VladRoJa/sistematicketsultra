@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+import re
 from typing import Any, Iterable
 
 from app.extensions import db
@@ -58,6 +59,59 @@ ALL_AUDIENCE_FAMILIES = (
     "MES",
     "OUT_OF_SEGMENT",
 )
+
+# Commercial selection is an opt-in, category-level contract. Legacy family
+# codes remain persisted for existing reporting and already frozen campaigns.
+COMMERCIAL_MEMBERSHIP_SEGMENTS = {
+    "DOMICILIADO": "Domiciliado", "MENSUALIDAD": "Mensualidad",
+    "BIMESTRE": "Bimestre", "TRIMESTRAL": "Trimestre",
+    "SEMESTRE": "Semestre", "ANUALIDAD": "Anualidad",
+    "CONVENIO": "Convenio", "ESTUDIANTE": "Estudiante",
+}
+COMMERCIAL_SPECIAL_SEGMENTS = {
+    "DIARIO": "Diario", "SEMANA": "Semana",
+    "PASE_CORTESIA": "Pase de Cortesía", "AGREGADORA": "Agregadora",
+    "BECA": "Beca", "INSTRUCTOR": "Instructor", "MES_REWARD": "Mes Reward",
+}
+COMMERCIAL_SEGMENTS = {**COMMERCIAL_MEMBERSHIP_SEGMENTS, **COMMERCIAL_SPECIAL_SEGMENTS}
+_CATEGORY_TO_SEGMENT = {label.casefold(): key for key, label in COMMERCIAL_SEGMENTS.items()}
+_CATEGORY_TO_SEGMENT["recurrente"] = "DOMICILIADO"
+_STANDALONE_ENROLLMENT = re.compile(r"INSCRIPCI[OÓ]N(?:\s+\$?\s*\d[\d,.]*)?$")
+
+def _commercial_segment(tariff_key, category, family):
+    if not tariff_key or not category or _STANDALONE_ENROLLMENT.fullmatch(tariff_key):
+        return None
+    segment = _CATEGORY_TO_SEGMENT.get(str(category).strip().casefold())
+    # An explicit historic exclusion for a membership remains excluded until
+    # the catalog is reviewed. Special categories may be selected deliberately.
+    if segment in COMMERCIAL_MEMBERSHIP_SEGMENTS and family in {"MES", "OUT_OF_SEGMENT"}:
+        return None
+    return segment
+
+
+def commercial_tariff_options(*, session):
+    return [
+        {"tariff_key": key, "segment": segment}
+        for key, (category, family) in sorted(_read_v2_tariff_catalog(session=session).items())
+        if (segment := _commercial_segment(key, category, family)) is not None
+    ]
+
+
+def _normalize_commercial_selection(segments, tariff_keys):
+    if not isinstance(segments, (list, tuple)) or not segments or any(
+        not isinstance(value, str) or value not in COMMERCIAL_SEGMENTS for value in segments
+    ):
+        raise MarketingCampaignV2AudienceValidationError("Selecciona segmentos comerciales válidos.")
+    selected = tuple(key for key in COMMERCIAL_SEGMENTS if key in segments)
+    if tariff_keys is None:
+        return selected, ()
+    if not isinstance(tariff_keys, (list, tuple)) or len(tariff_keys) > 2000 or any(
+        not isinstance(value, str) or not normalize_marketing_tariff_key(value) or len(value) > 255
+        for value in tariff_keys
+    ):
+        raise MarketingCampaignV2AudienceValidationError("tariff_keys debe contener claves de tarifa válidas.")
+    return selected, tuple(sorted({normalize_marketing_tariff_key(value) for value in tariff_keys}))
+
 
 HISTORICAL_TARGETING_MODES = ("INCLUDE", "EXCLUDE")
 HISTORICAL_TARGETING_MATCHES = ("ALL", "ANY")
@@ -224,6 +278,8 @@ def build_campaign_v2_audience_preview(
     source: Any,
     audience_families: Any,
     allowed_sucursal_keys: Iterable[Any] | None,
+    commercial_segments: Any = None,
+    tariff_keys: Any = None,
     expiration_date_from: Any = None,
     expiration_date_to: Any = None,
     adeudo_min: Any = None,
@@ -244,6 +300,8 @@ def build_campaign_v2_audience_preview(
         source=source,
         audience_families=audience_families,
         allowed_sucursal_keys=allowed_sucursal_keys,
+        commercial_segments=commercial_segments,
+        tariff_keys=tariff_keys,
         expiration_date_from=expiration_date_from,
         expiration_date_to=expiration_date_to,
         adeudo_min=adeudo_min,
@@ -265,6 +323,8 @@ def build_campaign_v2_audience_preview_detail(
     source: Any,
     audience_families: Any,
     allowed_sucursal_keys: Iterable[Any] | None,
+    commercial_segments: Any = None,
+    tariff_keys: Any = None,
     bucket: Any,
     audience_family: Any = None,
     page: Any = 1,
@@ -301,6 +361,8 @@ def build_campaign_v2_audience_preview_detail(
         source=source,
         audience_families=audience_families,
         allowed_sucursal_keys=allowed_sucursal_keys,
+        commercial_segments=commercial_segments,
+        tariff_keys=tariff_keys,
         expiration_date_from=expiration_date_from,
         expiration_date_to=expiration_date_to,
         adeudo_min=adeudo_min,
@@ -371,6 +433,8 @@ def _build_campaign_v2_audience_plan(
     source: Any,
     audience_families: Any,
     allowed_sucursal_keys: Iterable[Any] | None,
+    commercial_segments: Any = None,
+    tariff_keys: Any = None,
     expiration_date_from: Any,
     expiration_date_to: Any,
     adeudo_min: Any = None,
@@ -424,6 +488,8 @@ def _build_campaign_v2_audience_plan(
     active_session = session if session is not None else db.session
 
     if normalized_source == SOURCE_FUNNEL_PORTFOLIO:
+        if commercial_segments is not None or tariff_keys is not None:
+            raise MarketingCampaignV2AudienceValidationError("Segmentos y tarifas no aplican a FUNNEL_PORTFOLIO.")
         return _build_funnel_audience_plan(
             audience_families=audience_families,
             allowed_sucursal_keys=normalized_scope,
@@ -439,7 +505,17 @@ def _build_campaign_v2_audience_plan(
             session=active_session,
         )
 
-    selected_families = _normalize_family_selection(audience_families)
+    manual_segments = commercial_segments is not None
+    if manual_segments:
+        if audience_families is not None:
+            raise MarketingCampaignV2AudienceValidationError("No combines familias legacy y segmentos comerciales.")
+        selected_segments, selected_tariffs = _normalize_commercial_selection(commercial_segments, tariff_keys)
+        selected_families = ()
+    else:
+        if tariff_keys is not None:
+            raise MarketingCampaignV2AudienceValidationError("tariff_keys requiere commercial_segments.")
+        selected_families = _normalize_family_selection(audience_families)
+        selected_segments, selected_tariffs = (), ()
 
     if normalized_source == SOURCE_EXPIRED_MEMBERS:
         date_from = _ensure_date(expiration_date_from, field_name="expiration_date_from")
@@ -483,6 +559,12 @@ def _build_campaign_v2_audience_plan(
             ),
             "audience_families": list(selected_families),
         }
+
+    if manual_segments:
+        normalized_filters.pop("audience_families", None)
+        normalized_filters["commercial_segments"] = list(selected_segments)
+        if selected_tariffs:
+            normalized_filters["tariff_keys"] = list(selected_tariffs)
 
     if included is not None:
         normalized_filters["selected_sucursal_keys"] = list(included)
@@ -532,6 +614,13 @@ def _build_campaign_v2_audience_plan(
         )
 
     tariff_catalog = _read_v2_tariff_catalog(session=active_session)
+    if manual_segments and selected_tariffs:
+        invalid_tariffs = [
+            key for key in selected_tariffs
+            if key not in tariff_catalog or _commercial_segment(key, *tariff_catalog[key]) not in selected_segments
+        ]
+        if invalid_tariffs:
+            raise MarketingCampaignV2AudienceValidationError("Tarifa inexistente o fuera de los segmentos seleccionados.")
     classified = tuple(
         _classify_candidate(candidate, tariff_catalog=tariff_catalog)
         for candidate in source_candidates
@@ -547,8 +636,13 @@ def _build_campaign_v2_audience_plan(
     out_of_segment_count = family_counts["OUT_OF_SEGMENT"]
 
     selected = tuple(
-        candidate
-        for candidate in classified
+        candidate for candidate in classified
+        if (
+            _commercial_segment(candidate.tarifa_key, candidate.categoria_tarifa, candidate.audience_family) in selected_segments
+            and (not selected_tariffs or candidate.tarifa_key in selected_tariffs)
+        )
+    ) if manual_segments else tuple(
+        candidate for candidate in classified
         if candidate.audience_family in selected_families
     )
     invalid_phone_rows = tuple(
@@ -1788,6 +1882,13 @@ def _classify_candidate(
             evidence=(*candidate.evidence, "TARIFF_UNCLASSIFIED"),
         )
     categoria_tarifa, audience_family = match
+    # Clear non-membership categories cannot be admitted by a legacy Winback
+    # selection merely because an old catalog entry called them DOMICILIADO.
+    segment = _CATEGORY_TO_SEGMENT.get(categoria_tarifa.strip().casefold())
+    if _STANDALONE_ENROLLMENT.fullmatch(tarifa_key):
+        audience_family = "OUT_OF_SEGMENT"
+    elif segment in COMMERCIAL_SPECIAL_SEGMENTS:
+        audience_family = "MES" if segment == "SEMANA" else "OUT_OF_SEGMENT"
     return replace(
         candidate,
         tarifa_key=tarifa_key,
@@ -1891,6 +1992,12 @@ def _serialize_preview(plan: _AudiencePlan) -> dict[str, Any]:
         "duplicate_count": len(plan.duplicate_rows),
         "unique_recipient_count": len(plan.recipients),
     }
+    if "commercial_segments" in plan.filters:
+        segment_counts = Counter(
+            _commercial_segment(row.tarifa_key, row.categoria_tarifa, row.audience_family)
+            for row in plan.classified_candidates
+        )
+        payload["segment_counts"] = {key: segment_counts[key] for key in COMMERCIAL_SEGMENTS}
     # Unique recipients (not pre-deduped candidates): diagnostic dimensions.
     # These are presentation-only; do not enter the frozen fingerprint summary.
     by_branch = defaultdict(int)
