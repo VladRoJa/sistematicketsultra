@@ -643,3 +643,72 @@ def test_winback_canonical_branch_index_accepts_aliases_and_rejects_collisions()
     assert branch_index["ALIAS A"] == "A"
     assert branch_index["TRACK B"] == "B"
     assert "SHARED" not in branch_index
+
+
+@pytest.mark.parametrize("source", ["EXPIRED_MEMBERS", "ACTIVE_MEMBERS"])
+def test_commercial_segments_select_special_only_explicitly(monkeypatch, source):
+    rows = [
+        _candidate(i, tariff=tariff, phone=f"686100{i:04d}", source=source)
+        for i, tariff in enumerate(["DOM", "MONTH", "PASE RECORRIDO", "GYMPASS", "TOTAL PASS", "1 DIA", "INSCRIPCIÓN $250", "ANUAL", "UNKNOWN"], 1)
+    ]
+    _install(monkeypatch, rows, source=source)
+    catalog = {
+        "DOM": ("Domiciliado", "DOMICILIADO"),
+        "MONTH": ("Mensualidad", "DOMICILIADO"),
+        "PASE RECORRIDO": ("Pase de Cortesía", "DOMICILIADO"),
+        "GYMPASS": ("Agregadora", "OUT_OF_SEGMENT"),
+        "TOTAL PASS": ("Agregadora", "OUT_OF_SEGMENT"),
+        "1 DIA": ("Diario", "DOMICILIADO"),
+        "INSCRIPCIÓN $250": ("Mensualidad", "DOMICILIADO"),
+        "ANUAL": ("Anualidad", "SEMESTRE"),
+    }
+    monkeypatch.setattr(service, "_read_v2_tariff_catalog", lambda **_: catalog)
+    base = dict(source=source, allowed_sucursal_keys=None, session=object())
+    if source == "EXPIRED_MEMBERS":
+        base.update(expiration_date_from="2026-08-01", expiration_date_to="2026-08-31")
+    else:
+        base.update(expiration_date_from=None, expiration_date_to=None)
+    legacy = service._build_campaign_v2_audience_plan(**base, audience_families=["DOMICILIADO", "SEMESTRE"])
+    assert {r.tarifa_raw for r in legacy.recipients} == {"DOM", "MONTH", "ANUAL"}
+    manual = service._build_campaign_v2_audience_plan(
+        **base, audience_families=None, commercial_segments=["AGREGADORA"],
+    )
+    assert {r.tarifa_raw for r in manual.recipients} == {"GYMPASS", "TOTAL PASS"}
+    assert manual.filters["commercial_segments"] == ["AGREGADORA"]
+    assert "audience_families" not in manual.filters
+    preview = service._serialize_preview(manual)
+    assert preview["segment_counts"]["AGREGADORA"] == 2
+    assert preview["segment_counts"]["PASE_CORTESIA"] == 1
+    assert preview["segment_counts"]["DIARIO"] == 1
+    selected = service._build_campaign_v2_audience_plan(
+        **base, audience_families=None, commercial_segments=["AGREGADORA"], tariff_keys=["gympass"],
+    )
+    assert {r.tarifa_raw for r in selected.recipients} == {"GYMPASS"}
+    assert selected.filters["tariff_keys"] == ["GYMPASS"]
+    membership = service._build_campaign_v2_audience_plan(
+        **base, audience_families=None, commercial_segments=list(service.COMMERCIAL_MEMBERSHIP_SEGMENTS),
+    )
+    assert {r.tarifa_raw for r in membership.recipients} == {"DOM", "MONTH", "ANUAL"}
+    for extra in [
+        {"commercial_segments": ["AGREGADORA"], "tariff_keys": ["DOM"]},
+        {"commercial_segments": ["AGREGADORA"], "tariff_keys": ["MISSING"]},
+        {"commercial_segments": ["NOT_A_SEGMENT"]},
+        {"commercial_segments": []},
+        {"tariff_keys": ["DOM"]},
+    ]:
+        with pytest.raises(service.MarketingCampaignV2AudienceValidationError):
+            service._build_campaign_v2_audience_plan(**base, audience_families=None, **extra)
+    with pytest.raises(service.MarketingCampaignV2AudienceValidationError):
+        service._build_campaign_v2_audience_plan(**base, audience_families=["DOMICILIADO"], commercial_segments=["AGREGADORA"])
+    options = service.commercial_tariff_options(session=object())
+    assert {"tariff_key": "GYMPASS", "segment": "AGREGADORA"} in options
+    assert not any(row["tariff_key"] == "INSCRIPCIÓN $250" for row in options)
+
+
+def test_segment_filters_rejected_for_funnel():
+    with pytest.raises(service.MarketingCampaignV2AudienceValidationError, match="no aplican"):
+        service._build_campaign_v2_audience_plan(
+            source="FUNNEL_PORTFOLIO", audience_families=None, allowed_sucursal_keys=None,
+            expiration_date_from=None, expiration_date_to=None,
+            commercial_segments=["AGREGADORA"], session=object(),
+        )

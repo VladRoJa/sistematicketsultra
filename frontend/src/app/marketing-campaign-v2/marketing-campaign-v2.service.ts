@@ -54,6 +54,7 @@ import {
   CampaignV2FreezeResponse,
   CampaignV2IndividualReport,
   CampaignV2OptionsResponse,
+  CampaignV2CommercialTariff,
   CampaignV2GovernedApprovalState,
   CampaignV2GovernedApprovalRequest,
   CampaignV2GovernedApprovalCreated,
@@ -130,6 +131,10 @@ export class MarketingCampaignV2Service {
 
   getOptions(): Observable<CampaignV2OptionsResponse> {
     return this.http.get<CampaignV2OptionsResponse>(`${this.apiUrl}/options`);
+  }
+
+  getCommercialTariffs(): Observable<{ tariffs: CampaignV2CommercialTariff[] }> {
+    return this.http.get<{ tariffs: CampaignV2CommercialTariff[] }>(`${this.apiUrl}/commercial-tariffs`);
   }
 
   getBlacklistSummary(): Observable<CampaignV2BlacklistSummary> {

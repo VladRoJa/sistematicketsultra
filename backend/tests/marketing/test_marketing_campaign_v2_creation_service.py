@@ -1135,3 +1135,11 @@ def test_funnel_authoritative_drift_causes_preview_mismatch(monkeypatch, changed
 
     assert session.added == []
     assert session.commits == 0
+
+
+def test_commercial_segment_and_tariff_filter_bound_to_fingerprint():
+    original = _plan([_recipient()], filters={"source": "EXPIRED_MEMBERS", "commercial_segments": ["DOMICILIADO"], "tariff_keys": ["DOM"]})
+    changed = replace(original, filters={**original.filters, "tariff_keys": ["DOM", "OTHER"]})
+    assert creation._fingerprint_plan(original) != creation._fingerprint_plan(changed)
+    changed = replace(original, filters={**original.filters, "commercial_segments": ["MENSUALIDAD"]})
+    assert creation._fingerprint_plan(original) != creation._fingerprint_plan(changed)

@@ -2303,3 +2303,28 @@ test('verified own channels have 10k caps; legacy route and unexpected channel r
   bindings[1].provider_channel_id = 'unexpected';
   assert.equal(caps().INSURGENTES, 250);
 });
+
+
+test('commercial segments and exact tariffs travel separately from legacy families', () => {
+  const options = {
+    commercial_segments: {
+      memberships: [{ key: 'DOMICILIADO', label: 'Domiciliado' }],
+      special: [{ key: 'AGREGADORA', label: 'Agregadora' }],
+    },
+  } as CampaignV2OptionsResponse;
+  const state = {
+    source: 'ACTIVE_MEMBERS' as const, audienceFamilies: ['DOMICILIADO'] as CampaignV2AudienceFamily[],
+    commercialSegments: ['AGREGADORA'], tariffKeys: ['GYMPASS'],
+    expirationDateFrom: '', expirationDateTo: '',
+  };
+  const request = buildCampaignV2AudienceRequest(state, options);
+  assert.deepEqual(request, { source: 'ACTIVE_MEMBERS', commercial_segments: ['AGREGADORA'], tariff_keys: ['GYMPASS'] });
+  assert.equal(isCampaignV2AudienceValid(state, options), true);
+  assert.equal(isCampaignV2AudienceValid({ ...state, commercialSegments: [] }, options), false);
+  const frozen = buildCampaignV2FreezeRequest(request, 'Agregadoras', 'NEW_SALE', 'a'.repeat(64));
+  assert.deepEqual(frozen.commercial_segments, ['AGREGADORA']);
+  assert.deepEqual(frozen.tariff_keys, ['GYMPASS']);
+  const root = path.join(process.cwd(), 'src/app/marketing-campaign-v2');
+  const page = fs.readFileSync(path.join(root, 'marketing-campaign-v2-page.component.ts'), 'utf8');
+  assert.ok(page.includes('this.selectedSegments = this.membershipSegments.map'));
+});

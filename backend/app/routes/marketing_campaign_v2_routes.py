@@ -276,6 +276,19 @@ class MarketingCampaignV2RouteValidationError(ValueError):
     pass
 
 
+@marketing_campaign_v2_bp.get("/campaigns-v2/commercial-tariffs")
+@jwt_required()
+def campaign_v2_commercial_tariffs_endpoint():
+    try:
+        _, access = _resolve_campaign_v2_request()
+        _campaign_v2_allowed_sucursal_keys(access)
+        return jsonify({"tariffs": audience.commercial_tariff_options(session=db.session)})
+    except MarketingAuthorizationError as exc:
+        return _error(str(exc), 403)
+    except Exception:
+        return _error("Falló la consulta del catálogo comercial.", 500)
+
+
 @marketing_campaign_v2_bp.get("/campaigns-v2/options")
 @jwt_required()
 def campaign_v2_options_endpoint():
@@ -311,6 +324,10 @@ def campaign_v2_options_endpoint():
                 "selectable_audience_families": list(
                     audience.SELECTABLE_AUDIENCE_FAMILIES
                 ),
+                "commercial_segments": {
+                    "memberships": [{"key": key, "label": label} for key, label in audience.COMMERCIAL_MEMBERSHIP_SEGMENTS.items()],
+                    "special": [{"key": key, "label": label} for key, label in audience.COMMERCIAL_SPECIAL_SEGMENTS.items()],
+                },
                 "non_selectable_classifications": [
                     "MES",
                     "OUT_OF_SEGMENT",
@@ -491,6 +508,8 @@ def campaign_v2_preview_endpoint():
             {
                 "source",
                 "audience_families",
+                "commercial_segments",
+                "tariff_keys",
                 "expiration_date_from",
                 "expiration_date_to",
                 "adeudo_min",
@@ -508,6 +527,8 @@ def campaign_v2_preview_endpoint():
         result = build_campaign_v2_freeze_preview(
             source=payload.get("source"),
             audience_families=payload.get("audience_families"),
+            commercial_segments=payload.get("commercial_segments"),
+            tariff_keys=payload.get("tariff_keys"),
             allowed_sucursal_keys=_campaign_v2_allowed_sucursal_keys(access),
             expiration_date_from=payload.get("expiration_date_from"),
             expiration_date_to=payload.get("expiration_date_to"),
@@ -540,6 +561,8 @@ def campaign_v2_preview_detail_endpoint():
             {
                 "source",
                 "audience_families",
+                "commercial_segments",
+                "tariff_keys",
                 "expiration_date_from",
                 "expiration_date_to",
                 "adeudo_min",
@@ -561,6 +584,8 @@ def campaign_v2_preview_detail_endpoint():
         result = audience.build_campaign_v2_audience_preview_detail(
             source=payload.get("source"),
             audience_families=payload.get("audience_families"),
+            commercial_segments=payload.get("commercial_segments"),
+            tariff_keys=payload.get("tariff_keys"),
             allowed_sucursal_keys=_campaign_v2_allowed_sucursal_keys(access),
             bucket=payload.get("bucket"),
             audience_family=payload.get("audience_family"),
@@ -601,6 +626,8 @@ def freeze_campaign_v2_endpoint():
                 "purpose",
                 "source",
                 "audience_families",
+                "commercial_segments",
+                "tariff_keys",
                 "expiration_date_from",
                 "expiration_date_to",
                 "adeudo_min",
@@ -621,6 +648,8 @@ def freeze_campaign_v2_endpoint():
             purpose=payload.get("purpose"),
             source=payload.get("source"),
             audience_families=payload.get("audience_families"),
+            commercial_segments=payload.get("commercial_segments"),
+            tariff_keys=payload.get("tariff_keys"),
             allowed_sucursal_keys=_campaign_v2_allowed_sucursal_keys(access),
             expected_preview_fingerprint=payload.get("expected_preview_fingerprint"),
             created_by_user_id=int(user.id),
