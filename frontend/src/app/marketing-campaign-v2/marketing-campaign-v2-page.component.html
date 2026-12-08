@@ -205,11 +205,37 @@
                 <span>Selecciona una o más.</span>
               </div>
               <div class="compact-actions">
-                <button mat-button type="button" (click)="selectAllFamilies()">Seleccionar todas</button>
+                <button *ngIf="options.commercial_segments; else legacySelectAll" mat-button type="button" (click)="selectMembershipSegments()">Seleccionar membresías</button>
+                <ng-template #legacySelectAll><button mat-button type="button" (click)="selectAllFamilies()">Seleccionar todas</button></ng-template>
                 <button mat-button type="button" (click)="clearFamilies()">Limpiar</button>
               </div>
             </div>
 
+            <ng-container *ngIf="options.commercial_segments; else legacyFamilies">
+              <h4>Membresías</h4>
+              <div class="family-options">
+                <mat-checkbox *ngFor="let segment of membershipSegments" class="family-choice"
+                  [class.selected]="selectedSegments.includes(segment.key)" [checked]="selectedSegments.includes(segment.key)"
+                  (change)="setSegmentSelected(segment.key, $event)">{{ segment.label }}</mat-checkbox>
+              </div>
+              <h4>Segmentos especiales</h4>
+              <p class="muted">Selección explícita; no se incluyen al seleccionar membresías.</p>
+              <div class="family-options">
+                <mat-checkbox *ngFor="let segment of specialSegments" class="family-choice"
+                  [class.selected]="selectedSegments.includes(segment.key)" [checked]="selectedSegments.includes(segment.key)"
+                  (change)="setSegmentSelected(segment.key, $event)">{{ segment.label }}</mat-checkbox>
+              </div>
+              <mat-form-field appearance="outline" class="commercial-tariff-filter">
+                <mat-label>Tarifas específicas (opcional)</mat-label>
+                <mat-select multiple [value]="selectedTariffKeys" [disabled]="loadingCommercialTariffs || !selectedSegments.length"
+                  (selectionChange)="setSelectedTariffKeys($event.value)">
+                  <mat-option *ngFor="let tariff of visibleCommercialTariffs" [value]="tariff.tariff_key">{{ tariff.tariff_key }}</mat-option>
+                </mat-select>
+                <mat-hint>Sin tarifas específicas se incluyen todas las del segmento seleccionado.</mat-hint>
+              </mat-form-field>
+              <p *ngIf="commercialTariffError" class="muted">{{ commercialTariffError }} <button mat-button type="button" (click)="loadCommercialTariffs()">Reintentar</button></p>
+            </ng-container>
+            <ng-template #legacyFamilies>
             <div class="family-options">
               <mat-checkbox
                 *ngFor="let family of options.selectable_audience_families"
@@ -219,6 +245,7 @@
                 (change)="setFamilySelected(family, $event)"
               >{{ familyLabel(family) }}</mat-checkbox>
             </div>
+            </ng-template>
           </ng-container>
 
           <section class="history-builder" aria-labelledby="campaign-v2-history-filter">
@@ -481,6 +508,11 @@
         <div class="preview-columns">
           <div class="composition-panel" *ngIf="preview.source !== 'FUNNEL_PORTFOLIO'">
             <h4>Composición por tarifa</h4>
+            <ng-container *ngIf="preview.segment_counts">
+              <div class="composition-row static" *ngFor="let segment of membershipSegments"><span>{{ segment.label }}</span><strong>{{ segmentCount(segment.key) | number }}</strong></div>
+              <div class="composition-row static" *ngFor="let segment of specialSegments"><span>{{ segment.label }}</span><strong>{{ segmentCount(segment.key) | number }}</strong></div>
+              <h4>Agrupación histórica (detalle)</h4>
+            </ng-container>
             <button class="composition-row" type="button" *ngFor="let family of observedFamilies" (click)="openFamily(family)" [disabled]="familyCount(family) <= 0">
               <span>{{ familyLabel(family) }}</span><strong>{{ familyCount(family) | number }}</strong>
             </button>
