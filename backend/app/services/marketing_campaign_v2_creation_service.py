@@ -278,8 +278,8 @@ def _rebuild_plan(
         return audience._build_campaign_v2_audience_plan(
             source=source,
             audience_families=audience_families,
-        commercial_segments=commercial_segments,
-        tariff_keys=tariff_keys,
+            commercial_segments=commercial_segments,
+            tariff_keys=tariff_keys,
             allowed_sucursal_keys=allowed_sucursal_keys,
             expiration_date_from=expiration_date_from,
             expiration_date_to=expiration_date_to,
@@ -335,6 +335,8 @@ def _preview_summary(preview: dict[str, Any]) -> dict[str, Any]:
         "duplicate_count",
         "unique_recipient_count",
     ]
+    if "segment_counts" in preview:
+        keys.append("segment_counts")
     if preview.get("source") == audience.SOURCE_FUNNEL_PORTFOLIO:
         keys.extend(
             [
