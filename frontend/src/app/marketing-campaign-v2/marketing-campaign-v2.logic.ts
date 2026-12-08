@@ -25,6 +25,8 @@ import {
 export interface CampaignV2AudienceState {
   source: CampaignV2Source;
   audienceFamilies: CampaignV2AudienceFamily[];
+  commercialSegments?: string[];
+  tariffKeys?: string[];
   expirationDateFrom: string;
   expirationDateTo: string;
   adeudoMin?: string;
@@ -121,7 +123,12 @@ export function buildCampaignV2AudienceRequest(
   };
 
   if (campaignV2FilterApplies(options, state.source, 'audience_families')) {
-    base.audience_families = [...state.audienceFamilies];
+    if (options?.commercial_segments && state.commercialSegments !== undefined) {
+      base.commercial_segments = [...state.commercialSegments];
+      if (state.tariffKeys?.length) { base.tariff_keys = [...state.tariffKeys]; }
+    } else {
+      base.audience_families = [...state.audienceFamilies];
+    }
   }
   if (campaignV2FilterApplies(options, state.source, 'expiration_date_from')) {
     base.expiration_date_from = state.expirationDateFrom;
@@ -228,7 +235,8 @@ export function isCampaignV2AudienceValid(
 
   if (
     campaignV2FilterApplies(options, state.source, 'audience_families')
-    && !state.audienceFamilies.length
+    && !(options?.commercial_segments && state.commercialSegments !== undefined
+      ? state.commercialSegments.length : state.audienceFamilies.length)
   ) {
     return false;
   }
