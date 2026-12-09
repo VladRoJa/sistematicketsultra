@@ -5,6 +5,10 @@
 # -------------------------------------------------------------------------------
 
 from .automation_control import SystemWorkerHeartbeatORM, GascaSmsHealthPulseORM
+from .track_equivalent_config import (
+    TrackEquivalentStateORM, TrackEquivalentAuditORM, TrackEquivalentCategoryORM,
+    TrackEquivalentFactorORM, TrackEquivalentAssignmentORM, TrackEquivalentOperatingMonthORM,
+)
 from .ticket_model import Ticket
 from .ticket_sucursal_alcance import TicketSucursalAlcanceORM
 from .ticket_attachment import TicketAttachmentORM

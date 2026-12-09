@@ -7,6 +7,10 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+from flask import current_app, has_app_context
+from sqlalchemy import func
+
+from app.warehouse.services.track_equivalent_config_service import enabled, load_config, resolve_factor, presented
 
 from app.models.warehouse import (
     IngresosTotalpassSnapshotORM,
@@ -97,6 +101,9 @@ def socios_equivalentes_por_fecha(track_date: date) -> dict:
     En meses anteriores a abril 2026 Wellhub sigue disponible, pero
     TotalPass no se infiere con un tabulador posterior.
     """
+    if enabled():
+        bundle = load_equivalent_sources(track_date.replace(day=1), track_date)
+        return project_equivalents(bundle, load_config(), track_date)
     wellhub = _snapshots_in_month(IngresosWellhubSnapshotORM, track_date)
     totalpass_historico = track_date < TOTALPASS_TARIFF_START
     totalpass = (
@@ -169,3 +176,97 @@ def add_equivalentes_to_mart_rows(serialized_rows: list[dict], report: dict) -> 
             "socios_totales_eq": float(total) if total is not None else None,
             "ocupacion_total_eq": float(ocupacion) if ocupacion is not None else None,
         })
+        if enabled():
+            compatible = row.get("source_business_date_desempeno") == report.get("fecha_corte")
+            if not compatible:
+                total = ocupacion = None
+                row["socios_totales_eq"] = row["ocupacion_total_eq"] = None
+            row["equivalentes_presentados"] = {
+                "socios_wellhub_eq": presented(wh), "socios_totalpass_eq": presented(tp),
+                "socios_agregadoras_eq": presented(agg), "socios_totales_eq": presented(total),
+            }
+            row["equivalentes_decimales"] = {
+                "socios_wellhub_eq": str(wh) if wh is not None else None,
+                "socios_totalpass_eq": str(tp) if tp is not None else None,
+                "socios_agregadoras_eq": str(agg) if agg is not None else None,
+                "socios_totales_eq": str(total) if total is not None else None,
+            }
+
+
+def load_equivalent_sources(start_date, end_date):
+    """One common MTD snapshot per month; aggregate visits in SQL, never per visitor."""
+    bundle = {"warnings": []}
+    providers = (
+        ("wellhub", IngresosWellhubSnapshotORM, IngresosWellhubSnapshotRowORM, IngresosWellhubSnapshotRowORM.total_checkins_mtd),
+        ("totalpass", IngresosTotalpassSnapshotORM, IngresosTotalpassSnapshotRowORM, IngresosTotalpassSnapshotRowORM.usage_count),
+    )
+    for provider, model, _, _ in providers:
+        snapshots = model.query.with_entities(model.id, model.business_date).filter(
+            model.business_date >= start_date, model.business_date <= end_date,
+            model.snapshot_kind == "daily", model.is_canonical.is_(True), model.row_count_valid > 0,
+        ).order_by(model.business_date, model.id.desc()).all()
+        by_date = {}
+        for snapshot in snapshots:
+            if snapshot.business_date in by_date:
+                bundle["warnings"].append(dict(code="duplicate_canonical", provider=provider, business_date=snapshot.business_date.isoformat()))
+                if has_app_context():
+                    current_app.logger.warning("Track: duplicate canonical %s on %s", provider, snapshot.business_date)
+            else:
+                by_date[snapshot.business_date] = snapshot
+        bundle[provider] = dict(snapshots=by_date, visits={})
+    common = set(bundle["wellhub"]["snapshots"]) & set(bundle["totalpass"]["snapshots"])
+    by_month = {}
+    for day in sorted(common):
+        by_month[(day.year, day.month)] = day
+    cutoffs = set(by_month.values())
+    for provider, _, row_model, column in providers:
+        snapshots = {d: s for d, s in bundle[provider]["snapshots"].items() if d in cutoffs}
+        ids = [s.id for s in snapshots.values()]
+        visits = {sid: {} for sid in ids}
+        # A NULL or negative input invalidates the branch aggregate. TotalPass
+        # supplies exactly one row per snapshot/branch; duplicates are invalid.
+        rows = row_model.query.with_entities(
+            row_model.snapshot_id, row_model.sucursal_canon,
+            func.count(), func.count(column), func.min(column), func.sum(column),
+        ).filter(row_model.snapshot_id.in_(ids)).group_by(
+            row_model.snapshot_id, row_model.sucursal_canon,
+        ).all() if ids else []
+        for sid, branch, total_rows, valid_rows, minimum, total in rows:
+            value = None
+            if total_rows == valid_rows and minimum is not None and minimum >= 0 and (provider != "totalpass" or total_rows == 1):
+                value = Decimal(str(total))
+                if not value.is_finite() or value != value.to_integral_value():
+                    value = None
+            visits[sid][branch] = value
+        bundle[provider] = dict(snapshots=snapshots, visits=visits)
+    return bundle
+
+
+def project_equivalents(bundle, config, track_date):
+    """Common accumulated snapshot and shared temporal resolver, unrounded."""
+    month_start = track_date.replace(day=1)
+    dates = {d for d in bundle["wellhub"]["snapshots"] if month_start <= d <= track_date} & set(bundle["totalpass"]["snapshots"])
+    if not dates:
+        return dict(estado="sin_corte", fecha_corte=None, snapshot_id_wellhub=None,
+                    snapshot_id_totalpass=None, por_sucursal={}, config_version=config["version"])
+    cutoff = max(dates)
+    wh, tp = (bundle[p]["snapshots"][cutoff] for p in ("wellhub", "totalpass"))
+    visits = {p: bundle[p]["visits"][s.id] for p, s in (("wellhub", wh), ("totalpass", tp))}
+    per_branch = {}
+    for branch in visits["wellhub"].keys() | visits["totalpass"].keys():
+        values, rules = {}, {}
+        for provider in ("wellhub", "totalpass"):
+            rule = resolve_factor(config, branch, provider, cutoff)
+            count = visits[provider].get(branch)
+            rules[provider] = dict(rule, divisor=str(rule["divisor"])) if rule else None
+            values[provider] = count / rule["divisor"] if count is not None and rule else None
+        complete = all(v is not None for v in values.values())
+        per_branch[branch] = dict(
+            socios_wellhub_eq=values["wellhub"], socios_totalpass_eq=values["totalpass"],
+            socios_agregadoras_eq=sum(values.values(), Decimal(0)) if complete else None,
+            estado="sin_configuracion" if any(r is None for r in rules.values()) else "completo" if complete else "parcial" if any(v is not None for v in values.values()) else "sin_datos",
+            reglas=rules, estimado=any(r and r["estimated"] for r in rules.values()),
+        )
+    return dict(estado="completo" if per_branch and all(r["estado"] == "completo" for r in per_branch.values()) else "parcial",
+                fecha_corte=cutoff.isoformat(), snapshot_id_wellhub=wh.id, snapshot_id_totalpass=tp.id,
+                config_version=config["version"], por_sucursal=per_branch)

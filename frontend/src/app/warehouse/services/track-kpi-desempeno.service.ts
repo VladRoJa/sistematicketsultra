@@ -16,6 +16,7 @@ export type KpiDesempenoDisplayGranularity =
   | KpiDesempenoHistoryGranularity;
 
 export interface KpiDesempenoMonthlyReportParams {
+  sociosMetric?: 'ultra' | 'agregadoras' | 'totales';
   targetMonth: string;
   startMonth?: string;
   historyGranularity?: KpiDesempenoDisplayGranularity;
@@ -184,6 +185,11 @@ export interface KpiDesempenoHistoricalBranchSeriesSection extends KpiDesempenoB
   data: KpiDesempenoWeeklyRow[];
 }
 export interface KpiDesempenoYearOverlayMonth {
+  estado?: string;
+  estimado?: boolean;
+  config_version?: number;
+  metrics?: Record<string, number | null>;
+  coverage?: { observed: number; expected: number; closed: boolean };
   month: number;
   label: string;
   socios_activos_cierre_mes: number | null;
@@ -197,6 +203,7 @@ export interface KpiDesempenoYearOverlaySeries {
 }
 
 export interface KpiDesempenoYearOverlayCoverage {
+  partial_snapshots_count?: number;
   expected_snapshots_count: number;
   resolved_snapshots_count: number;
 }
@@ -265,10 +272,34 @@ export class TrackKpiDesempenoService {
 
   constructor(private readonly http: HttpClient) {}
 
+  getEquivalentCapabilities(): Observable<{ enabled: boolean; can_configure: boolean }> {
+    return this.http.get<{ enabled: boolean; can_configure: boolean }>(`${environment.apiUrl}/track/equivalent-factors/capabilities`);
+  }
+
+  getFactorConfiguration(): Observable<EquivalentConfiguration> {
+    return this.http.get<EquivalentConfiguration>(`${environment.apiUrl}/track/equivalent-factors/config`);
+  }
+
+  getFactorAudit(before?: number): Observable<EquivalentAuditPage> {
+    const params = before === undefined ? {} : { before: String(before) };
+    return this.http.get<EquivalentAuditPage>(`${environment.apiUrl}/track/equivalent-factors/audit`, { params });
+  }
+
+  previewFactorChange(change: EquivalentChange): Observable<EquivalentPreview> {
+    return this.http.post<EquivalentPreview>(`${environment.apiUrl}/track/equivalent-factors/preview`, change);
+  }
+
+  confirmFactorChange(token: string): Observable<{ version: number }> {
+    return this.http.post<{ version: number }>(`${environment.apiUrl}/track/equivalent-factors/confirm`, { token, confirmed: true });
+  }
+
   getMonthlyReport(
     params: KpiDesempenoMonthlyReportParams,
   ): Observable<KpiDesempenoMonthlyReportResponse> {
     let httpParams = new HttpParams().set('target_month', params.targetMonth);
+    if (params.sociosMetric) {
+      httpParams = httpParams.set('socios_metric', params.sociosMetric);
+    }
 
     if (params.includeCurrentMonth) {
       httpParams = httpParams.set('include_current_month', 'true');
@@ -292,6 +323,35 @@ export class TrackKpiDesempenoService {
       },
     );
   }
+}
+
+export interface EquivalentCategory { id: number; provider: string; key: string; name: string; active: boolean; estimated: boolean; }
+export interface EquivalentFactor { category_id: number; effective_from: string; version: number; divisor: string; }
+export interface EquivalentAssignment { branch: string; provider: string; category_id: number; effective_from: string; version: number; }
+export interface EquivalentConfiguration {
+  version: number;
+  categories: EquivalentCategory[];
+  factors: EquivalentFactor[];
+  assignments: EquivalentAssignment[];
+  branches: Array<{ canon: string; label: string }>;
+}
+export type EquivalentChange =
+  | { operation: 'category_create'; provider: string; key: string; name: string; reason: string }
+  | { operation: 'category_update'; category_id: number; name: string; active: boolean; reason: string }
+  | { operation: 'factor'; category_id: number; divisor: string; effective_from: string; reason: string }
+  | { operation: 'assignment'; category_id: number; branches: string[]; effective_from: string; reason: string };
+export interface EquivalentImpactExample {
+  branch: string; before: Record<string, number | null>; after: Record<string, number | null>;
+  estado: string; estimado: boolean;
+}
+export interface EquivalentPreview {
+  version: number; token: string; change: EquivalentChange;
+  before: EquivalentConfiguration; after: EquivalentConfiguration;
+  impact: { affected_branches: string[]; periods: Array<{ period: string; sources: { fecha_corte: string | null }; examples: EquivalentImpactExample[]; missing_branches: string[] }> };
+}
+export interface EquivalentAuditPage {
+  items: Array<{ version: number; actor_id: number | null; created_at: string; operation: string; reason: string; before: unknown; after: unknown }>;
+  next_before: number | null;
 }
 
 

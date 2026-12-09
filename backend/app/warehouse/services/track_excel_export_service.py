@@ -649,6 +649,46 @@ def _write_equivalencias_track(
     worksheet.merge_cells("BC1:BG1")
     worksheet["BC1"] = message
 
+    if report.get("config_version") is not None:
+        # Final displayed counts use the shared half-down rule, while the
+        # equivalent totals and occupation are computed from original decimals.
+        from app.warehouse.services.track_equivalent_config_service import presented
+
+        def raw_values(members):
+            result = []
+            for member in members:
+                values = per_branch.get(_normalize_branch_key(getattr(member, "sucursal_canon", "")), {})
+                wh, tp = (values.get(key) for key in ("socios_wellhub_eq", "socios_totalpass_eq"))
+                wh = Decimal(str(wh)) if wh is not None else None
+                tp = Decimal(str(tp)) if tp is not None else None
+                agg = wh + tp if wh is not None and tp is not None else None
+                ultra = getattr(member, "usuarios_activos_actual", None)
+                source = getattr(member, "source_business_date_desempeno", None)
+                total = Decimal(str(ultra)) + agg if ultra is not None and agg is not None and str(source) == cutoff else None
+                m2 = getattr(member, "m2_sin_circulaciones", None)
+                result.append((wh, tp, agg, total, Decimal(str(m2)) if m2 is not None else None))
+            return result
+
+        def complete_sum(rows, index):
+            return sum((r[index] for r in rows), Decimal(0)) if rows and all(r[index] is not None for r in rows) else None
+
+        def write(idx, values):
+            for col, value in zip(("BC", "BD", "BE", "BF"), values[:4]):
+                worksheet[f"{col}{idx}"] = presented(value)
+            total, m2 = values[3:]
+            worksheet[f"BG{idx}"] = float(total / m2) if total is not None and m2 is not None and m2 > 0 else None
+
+        all_values = []
+        for start, subtotal, members in ((base_start_row, base_totals_row, base_rows),
+                                         (new_start_row, new_totals_row, new_rows)):
+            values = raw_values(members)
+            all_values.extend(values)
+            for idx, value in enumerate(values, start=start):
+                write(idx, value)
+            write(subtotal, tuple(complete_sum(values, i) for i in range(5)))
+        write(general_totals_row, tuple(complete_sum(all_values, i) for i in range(5)))
+        return
+
     for start_row, members in ((base_start_row, base_rows), (new_start_row, new_rows)):
         for row_idx, mart_row in enumerate(members, start=start_row):
             branch = _normalize_branch_key(getattr(mart_row, "sucursal_canon", ""))

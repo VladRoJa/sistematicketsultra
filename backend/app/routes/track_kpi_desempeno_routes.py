@@ -43,6 +43,16 @@ def get_kpi_desempeno_monthly_report_endpoint():
     """
     try:
         _require_track_read_role()
+        from app.warehouse.services.track_equivalent_config_service import enabled
+        from app.warehouse.services.track_equivalent_access_service import current_track_user, authorized_catalog
+        metric = request.args.get("socios_metric", "totales" if enabled() else "ultra")
+        if metric not in {"ultra", "agregadoras", "totales"}:
+            raise KpiDesempenoQueryServiceError("Modalidad de socios inválida.")
+        if metric != "ultra" and not enabled():
+            return jsonify(status="error", message="Funcionalidad desactivada."), 404
+        overlay_options = {}
+        if enabled():
+            overlay_options = dict(metric=metric, authorized_branches=authorized_catalog(current_track_user()))
 
         target_month = (
             request.args.get("target_month")
@@ -66,6 +76,7 @@ def get_kpi_desempeno_monthly_report_endpoint():
         )
 
         monthly_branch_year_overlay_section = build_monthly_branch_year_overlay_section(
+            **overlay_options,
             start_year=2023,
             end_month=target_month,
             current_business_date=(

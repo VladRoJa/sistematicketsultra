@@ -330,12 +330,18 @@
     </section>
 
     <section
-      *ngIf="yearOverlayCharts.length"
+      *ngIf="yearOverlayCharts.length || equivalentsEnabled"
       class="content-card year-overlay-card"
     >
       <div class="section-heading year-overlay-heading">
         <div>
           <h2>{{ monthlyBranchYearOverlaySection?.title }}</h2>
+          <label *ngIf="equivalentsEnabled" for="sociosMetric">Modalidad
+            <select id="sociosMetric" [(ngModel)]="sociosMetric" (ngModelChange)="loadReport()" [disabled]="loading">
+              <option *ngFor="let option of sociosMetricOptions" [ngValue]="option.value">{{ option.label }}</option>
+            </select>
+          </label>
+          <button *ngIf="canConfigureFactors" type="button" class="primary-button" (click)="showFactorConfiguration = true">Configurar factores</button>
           <p>
             Años superpuestos por sucursal. Los cierres mensuales se mantienen
             históricos; la línea punteada del mes en curso muestra el corte provisional.
@@ -356,9 +362,12 @@
             /
             {{ monthlyBranchYearOverlaySection?.coverage?.expected_snapshots_count }}
           </strong>
-          <small>snapshots mensuales</small>
+          <small>cierres mensuales completos</small>
+          <small *ngIf="monthlyBranchYearOverlaySection?.coverage?.partial_snapshots_count">{{ monthlyBranchYearOverlaySection?.coverage?.partial_snapshots_count }} cortes parciales</small>
         </div>
       </div>
+
+      <app-track-equivalent-config *ngIf="showFactorConfiguration" (closed)="showFactorConfiguration = false" (saved)="loadReport()"></app-track-equivalent-config>
 
       <div class="year-overlay-legend">
         <button
@@ -384,7 +393,7 @@
           </div>
 
           <div class="year-overlay-active-total">
-            <span>Socios activos</span>
+            <span>{{ sociosMetricLabel }}</span>
             <strong>{{ formatOptionalNumber(selectedYearOverlayLatestPoint?.value) }}</strong>
             <small *ngIf="selectedYearOverlayLatestPoint as point">
               {{ point.activeTotalLabel }}
@@ -506,25 +515,25 @@
 
           <g class="year-overlay-lines">
             <g *ngFor="let serie of selectedChart.series">
-              <polyline
+              <path
                 class="year-overlay-hitline"
-                [attr.points]="serie.detailPolylinePoints"
+                [attr.d]="serie.detailPolylinePoints"
                 (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
-              ></polyline>
+              ></path>
 
-              <polyline
+              <path
                 [attr.class]="serie.className"
-                [attr.points]="serie.detailPolylinePoints"
+                [attr.d]="serie.detailPolylinePoints"
                 [style.stroke]="serie.color"
                 (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
-              ></polyline>
-              <polyline
+              ></path>
+              <path
                 *ngIf="serie.detailProvisionalPolylinePoints"
                 [attr.class]="serie.className + ' provisional'"
-                [attr.points]="serie.detailProvisionalPolylinePoints"
+                [attr.d]="serie.detailProvisionalPolylinePoints"
                 [style.stroke]="serie.color"
                 (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
-              ></polyline>
+              ></path>
             </g>
           </g>
 
@@ -605,25 +614,25 @@
 
             <g class="year-overlay-lines">
               <g *ngFor="let serie of chart.series">
-                <polyline
+                <path
                   class="year-overlay-hitline"
-                  [attr.points]="serie.polylinePoints"
+                  [attr.d]="serie.polylinePoints"
                   (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
-                ></polyline>
+                ></path>
 
-                <polyline
+                <path
                   [attr.class]="serie.className"
-                  [attr.points]="serie.polylinePoints"
+                  [attr.d]="serie.polylinePoints"
                   [style.stroke]="serie.color"
                   (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
-                ></polyline>
-              <polyline
+                ></path>
+              <path
                 *ngIf="serie.provisionalPolylinePoints"
                 [attr.class]="serie.className + ' provisional'"
-                [attr.points]="serie.provisionalPolylinePoints"
+                [attr.d]="serie.provisionalPolylinePoints"
                 [style.stroke]="serie.color"
                 (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
-              ></polyline>
+              ></path>
               </g>
             </g>
 

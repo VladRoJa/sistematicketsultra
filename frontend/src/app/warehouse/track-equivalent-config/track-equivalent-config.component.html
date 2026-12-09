@@ -1,0 +1,40 @@
+<section aria-label="Configuración de factores" class="factor-panel">
+  <header><h3>Configurar factores · versión {{ config?.version }}</h3><button mat-button type="button" (click)="closed.emit()" [disabled]="busy">Cerrar</button></header>
+  <p>Las vigencias inician el primer día del mes. Históricos estimados y clasificaciones pendientes no acreditan un plan comercial.</p>
+  <p *ngIf="error" role="alert">{{ error }}</p>
+  <div class="factor-fields" *ngIf="config">
+    <label>Operación<select [(ngModel)]="operation" (ngModelChange)="invalidate()" [disabled]="busy"><option value="factor">Nueva vigencia / revisión de divisor</option><option value="assignment">Asignar sucursales</option><option value="category_create">Crear categoría</option><option value="category_update">Editar / desactivar categoría</option></select></label>
+    <label *ngIf="operation !== 'category_create'">Categoría<select [(ngModel)]="categoryId" (ngModelChange)="categoryChanged()" [disabled]="busy"><option [ngValue]="null">Seleccionar</option><option *ngFor="let c of config.categories" [ngValue]="c.id">{{ c.provider }} · {{ c.name }} · {{ c.active ? 'Activa' : 'Inactiva' }}</option></select></label>
+    <ng-container *ngIf="operation === 'category_create'">
+      <label>Agregadora<select [(ngModel)]="provider" (ngModelChange)="invalidate()" [disabled]="busy"><option value="wellhub">Wellhub</option><option value="totalpass">TotalPass</option></select></label>
+      <label>Clave estable<input [(ngModel)]="key" (ngModelChange)="invalidate()" maxlength="64" [disabled]="busy"></label>
+    </ng-container>
+    <label *ngIf="operation === 'category_create' || operation === 'category_update'">Nombre<input [(ngModel)]="name" (ngModelChange)="invalidate()" maxlength="120" [disabled]="busy"></label>
+    <label *ngIf="operation === 'category_update'"><input type="checkbox" [(ngModel)]="active" (ngModelChange)="invalidate()" [disabled]="busy"> Activa para nuevas asignaciones</label>
+    <label *ngIf="operation === 'factor'">Divisor<input type="number" min="0.0001" max="99999999.9999" step="0.0001" [(ngModel)]="divisor" (ngModelChange)="invalidate()" [disabled]="busy"></label>
+    <label *ngIf="operation === 'factor' || operation === 'assignment'">Mes de inicio<input type="month" min="2025-01" [(ngModel)]="effectiveMonth" (ngModelChange)="invalidate()" [disabled]="busy"></label>
+    <label *ngIf="operation === 'assignment'">Sucursales (selección múltiple)<select multiple size="8" [(ngModel)]="branches" (ngModelChange)="invalidate()" [disabled]="busy"><option *ngFor="let b of config.branches" [ngValue]="b.canon">{{ b.label }}</option></select></label>
+    <label>Motivo<textarea [(ngModel)]="reason" (ngModelChange)="invalidate()" maxlength="2000" [disabled]="busy"></textarea></label>
+  </div>
+  <button mat-stroked-button type="button" (click)="previewChange()" [disabled]="!valid || busy">Previsualizar cambio</button>
+  <section *ngIf="preview" aria-label="Vista previa">
+    <h4>Vista previa · base {{ preview.version }}</h4>
+    <p>Alcance y vigencia propuestos: {{ preview.change | json }}</p>
+    <p>Sucursales afectadas: {{ preview.impact.affected_branches.join(', ') }}</p>
+    <details><summary>Reglas y asignaciones anteriores</summary><pre>{{ preview.before | json }}</pre></details>
+    <details><summary>Reglas y asignaciones propuestas</summary><pre>{{ preview.after | json }}</pre></details>
+    <div class="factor-scroll"><table><thead><tr><th>Periodo / corte</th><th>Sucursal</th><th>Agregadoras anterior → propuesta</th><th>Total anterior → propuesta</th><th>Cobertura</th></tr></thead><tbody>
+      <ng-container *ngFor="let period of preview.impact.periods">
+        <tr *ngFor="let row of period.examples"><td>{{ period.period }} / {{ period.sources.fecha_corte || 'Sin corte' }}</td><td>{{ row.branch }}</td><td>{{ row.before['agregadoras'] ?? '—' }} → {{ row.after['agregadoras'] ?? '—' }}</td><td>{{ row.before['totales'] ?? '—' }} → {{ row.after['totales'] ?? '—' }}</td><td>{{ row.estado }} {{ row.estimado ? '· Histórico estimado' : '' }}</td></tr>
+        <tr *ngIf="period.missing_branches.length"><td>{{ period.period }}</td><td colspan="4">Datos faltantes: {{ period.missing_branches.join(', ') }}</td></tr>
+      </ng-container>
+    </tbody></table></div>
+    <label><input type="checkbox" [(ngModel)]="confirmation" [disabled]="busy"> Confirmo explícitamente el alcance, vigencia e impacto, incluidas las correcciones retroactivas.</label>
+    <button mat-raised-button type="button" (click)="confirm()" [disabled]="!confirmation || busy">Confirmar y guardar</button>
+  </section>
+  <details *ngIf="config"><summary>Historial de factores y asignaciones</summary>
+    <table><thead><tr><th>Categoría</th><th>Inicio</th><th>Divisor</th><th>Revisión</th></tr></thead><tbody><tr *ngFor="let f of config.factors"><td>{{ categoryName(f.category_id) }}</td><td>{{ f.effective_from }}</td><td>{{ f.divisor }}</td><td>{{ f.version }}</td></tr></tbody></table>
+    <div class="factor-scroll"><table><thead><tr><th>Sucursal</th><th>Agregadora</th><th>Categoría</th><th>Inicio</th><th>Revisión</th></tr></thead><tbody><tr *ngFor="let a of config.assignments"><td>{{ a.branch }}</td><td>{{ a.provider }}</td><td>{{ categoryName(a.category_id) }}</td><td>{{ a.effective_from }}</td><td>{{ a.version }}</td></tr></tbody></table></div>
+  </details>
+  <details *ngIf="audit"><summary>Auditoría persistente</summary><article *ngFor="let row of audit.items"><p>Versión {{ row.version }} · actor {{ row.actor_id ?? 'Inicialización' }} · {{ row.created_at }} · {{ row.operation }} · {{ row.reason }}</p><details><summary>Anterior / posterior</summary><pre>{{ row.before | json }}</pre><pre>{{ row.after | json }}</pre></details></article><button mat-button *ngIf="audit.next_before" (click)="moreAudit()">Más cambios</button></details>
+</section>

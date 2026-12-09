@@ -643,6 +643,8 @@ export interface TrackDailyMartRow {
   socios_agregadoras_eq?: number | null;
   socios_totales_eq?: number | null;
   ocupacion_total_eq?: number | null;
+  equivalentes_presentados?: Record<string, number | null>;
+  equivalentes_decimales?: Record<string, string | null>;
   reactivaciones_real_mtd: number | null;
   bajas_reales_mtd: number | null;
   ingreso_real_base_mtd: number | null;

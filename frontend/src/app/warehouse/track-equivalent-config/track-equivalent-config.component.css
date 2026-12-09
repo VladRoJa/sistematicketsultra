@@ -1,0 +1,15 @@
+.factor-panel { border: 1px solid #cbd5e1; padding: 16px; background: #fff; color: #172033; }
+header { display: flex; justify-content: space-between; align-items: center; }
+h3, h4 { margin: 8px 0; }
+.factor-fields { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+input, select, textarea { padding: 6px; border: 1px solid #94a3b8; background: white; color: inherit; }
+input[type=checkbox] { align-self: start; }
+details { margin-top: 12px; }
+summary { cursor: pointer; font-weight: 600; }
+.factor-scroll { overflow: auto; max-height: 320px; margin: 12px 0; }
+table { border-collapse: collapse; width: 100%; font-size: 12px; }
+th, td { text-align: left; padding: 6px; border-bottom: 1px solid #cbd5e1; }
+pre { white-space: pre-wrap; max-height: 240px; overflow: auto; font-size: 11px; }
+[role=alert] { color: #a31c1c; }
+@media (max-width: 640px) { .factor-fields { flex-direction: column; } }

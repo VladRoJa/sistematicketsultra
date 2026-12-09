@@ -22,6 +22,9 @@ def _require_env(name: str) -> str:
 
 
 class Config:
+    TRACK_EQUIVALENT_HISTORY_ENABLED = (
+        os.getenv("TRACK_EQUIVALENT_HISTORY_ENABLED", "false").strip().lower() == "true"
+    )
     # Explicit rollout gate; OFF by default even when background dispatch is configured.
     CAMPAIGN_V2_BACKGROUND_DISPATCH_WORKER_READY = (
         os.getenv("CAMPAIGN_V2_BACKGROUND_DISPATCH_WORKER_READY", "false").strip().lower() == "true"
