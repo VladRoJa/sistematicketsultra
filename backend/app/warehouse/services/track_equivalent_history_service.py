@@ -105,7 +105,24 @@ def period_values(bundle, config, month_end, branches):
     return result, sources
 
 
-def build_equivalent_overlay(*, end_month, current_business_date, branches, metric="totales", config=None, bundle=None):
+def known_closed_totals(values, members):
+    """Sum only evidenced components; absence remains explicit, not zero."""
+    members = sorted(members)
+    components = ("ultra", "wellhub", "totalpass")
+    def known_sum(items):
+        observed = [v for v in items if v is not None]
+        return sum(observed, Decimal(0)) if observed else None
+    raw = {k: known_sum(values[b]["raw"][k] for b in members) for k in components}
+    raw["agregadoras"] = known_sum(raw[k] for k in ("wellhub", "totalpass"))
+    raw["totales"] = None
+    if raw["ultra"] is not None:
+        raw["totales"] = known_sum(raw[k] for k in components)
+    missing = [dict(branch=b, components=[k for k in components if values[b]["raw"][k] is None])
+               for b in members if any(values[b]["raw"][k] is None for k in components)]
+    return raw, missing
+
+
+def build_equivalent_overlay(*, end_month, current_business_date, branches, metric="totales", config=None, bundle=None, period_cache=None):
     from app.warehouse.services.kpi_desempeno_query_service import (
         _ensure_target_month, _month_bounds, _build_empty_year_overlay_series,
         _build_cohort_year_overlay_branch_payload, KPI_DESEMPENO_MONTH_LABELS_ES,
@@ -125,6 +142,10 @@ def build_equivalent_overlay(*, end_month, current_business_date, branches, metr
             end, current_month = current_business_date, first
         else:
             end = min(end, current_business_date)
+    # Both equivalent-member modalities compare closed calendar months only.
+    today = current_business_date or datetime.now(ZoneInfo("America/Tijuana")).date()
+    end = min(end, today.replace(day=1) - timedelta(days=1))
+    current_month = None
     years = list(range(2025, end.year + 1))
     config = config if config is not None else load_config()
     bundle = bundle if bundle is not None else load_history_sources(date(2025, 1, 1), end)
@@ -134,42 +155,62 @@ def build_equivalent_overlay(*, end_month, current_business_date, branches, metr
     cohorts = {}
     for index, definition in enumerate(sorted(get_track_branch_cohort_definitions(), key=lambda d: {"total_ultra": 0, "legacy_21": 1, "new_gyms": 2}[d["key"]])):
         cohorts[definition["key"]] = dict(branch=_build_cohort_year_overlay_branch_payload(cohort_key=definition["key"], label=definition["label"], display_order=index - 3), series=_build_empty_year_overlay_series(years=years))
-    expected = resolved = partial = 0
+    expected = resolved = partial = incomplete_closed = 0
     warnings = list(bundle["warnings"])
     current_snapshot = None
     for first, last in _month_ends(date(2025, 1, 1), end):
         expected += 1
-        values, sources = period_values(bundle, config, last, canons)
+        if period_cache is not None and last in period_cache:
+            values, sources = period_cache[last]
+        else:
+            values, sources = period_values(bundle, config, last, canons)
+            if period_cache is not None:
+                period_cache[last] = values, sources
         is_closed = sources["fecha_corte"] == last.isoformat() and first != current_month and last.day >= 28
         provisional = bool(sources["fecha_corte"]) and not is_closed
         if provisional:
             partial += 1
+        if not is_closed:
+            warnings.append(dict(code="missing_closed_equivalent_month", message=f"Sin corte de cierre de socios {metric}: {first:%Y-%m}."))
+            continue
         if first == current_month and sources["fecha_corte"]:
             current_snapshot = dict(snapshot_id=sources["ultra"], business_date=sources["fecha_corte"], captured_at=sources["captured_at"])
 
-        def point(raw, state, estimated, count, required, rules=None):
+        def point(raw, state, estimated, count, required, rules=None, missing=None):
             valid = raw[metric] is not None
-            return dict(month=first.month, label=KPI_DESEMPENO_MONTH_LABELS_ES[first.month],
+            incomplete = metric == "totales" and bool(missing)
+            payload = dict(month=first.month, label=KPI_DESEMPENO_MONTH_LABELS_ES[first.month],
                         socios_activos_cierre_mes=presented(raw[metric]), metrics={k: presented(v) for k, v in raw.items()},
-                        estado="completo" if valid and is_closed else "parcial" if valid or state == "completo" else state,
+                        estado="cobertura_incompleta" if incomplete and valid else "completo" if valid and is_closed else "parcial" if valid or state == "completo" else state,
                         estimado=estimated, is_provisional=provisional, coverage=dict(observed=count, expected=required, closed=is_closed and valid),
                         config_version=config["version"], reglas=rules or {},
                         source=dict(snapshot_id=sources["ultra"], business_date=sources["fecha_corte"], report_type_key="kpi_desempeno", snapshot_kind="daily", is_canonical=True, captured_at=sources["captured_at"], source_ids=sources) if sources["fecha_corte"] else None)
+            if missing:
+                payload["missing_components"] = missing
+            return payload
         for canon, item in items.items():
             value = values[canon]
-            item["series"][first.year]["months"][first.month - 1] = point(value["raw"], value["estado"], value["estimado"], int(value["raw"][metric] is not None), int(value["estado"] != "no_aplica"), value["reglas"])
+            raw, missing = value["raw"], None
+            if metric == "totales" and value["estado"] != "no_aplica":
+                raw, missing = known_closed_totals(values, {canon})
+            item["series"][first.year]["months"][first.month - 1] = point(raw, value["estado"], value["estimado"], int(value["raw"][metric] is not None), int(value["estado"] != "no_aplica"), value["reglas"], missing)
         applicable = {b for b in canons if values[b]["estado"] != "no_aplica"}
         complete_month = bool(applicable) and all(values[b]["raw"][metric] is not None for b in applicable)
         if complete_month and is_closed:
             resolved += 1
         if not complete_month:
+            if metric == "totales" and is_closed:
+                incomplete_closed += 1
             warnings.append(dict(code="incomplete_equivalent_month", message=f"Cobertura incompleta de {metric}: {first:%Y-%m}."))
         for key, item in cohorts.items():
             members = {b.sucursal_canon for b in branches if b.sucursal_canon in applicable and (key == "total_ultra" or resolve_track_branch_cohort_from_display_order(b.display_order) == key)}
             raw = {k: sum((values[b]["raw"][k] for b in members), Decimal(0)) if members and all(values[b]["raw"][k] is not None for b in members) else None for k in METRICS}
             observed = sum(values[b]["raw"][metric] is not None for b in members)
             state = "no_aplica" if not members else "sin_configuracion" if any(values[b]["estado"] == "sin_configuracion" for b in members) else "parcial" if observed else "sin_datos"
-            item["series"][first.year]["months"][first.month - 1] = point(raw, state, any(values[b]["estimado"] for b in members), observed, len(members))
+            missing = None
+            if metric == "totales":
+                raw, missing = known_closed_totals(values, members)
+            item["series"][first.year]["months"][first.month - 1] = point(raw, state, any(values[b]["estimado"] for b in members), observed, len(members), missing=missing)
     data = list(cohorts.values()) + sorted(items.values(), key=lambda r: r["branch"]["display_order"])
     valid_years = {y for y in years if any(any(p["socios_activos_cierre_mes"] is not None for p in r["series"][y]["months"]) for r in data)}
     for item in data:
@@ -177,7 +218,7 @@ def build_equivalent_overlay(*, end_month, current_business_date, branches, metr
     return dict(key="monthly_branch_year_overlay", title="Comparativo mensual histórico por sucursal", chart_type="small_multiple_line", status="ok" if valid_years else "empty",
                 start_year=2025, end_year=end.year, end_month=normalized, current_month=current_month.strftime("%Y-%m") if current_month else None,
                 current_snapshot=current_snapshot, years=sorted(valid_years), months=[dict(month=m, label=KPI_DESEMPENO_MONTH_LABELS_ES[m]) for m in range(1, 13)],
-                metric=metric, config_version=config["version"], coverage=dict(expected_snapshots_count=expected, resolved_snapshots_count=resolved, partial_snapshots_count=partial), warnings=warnings, data=data)
+                metric=metric, config_version=config["version"], coverage=dict(expected_snapshots_count=expected, resolved_snapshots_count=resolved, partial_snapshots_count=partial, incomplete_closed_snapshots_count=incomplete_closed), warnings=warnings, data=data)
 
 
 def preview_impact(before, after, authorized_branches):
@@ -203,3 +244,84 @@ def preview_impact(before, after, authorized_branches):
     fingerprints = {p: {str(sid): {b: str(v) for b, v in values.items() if b in authorized_branches}
                          for sid, values in bundle[p]["visits"].items()} for p in ("wellhub", "totalpass", "ultra")}
     return dict(affected_branches=sorted(affected), periods=periods, source_values=fingerprints, warnings=bundle["warnings"])
+
+
+def add_legacy_ultra_history(totals, ultra):
+    """Pre-2025 Ultra-only coverage; never imply missing WH/TP equals zero."""
+    from copy import deepcopy
+    from calendar import monthrange
+
+    previous_years = [y for y in ultra["years"] if y < 2025]
+    if not previous_years:
+        return totals
+    source_rows = {r["branch"]["sucursal_canon"]: r for r in ultra["data"]}
+    historical_closed = set()
+    # Legacy consolidated rows store a row count rather than a business date.
+    # Recover the date from the underlying branch points from the same snapshot.
+    source_dates = {}
+    for row in ultra["data"]:
+        if row["branch"].get("is_synthetic"):
+            continue
+        for series in row["series"]:
+            for point in series["months"]:
+                if point["socios_activos_cierre_mes"] is not None:
+                    source_dates.setdefault((series["year"], point["month"]), set()).add(
+                        (point.get("source") or {}).get("business_date"))
+    cutoff_month = date.fromisoformat(ultra["end_month"] + "-01")
+    for target in totals["data"]:
+        source = source_rows.get(target["branch"]["sucursal_canon"])
+        legacy_series = []
+        for year in previous_years:
+            series = next((y for y in source["series"] if y["year"] == year), None) if source else None
+            if series is None:
+                from app.warehouse.services.kpi_desempeno_query_service import _build_empty_year_overlay_series
+                series = _build_empty_year_overlay_series(years=[year])[year]
+            historic = deepcopy(series)
+            for point in historic["months"]:
+                month = point["month"]
+                value = point["socios_activos_cierre_mes"]
+                cutoff = (point.get("source") or {}).get("business_date")
+                last = date(year, month, monthrange(year, month)[1])
+                if last.replace(day=1) > cutoff_month:
+                    point["socios_activos_cierre_mes"] = None
+                    point["source"] = None
+                    continue
+                if ((point.get("source") or {}).get("kind") == "track_branch_cohort_aggregate"
+                        and source_dates.get((year, month)) == {last.isoformat()}):
+                    cutoff = last.isoformat()
+                    point["source"]["business_date"] = cutoff
+                if value is None or cutoff != last.isoformat():
+                    point["socios_activos_cierre_mes"] = None
+                    point["source"] = None
+                    continue
+                historical_closed.add((year, month))
+                point.update(estado="historico_solo_ultra", is_provisional=False,
+                    metrics=dict(ultra=value, wellhub=None, totalpass=None, agregadoras=None, totales=None))
+            legacy_series.append(historic)
+        target["series"] = legacy_series + target["series"]
+    totals["years"] = sorted(set(previous_years) | set(totals["years"]))
+    totals["start_year"] = min(totals["years"])
+    totals["end_year"] = max(totals["years"])
+    totals["status"] = "ok" if historical_closed or totals["status"] == "ok" else "empty"
+    totals["coverage"]["legacy_ultra_only_count"] = len(historical_closed)
+    return totals
+
+
+def build_equivalent_overlay_bundle(*, end_month, current_business_date, branches, ultra):
+    """Share source selection, config and period calculation across modes."""
+    from app.warehouse.services.kpi_desempeno_query_service import _ensure_target_month, _month_bounds
+    year, month, _ = _ensure_target_month(end_month)
+    selected, next_month = _month_bounds(year=year, month=month)
+    end = next_month - timedelta(days=1)
+    if current_business_date:
+        first = current_business_date.replace(day=1)
+        end = current_business_date if selected in {first, (first - timedelta(days=1)).replace(day=1)} else min(end, current_business_date)
+    config = load_config()
+    bundle = load_history_sources(date(2025, 1, 1), end)
+    cache = {}
+    overlays = {"ultra": ultra}
+    for metric in ("agregadoras", "totales"):
+        overlays[metric] = build_equivalent_overlay(end_month=end_month, current_business_date=current_business_date,
+            branches=branches, metric=metric, config=config, bundle=bundle, period_cache=cache)
+    overlays["totales"] = add_legacy_ultra_history(overlays["totales"], ultra)
+    return overlays

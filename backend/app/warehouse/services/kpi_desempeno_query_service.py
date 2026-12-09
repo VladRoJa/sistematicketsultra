@@ -1594,8 +1594,14 @@ def build_monthly_branch_year_overlay_section(
 ) -> dict[str, Any]:
     if metric != "ultra":
         from app.warehouse.services.track_equivalent_history_service import build_equivalent_overlay
-        return build_equivalent_overlay(end_month=end_month, current_business_date=current_business_date,
-                                        branches=authorized_branches, metric=metric)
+        result = build_equivalent_overlay(end_month=end_month, current_business_date=current_business_date,
+                                          branches=authorized_branches, metric=metric)
+        if metric == "totales":
+            from app.warehouse.services.track_equivalent_history_service import add_legacy_ultra_history
+            ultra = build_monthly_branch_year_overlay_section(start_year=start_year, end_month=end_month,
+                current_business_date=current_business_date, authorized_branches=authorized_branches)
+            result = add_legacy_ultra_history(result, ultra)
+        return result
     end_year, end_month_number, normalized_end_month = _ensure_target_month(end_month)
 
     try:
@@ -1637,6 +1643,7 @@ def build_monthly_branch_year_overlay_section(
 
     warnings: list[dict[str, Any]] = []
     data_by_canon: dict[str, dict[str, Any]] = {}
+    allowed_canons = None if authorized_branches is None else {b.sucursal_canon for b in authorized_branches}
     resolved_snapshots_count = 0
     expected_snapshots_count = 0
 
@@ -1711,6 +1718,8 @@ def build_monthly_branch_year_overlay_section(
 
                 if not sucursal_canon or sucursal_canon in duplicate_canons:
                     continue
+                if allowed_canons is not None and sucursal_canon not in allowed_canons:
+                    continue
 
                 branch_catalog = branch_catalog_by_canon.get(sucursal_canon)
 
@@ -1773,7 +1782,8 @@ def build_monthly_branch_year_overlay_section(
             key = item["branch"]["cohort_key"]
             expected = {
                 canon for canon, cohort in expected_lookup.items()
-                if key == TRACK_BRANCH_COHORT_TOTAL_ULTRA or cohort == key
+                if (key == TRACK_BRANCH_COHORT_TOTAL_ULTRA or cohort == key)
+                and (allowed_canons is None or canon in allowed_canons)
             }
             point = item["series"][current_month.year]["months"][current_month.month - 1]
             if not expected or not expected.issubset(current_canons):
@@ -1860,6 +1870,7 @@ def build_historical_branch_series_section(
     start_month: Any,
     end_month: Any,
     granularity: Any = "monthly",
+    capacity_cache=None,
 ) -> dict[str, Any]:
     normalized_granularity = _ensure_history_granularity(granularity)
 
@@ -1929,10 +1940,17 @@ def build_historical_branch_series_section(
             sucursales_canon=sucursales_canon,
         )
 
-        capacity_by_canon = _fetch_branch_capacity_targets_by_canon(
-            sucursales_canon=sucursales_canon,
-            target_month=end_month,
-        )
+        if capacity_cache is None:
+            capacity_by_canon = _fetch_branch_capacity_targets_by_canon(
+                sucursales_canon=sucursales_canon, target_month=end_month)
+        else:
+            missing_canons = sucursales_canon - capacity_cache.keys()
+            if missing_canons:
+                fetched = _fetch_branch_capacity_targets_by_canon(
+                    sucursales_canon=missing_canons, target_month=end_month)
+                capacity_cache.update({canon: fetched.get(canon) for canon in missing_canons})
+            capacity_by_canon = {canon: capacity_cache[canon] for canon in sucursales_canon
+                                 if capacity_cache.get(canon) is not None}
 
         for row in rows:
             sucursal_canon = canon_by_row_id.get(row.id)
@@ -2029,6 +2047,7 @@ def build_weekly_branch_series_section(
     *,
     start_month: Any,
     end_month: Any,
+    capacity_cache=None,
 ) -> dict[str, Any]:
     periods = _iter_continuous_week_ranges(
         start_month=start_month,
@@ -2088,10 +2107,17 @@ def build_weekly_branch_series_section(
             sucursales_canon=sucursales_canon,
         )
 
-        capacity_by_canon = _fetch_branch_capacity_targets_by_canon(
-            sucursales_canon=sucursales_canon,
-            target_month=end_month,
-        )
+        if capacity_cache is None:
+            capacity_by_canon = _fetch_branch_capacity_targets_by_canon(
+                sucursales_canon=sucursales_canon, target_month=end_month)
+        else:
+            missing_canons = sucursales_canon - capacity_cache.keys()
+            if missing_canons:
+                fetched = _fetch_branch_capacity_targets_by_canon(
+                    sucursales_canon=missing_canons, target_month=end_month)
+                capacity_cache.update({canon: fetched.get(canon) for canon in missing_canons})
+            capacity_by_canon = {canon: capacity_cache[canon] for canon in sucursales_canon
+                                 if capacity_cache.get(canon) is not None}
 
         for row in rows:
             sucursal_canon = canon_by_row_id.get(row.id)

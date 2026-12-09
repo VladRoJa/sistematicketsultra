@@ -17,6 +17,7 @@ export type KpiDesempenoDisplayGranularity =
 
 export interface KpiDesempenoMonthlyReportParams {
   sociosMetric?: 'ultra' | 'agregadoras' | 'totales';
+  preloadSocios?: boolean;
   targetMonth: string;
   startMonth?: string;
   historyGranularity?: KpiDesempenoDisplayGranularity;
@@ -186,6 +187,7 @@ export interface KpiDesempenoHistoricalBranchSeriesSection extends KpiDesempenoB
 }
 export interface KpiDesempenoYearOverlayMonth {
   estado?: string;
+  missing_components?: Array<{ branch: string; components: string[] }>;
   estimado?: boolean;
   config_version?: number;
   metrics?: Record<string, number | null>;
@@ -204,6 +206,8 @@ export interface KpiDesempenoYearOverlaySeries {
 
 export interface KpiDesempenoYearOverlayCoverage {
   partial_snapshots_count?: number;
+  legacy_ultra_only_count?: number;
+  incomplete_closed_snapshots_count?: number;
   expected_snapshots_count: number;
   resolved_snapshots_count: number;
 }
@@ -262,6 +266,7 @@ export interface KpiDesempenoMonthlyReportResponse {
   phase: string;
   metadata: KpiDesempenoMetadata;
   sections: KpiDesempenoSection[];
+  monthly_branch_year_overlays?: Record<'ultra' | 'agregadoras' | 'totales', KpiDesempenoMonthlyBranchYearOverlaySection>;
 }
 
 @Injectable({
@@ -301,6 +306,9 @@ export class TrackKpiDesempenoService {
       httpParams = httpParams.set('socios_metric', params.sociosMetric);
     }
 
+    if (params.preloadSocios) {
+      httpParams = httpParams.set('preload_socios', 'true');
+    }
     if (params.includeCurrentMonth) {
       httpParams = httpParams.set('include_current_month', 'true');
     }

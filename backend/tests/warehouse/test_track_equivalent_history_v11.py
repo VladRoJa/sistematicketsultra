@@ -97,14 +97,20 @@ def test_consolidation_uses_original_decimals_and_authorized_members(rules):
     assert not any(r["branch"]["sucursal_canon"] == "B" for r in limited["data"])
 
 
-def test_missing_components_never_become_zero_or_complete_total(rules):
+def test_missing_components_remain_null_and_known_total_is_disclosed(rules):
     bundle = sources()
     del bundle["totalpass"]["visits"][1]["B"]
     result = history.build_equivalent_overlay(end_month="2026-04", current_business_date=None, branches=_branches(), config=rules, bundle=bundle)
-    assert _point(result, "B")["socios_activos_cierre_mes"] is None
+    branch = _point(result, "B")
+    assert branch["socios_activos_cierre_mes"] == 100
+    assert branch["metrics"]["totalpass"] is None
+    assert branch["estado"] == "cobertura_incompleta"
     total = _point(result, "TOTAL_ULTRA")
-    assert total["socios_activos_cierre_mes"] is None
-    assert total["coverage"]["observed"] == 1 and total["estado"] == "parcial"
+    assert total["socios_activos_cierre_mes"] == 201
+    assert total["coverage"]["observed"] == 1 and total["estado"] == "cobertura_incompleta"
+    assert total["coverage"]["closed"]
+    assert total["missing_components"] == [{"branch": "B", "components": ["totalpass"]}]
+    assert result["coverage"]["incomplete_closed_snapshots_count"] == 1
 
 
 def test_common_cutoff_and_ultra_compatibility(rules):
@@ -114,11 +120,9 @@ def test_common_cutoff_and_ultra_compatibility(rules):
     assert values["A"]["raw"]["agregadoras"] == Decimal("0.4")
     assert values["A"]["raw"]["totales"] is None
     result = history.build_equivalent_overlay(end_month="2026-04", current_business_date=None, branches=_branches(), metric="agregadoras", config=rules, bundle=bundle)
-    point = _point(result, "A")
-    assert point["estado"] == "parcial" and point["is_provisional"]
-    assert not point["coverage"]["closed"]
     assert result["coverage"]["resolved_snapshots_count"] == 0
-    assert _point(result, "A", 3)["socios_activos_cierre_mes"] is None
+    assert not result["years"]
+    assert any(w["code"] == "missing_closed_equivalent_month" for w in result["warnings"])
 
 
 def test_no_implicit_factor_and_track_parity(rules):
@@ -181,3 +185,71 @@ def test_legacy_confirmed_operating_month_and_actual_date_precedence(rules):
     bundle["operating_months"]["B"] = date(2026, 4, 1)
     values, _ = history.period_values(bundle, rules, date(2026, 4, 30), {"B"})
     assert values["B"]["estado"] != "no_aplica"
+
+
+def test_equivalent_modes_exclude_current_month_even_with_month_end_snapshot(rules):
+    bundle = sources(day=date(2026, 4, 30))
+    kwargs = dict(end_month="2026-04", current_business_date=date(2026, 4, 30),
+                  branches=_branches(), config=rules, bundle=bundle)
+    for metric in ("totales", "agregadoras"):
+        result = history.build_equivalent_overlay(**kwargs, metric=metric)
+        assert result["current_month"] is None
+        assert result["current_snapshot"] is None
+        assert not result["years"]
+        closed = history.build_equivalent_overlay(**dict(kwargs, current_business_date=date(2026, 5, 1)), metric=metric)
+        assert _point(closed, "A")["socios_activos_cierre_mes"] is not None
+        assert not _point(closed, "A")["is_provisional"]
+
+
+def test_equivalent_modes_exclude_partial_current_month(rules):
+    bundle = sources(day=date(2026, 4, 8))
+    kwargs = dict(end_month="2026-04", current_business_date=date(2026, 4, 9),
+                  branches=_branches(), config=rules, bundle=bundle)
+    for metric in ("totales", "agregadoras"):
+        result = history.build_equivalent_overlay(**kwargs, metric=metric)
+        assert result["current_month"] is None
+        assert result["current_snapshot"] is None
+        assert not result["years"]
+
+
+def test_legacy_history_is_disclosed_and_does_not_fill_newer_missing_data(rules):
+    from app.warehouse.services.kpi_desempeno_query_service import _build_empty_year_overlay_series
+    result = history.build_equivalent_overlay(end_month="2026-04", current_business_date=date(2026, 5, 1),
+        branches=_branches(), config=rules, bundle=sources())
+    series = _build_empty_year_overlay_series(years=[2023, 2024])
+    series[2023]["months"][0].update(socios_activos_cierre_mes=91, source={"business_date": "2023-01-31"})
+    series[2024]["months"][0].update(socios_activos_cierre_mes=92, source={"business_date": "2024-01-30"})
+    cohort = deepcopy(series)
+    cohort[2023]["months"][0]["source"] = dict(kind="track_branch_cohort_aggregate", source_rows_count=1)
+    cohort[2024]["months"][0]["source"] = dict(kind="track_branch_cohort_aggregate", source_rows_count=1)
+    ultra = dict(years=[2023, 2024], end_month="2026-04",
+        data=[dict(branch=dict(sucursal_canon="A"), series=list(series.values())),
+              dict(branch=dict(sucursal_canon="TOTAL_ULTRA", is_synthetic=True), series=list(cohort.values()))])
+    result = history.add_legacy_ultra_history(result, ultra)
+    assert result["years"] == [2023, 2024, 2026]
+    row = next(r for r in result["data"] if r["branch"]["sucursal_canon"] == "A")
+    point = row["series"][0]["months"][0]
+    assert point["socios_activos_cierre_mes"] == 91
+    assert point["estado"] == "historico_solo_ultra"
+    assert point["metrics"]["agregadoras"] is None
+    assert point["metrics"]["totales"] is None
+    assert row["series"][1]["months"][0]["socios_activos_cierre_mes"] is None
+    assert result["coverage"]["legacy_ultra_only_count"] == 1
+    assert _point(result, "A")["socios_activos_cierre_mes"] == 100
+    aggregate = next(r for r in result["data"] if r["branch"]["sucursal_canon"] == "TOTAL_ULTRA")
+    assert aggregate["series"][0]["months"][0]["socios_activos_cierre_mes"] == 91
+    assert aggregate["series"][0]["months"][0]["source"]["business_date"] == "2023-01-31"
+    assert aggregate["series"][1]["months"][0]["socios_activos_cierre_mes"] is None
+
+
+def test_known_totals_keep_ultra_when_both_providers_missing(rules):
+    bundle = sources()
+    for provider in ("wellhub", "totalpass"):
+        del bundle[provider]["visits"][1]["B"]
+    result = history.build_equivalent_overlay(end_month="2026-04", current_business_date=date(2026, 5, 1),
+        branches=_branches(), config=rules, bundle=bundle)
+    branch = _point(result, "B")
+    assert branch["socios_activos_cierre_mes"] == 100
+    assert branch["metrics"]["agregadoras"] is None
+    assert branch["missing_components"] == [{"branch": "B", "components": ["wellhub", "totalpass"]}]
+    assert _point(result, "TOTAL_ULTRA")["socios_activos_cierre_mes"] == 200
