@@ -6,7 +6,6 @@
   color: #172033;
 }
 
-.kpi-hero,
 .filters-card,
 .content-card,
 .warnings-card,
@@ -20,35 +19,15 @@
 
 .kpi-hero {
   display: flex;
-  align-items: stretch;
-  justify-content: space-between;
-  gap: 20px;
-  padding: 24px;
-  background:
-    radial-gradient(circle at top left, rgba(32, 92, 255, 0.12), transparent 30%),
-    linear-gradient(135deg, #ffffff 0%, #f6f8fc 100%);
-}
-
-.eyebrow {
-  margin: 0 0 6px;
-  color: #667085;
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  align-items: center;
+  padding: 0 2px;
 }
 
 .kpi-hero h1 {
   margin: 0;
-  font-size: 34px;
-  line-height: 1.1;
-}
-
-.subtitle {
-  max-width: 680px;
-  margin: 10px 0 0;
-  color: #667085;
-  font-size: 15px;
+  font-size: 22px;
+  line-height: 1.25;
+  font-weight: 700;
 }
 
 .hero-badge {
@@ -299,13 +278,8 @@ td {
 }
 
 @media (max-width: 980px) {
-  .kpi-hero,
   .filters-card {
     grid-template-columns: 1fr;
-  }
-
-  .kpi-hero {
-    flex-direction: column;
   }
 
   .period-grid {
@@ -1432,4 +1406,174 @@ path.year-overlay-line.provisional,
 circle.year-overlay-line.point.provisional,
 .year-overlay-detail-card circle.year-overlay-line.point.provisional {
   stroke-dasharray: 2 2;
+}
+
+
+/* Compact, native disclosure for the weekly period information. */
+.period-details {
+  margin-top: 14px;
+  border-top: 1px solid rgba(23, 32, 51, 0.08);
+  padding-top: 10px;
+}
+
+.period-details summary {
+  padding: 8px 2px;
+  cursor: pointer;
+  color: #475467;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.period-details summary:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 3px;
+}
+
+.period-details[open] summary {
+  margin-bottom: 8px;
+}
+
+
+/* Compact historical chart controls; selection stays local to the preloaded report. */
+.year-overlay-heading {
+  gap: 12px 20px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.year-overlay-main {
+  display: flex;
+  flex: 1 1 420px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.socios-metric-switch {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  background: #f1f3f6;
+  border: 1px solid #e2e8f0;
+  border-radius: 9px;
+  max-width: 100%;
+}
+
+.socios-metric-switch button {
+  min-height: 34px;
+  padding: 6px 14px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #475467;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.socios-metric-switch button:hover:not(:disabled):not(.active) {
+  background: #e2e8f0;
+}
+
+.socios-metric-switch button.active {
+  background: #c2410c;
+  color: #fff;
+}
+
+.socios-metric-switch button:focus-visible,
+.factor-settings-button:focus-visible,
+.compact-coverage summary:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+.socios-metric-switch button:disabled {
+  cursor: not-allowed;
+  opacity: .65;
+}
+
+.year-overlay-main .year-overlay-note {
+  margin: 0;
+  color: #667085;
+  font-size: 12px;
+}
+
+.year-overlay-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.factor-settings-button {
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 1px solid #d0d5dd;
+  border-radius: 7px;
+  background: #fff;
+  color: #475467;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.factor-settings-button:hover {
+  background: #f8fafc;
+}
+
+.year-overlay-coverage.compact-coverage {
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: 7px;
+  text-align: left;
+}
+
+.compact-coverage summary {
+  color: #475467;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.compact-coverage[open] summary {
+  margin-bottom: 5px;
+}
+
+@media (max-width: 640px) {
+  .year-overlay-actions {
+    justify-content: flex-start;
+  }
+  .socios-metric-switch button {
+    flex: 1 1 auto;
+    padding-inline: 9px;
+  }
+}
+
+
+/* Show the selected series' latest actual plotted value instead of its axis range. */
+.year-overlay-mini-card header .year-overlay-mini-total {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.year-overlay-mini-total b {
+  color: #172033;
+  font-size: 16px;
+  font-weight: 900;
+  line-height: 1.15;
+}
+
+.year-overlay-mini-total small {
+  color: #667085;
+  font-size: 10px;
+  font-weight: 700;
 }

@@ -153,6 +153,7 @@ interface KpiYearOverlayComparisonModel {
 
 interface KpiYearOverlayChartModel {
   branchLabel: string;
+  latestPoint: KpiYearOverlayPoint | null;
   width: number;
   height: number;
   detailWidth: number;
@@ -191,7 +192,7 @@ export class TrackKpiDesempenoComponent implements OnInit, OnDestroy {
   canConfigureFactors = false;
   showFactorConfiguration = false;
   private capabilitiesSubscription?: Subscription;
-  readonly sociosMetricOptions = [
+  readonly sociosMetricOptions: ReadonlyArray<{ value: 'ultra' | 'agregadoras' | 'totales'; label: string }> = [
     { value: 'ultra', label: 'Socios Ultra' },
     { value: 'agregadoras', label: 'Socios agregadoras' },
     { value: 'totales', label: 'Socios totales' },
@@ -408,6 +409,7 @@ export class TrackKpiDesempenoComponent implements OnInit, OnDestroy {
 
   get monthlyBranchYearOverlaySection(): KpiDesempenoMonthlyBranchYearOverlaySection | null {
     return (
+      this.report?.monthly_branch_year_overlays?.[this.sociosMetric] ??
       this.report?.sections.find(
         (section): section is KpiDesempenoMonthlyBranchYearOverlaySection =>
           section.key === 'monthly_branch_year_overlay',
@@ -521,6 +523,20 @@ export class TrackKpiDesempenoComponent implements OnInit, OnDestroy {
     return this.activeBranchSeriesSection?.periods ?? [];
   }
 
+  onSociosMetricChange(metric: 'ultra' | 'agregadoras' | 'totales'): void {
+    if (this.sociosMetric === metric || this.loading) { return; }
+    this.sociosMetric = metric;
+    if (!this.report?.monthly_branch_year_overlays?.[this.sociosMetric]) {
+      this.loadReport();
+      return;
+    }
+    this.syncSelectedYearOverlayYear();
+    this.yearOverlayCharts = this.buildYearOverlayCharts();
+    if (this.selectedYearOverlayBranchLabel && !this.yearOverlayCharts.some(chart => chart.branchLabel === this.selectedYearOverlayBranchLabel)) {
+      this.selectedYearOverlayBranchLabel = null;
+    }
+  }
+
   loadReport(background = false): void {
     this.reportSubscription?.unsubscribe();
     this.loading = !background;
@@ -533,6 +549,7 @@ export class TrackKpiDesempenoComponent implements OnInit, OnDestroy {
       historyGranularity: this.historyGranularity,
       includeCurrentMonth: true,
       sociosMetric: this.sociosMetric,
+      preloadSocios: this.equivalentsEnabled,
     }).subscribe({
       next: (response) => {
         this.report = response;
@@ -816,9 +833,13 @@ export class TrackKpiDesempenoComponent implements OnInit, OnDestroy {
   }
 
   get selectedYearOverlayLatestPoint(): KpiYearOverlayPoint | null {
-    const year = this.selectedYearOverlayCompareYear;
-    const series = this.selectedYearOverlayChart?.series.find((item) => item.year === year);
-    return (series?.points ?? []).reduce<KpiYearOverlayPoint | null>((latest, point) => {
+    return this.selectedYearOverlayChart?.latestPoint ?? null;
+  }
+
+  private resolveYearOverlayLatestPoint(series: KpiYearOverlaySeriesModel[]): KpiYearOverlayPoint | null {
+    const year = this.selectedYearOverlayCompareYear ?? this.selectedYearOverlayYear;
+    const selected = series.find((item) => item.year === year);
+    return (selected?.points ?? []).reduce<KpiYearOverlayPoint | null>((latest, point) => {
       if (!Number.isFinite(point.value)) {
         return latest;
       }
@@ -1110,17 +1131,20 @@ export class TrackKpiDesempenoComponent implements OnInit, OnDestroy {
               ),
               tooltip: month.metrics
                 ? [
+                      month.estado === 'historico_solo_ultra' ? 'Histórico solo Ultra: sin datos de agregadoras' : '',
+                      month.estado === 'cobertura_incompleta' ? 'Total conocido: cobertura incompleta de fuentes' : '',
+                      month.missing_components?.length ? 'Faltantes: ' + month.missing_components.map(item => item.branch + ': ' + item.components.map(component => (({ ultra: 'Ultra', wellhub: 'Wellhub', totalpass: 'TotalPass' } as Record<string, string>)[component] || component)).join(', ')).join('; ') : '',
                     `Sucursal: ${row.branch.track_label}`, `${this.sociosMetricLabel}: ${this.formatOptionalNumber(value)}`,
                     `Periodo: ${yearSeries.year}-${String(month.month).padStart(2, '0')}`,
                     `Corte: ${month.source?.business_date || 'Sin datos'}`, `Cobertura: ${month.estado}`,
-                    `${month.coverage?.observed}/${month.coverage?.expected} sucursales · ${month.coverage?.closed ? 'Cierre' : 'Corte parcial'}`,
+                    month.coverage ? `${month.coverage?.observed}/${month.coverage?.expected} sucursales con fuentes completas · ${month.coverage?.closed ? 'Cierre' : 'Corte parcial'}` : '',
                     `Ultra: ${this.formatOptionalNumber(month.metrics['ultra'])}`,
                     `Wellhub: ${this.formatOptionalNumber(month.metrics['wellhub'])}`,
                     `TotalPass: ${this.formatOptionalNumber(month.metrics['totalpass'])}`,
                     `Agregadoras: ${this.formatOptionalNumber(month.metrics['agregadoras'])}`,
                     `Total: ${this.formatOptionalNumber(month.metrics['totales'])}`,
                     month.estimado ? 'Histórico estimado; no acredita clasificación comercial' : '',
-                    `Configuración: ${month.config_version}`,
+                    month.config_version !== undefined ? `Configuración: ${month.config_version}` : '',
                   ].filter(Boolean).join('\n')
                 : month.is_provisional
                 ? [`Sucursal: ${row.branch.track_label}`, `Año: ${yearSeries.year}`,
@@ -1170,6 +1194,7 @@ export class TrackKpiDesempenoComponent implements OnInit, OnDestroy {
 
       return {
         branchLabel: row.branch.track_label,
+        latestPoint: this.resolveYearOverlayLatestPoint(series),
         width,
         height,
         detailWidth,

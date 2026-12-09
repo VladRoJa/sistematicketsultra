@@ -1,7 +1,7 @@
 # Contrato funcional y técnico — Track: comparativo histórico de socios equivalentes
 
-**Versión:** 1.1  
-**Estado:** Contrato preparado para desarrollo; no implementado.  
+**Versión:** 1.2
+**Estado:** V1.2 implementada en rama de desarrollo; pendiente de CI y autorización de despliegue.
 **Fecha:** 9 de diciembre de 2026  
 **Ámbito:** Suite Ultra · Track · Comparativo mensual histórico por sucursal
 
@@ -189,3 +189,12 @@ Trabajar como un paquete funcional en rama aislada desde `main` actualizado, rev
 El contraste con datos reales se realizará mediante consultas de solo lectura autorizadas, incluyendo diciembre de 2025, marzo y abril de 2026 y el último corte operativo. Se documentarán la cobertura por sucursal, los resultados de regresión, las limitaciones verificadas y el procedimiento de despliegue y reversión. Las pruebas sintéticas no se presentarán como evidencia de datos reales.
 
 Entregar una PR con alcance, cambios, resultados de pruebas, evidencia y riesgos pendientes. No se autoriza por este contrato el merge, la ejecución de migraciones en producción, el despliegue ni la activación de funcionalidades productivas. No editar código directamente en el servidor.
+
+## 11. Estabilización V1.2 (prevalece sobre las reglas anteriores de visualización)
+
+- Solo Ultra conserva el mes en curso provisional. Agregadoras y Totales muestran cierres exactos de meses anteriores, sin extrapolación ni sustitución por un corte parcial.
+- Totales muestra 2023-2024 como histórico solo Ultra. Desde 2025 presenta Ultra más equivalentes disponibles para las sucursales aplicables; los componentes ausentes permanecen nulos, y el tooltip identifica cobertura incompleta y fuentes faltantes. Agregadoras mantiene sus discontinuidades cuando faltan componentes requeridos.
+- Con flag activo, preload_socios=true devuelve las tres modalidades en monthly_branch_year_overlays y conserva sections compatible. El cliente reutiliza el resultado en memoria; refresca al actualizar el reporte o guardar factores. No se crea caché persistente.
+- Selector segmentado naranja, cifra del último punto por año, lineales primero, filtros junto a barras y detalles informativos colapsados.
+- No cambia la semántica operativa MTD del Track diario ni el esquema. La vista previa administrativa conserva el cálculo estricto de componentes del Track; el subtotal conocido es una regla de presentación del comparativo mensual.
+- Validación local: copia analítica hasta 2026-12-09; 12 cierres de 2025 y 11 de 2026 visibles en Totales, 11 con cobertura incompleta identificada (Insurgentes y Saltillo Villalta). Playwright/Edge: navegación, selector sin solicitudes adicionales, años, cifras, detalle, desplegables y anchos 1920/1366/768/390 sin desbordamiento de página. Laboratorio no habilita otros módulos.

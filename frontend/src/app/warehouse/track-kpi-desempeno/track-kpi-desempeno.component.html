@@ -1,14 +1,389 @@
 <section class="kpi-page">
   <header class="kpi-hero">
-    <div>
-      <p class="eyebrow">Track / BI</p>
-      <h1>KPI Desempeño</h1>
-      <p class="subtitle">
-        Cierre semanal, cierre mensual e histórico de socios desde Warehouse.
-      </p>
-    </div>
-
+    <h1>KPI Desempeño</h1>
   </header>
+
+  <div
+    *ngIf="errorMessage"
+    class="error-card"
+  >
+    {{ errorMessage }}
+  </div>
+
+  <div
+    *ngIf="loading"
+    class="loading-card"
+  >
+    Cargando KPI Desempeño...
+  </div>
+
+  <ng-container *ngIf="!loading && report">
+    <section
+      *ngIf="coverageWarnings.length"
+      class="warnings-card compact-warnings"
+    >
+      <button
+        type="button"
+        class="warnings-toggle"
+        (click)="toggleCoverageWarnings()"
+      >
+        <span>
+          Advertencias de cobertura
+          <strong>{{ coverageWarnings.length }}</strong>
+        </span>
+        <small>
+          {{ showCoverageWarnings ? 'Ocultar detalle' : 'Ver detalle' }}
+        </small>
+      </button>
+
+      <div
+        *ngIf="showCoverageWarnings"
+        class="warnings-list"
+      >
+        <p *ngFor="let warning of coverageWarnings">
+          {{ formatCoverageWarning(warning) }}
+        </p>
+      </div>
+    </section>
+    <section
+      *ngIf="yearOverlayCharts.length || equivalentsEnabled"
+      class="content-card year-overlay-card"
+    >
+      <div class="section-heading year-overlay-heading">
+        <div class="year-overlay-main">
+          <h2>{{ monthlyBranchYearOverlaySection?.title || 'Comparativo mensual histórico por sucursal' }}</h2>
+          <div *ngIf="equivalentsEnabled" class="socios-metric-switch" role="group" aria-label="Modalidad de socios">
+            <button
+              *ngFor="let option of sociosMetricOptions"
+              type="button"
+              [class.active]="sociosMetric === option.value"
+              [attr.aria-pressed]="sociosMetric === option.value"
+              [disabled]="loading"
+              (click)="onSociosMetricChange(option.value)"
+            >
+              {{ option.label }}
+            </button>
+          </div>
+          <p *ngIf="equivalentsEnabled && sociosMetric === 'totales'" class="year-overlay-note">
+            Solo meses cerrados. 2023–2024: histórico Ultra sin agregadoras.
+          </p>
+          <p *ngIf="equivalentsEnabled && sociosMetric === 'agregadoras'" class="year-overlay-note">
+            Solo meses cerrados.
+          </p>
+          <div class="year-overlay-live" *ngIf="currentOverlayStatus">
+            <span class="year-overlay-provisional-key" aria-hidden="true"></span>
+            {{ currentOverlayStatus }} · Actualización cada hora
+          </div>
+          <small class="year-overlay-note" *ngIf="refreshError">{{ refreshError }}</small>
+        </div>
+        <div class="year-overlay-actions">
+          <button *ngIf="canConfigureFactors" type="button" class="factor-settings-button" (click)="showFactorConfiguration = true">
+            Configurar factores
+          </button>
+          <details class="year-overlay-coverage compact-coverage">
+            <summary>
+              Cobertura: {{ monthlyBranchYearOverlaySection?.coverage?.resolved_snapshots_count }}
+              / {{ monthlyBranchYearOverlaySection?.coverage?.expected_snapshots_count }}
+              cierres completos
+            </summary>
+            <small *ngIf="monthlyBranchYearOverlaySection?.coverage?.incomplete_closed_snapshots_count">{{ monthlyBranchYearOverlaySection?.coverage?.incomplete_closed_snapshots_count }} cierres con cobertura incompleta</small>
+            <small *ngIf="monthlyBranchYearOverlaySection?.coverage?.legacy_ultra_only_count">{{ monthlyBranchYearOverlaySection?.coverage?.legacy_ultra_only_count }} cierres históricos solo Ultra</small>
+            <small *ngIf="monthlyBranchYearOverlaySection?.coverage?.partial_snapshots_count">{{ monthlyBranchYearOverlaySection?.coverage?.partial_snapshots_count }} cortes parciales</small>
+          </details>
+        </div>
+      </div>
+
+      <app-track-equivalent-config *ngIf="showFactorConfiguration" (closed)="showFactorConfiguration = false" (saved)="loadReport()"></app-track-equivalent-config>
+
+      <div class="year-overlay-legend">
+        <button
+          *ngFor="let year of monthlyBranchYearOverlaySection?.years"
+          type="button"
+          [class.current]="isYearOverlayYearSelected(year)"
+          [style.--year-color]="getYearOverlayColor(year)"
+          [attr.aria-pressed]="isYearOverlayYearSelected(year)"
+          (click)="selectYearOverlayYear(year)"
+        >
+          {{ year }}
+        </button>
+      </div>
+
+      <article
+        *ngIf="selectedYearOverlayChart as selectedChart"
+        class="year-overlay-detail-card"
+      >
+        <header>
+          <div>
+            <span>Vista seleccionada</span>
+            <strong>{{ selectedChart.branchLabel }}</strong>
+          </div>
+
+          <div class="year-overlay-active-total">
+            <span>{{ sociosMetricLabel }}</span>
+            <strong>{{ formatOptionalNumber(selectedYearOverlayLatestPoint?.value) }}</strong>
+            <small *ngIf="selectedYearOverlayLatestPoint as point">
+              {{ point.activeTotalLabel }}
+            </small>
+          </div>
+
+          <button
+            type="button"
+            class="year-overlay-clear-button"
+            (click)="selectYearOverlayChart(selectedChart)"
+          >
+            Cerrar detalle
+          </button>
+        </header>
+
+        <div class="year-overlay-comparison-panel">
+          <div class="year-overlay-comparison-controls">
+            <div>
+              <span>Base</span>
+              <div class="year-overlay-comparison-years">
+                <button
+                  *ngFor="let year of monthlyBranchYearOverlaySection?.years"
+                  type="button"
+                  [class.current]="isYearOverlayBaseYearSelected(year)"
+                  [style.--year-color]="getYearOverlayColor(year)"
+                  [disabled]="year === selectedYearOverlayCompareYear"
+                  (click)="selectYearOverlayBaseYear(year); $event.stopPropagation()"
+                >
+                  {{ year }}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <span>Comparar</span>
+              <div class="year-overlay-comparison-years">
+                <button
+                  *ngFor="let year of monthlyBranchYearOverlaySection?.years"
+                  type="button"
+                  [class.current]="isYearOverlayCompareYearSelected(year)"
+                  [style.--year-color]="getYearOverlayColor(year)"
+                  (click)="selectYearOverlayCompareYear(year); $event.stopPropagation()"
+                >
+                  {{ year }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div
+            *ngIf="selectedYearOverlayComparison as comparison; else noYearOverlayComparison"
+            class="year-overlay-comparison-summary"
+          >
+            <span>Comparación del mismo mes entre años</span>
+            <strong
+              [class.positive]="comparison.diffValue > 0"
+              [class.negative]="comparison.diffValue < 0"
+            >
+              {{ comparison.percentLabel }}
+            </strong>
+            <small>
+              {{ comparison.diffLabel }} socios ·
+              {{ comparison.baseYear }} {{ comparison.baseMonthLabel }}:
+              {{ comparison.baseValueLabel }}
+              vs
+              {{ comparison.compareYear }} {{ comparison.compareMonthLabel }}:
+              {{ comparison.compareValueLabel }}
+            </small>
+          </div>
+
+          <ng-template #noYearOverlayComparison>
+            <div class="year-overlay-comparison-summary muted">
+              <span>Sin comparación</span>
+              <strong>N/A</strong>
+              <small>
+                Sin cierres canónicos comparables del mismo mes en ambos años.
+              </small>
+            </div>
+          </ng-template>
+        </div>
+
+        <svg
+          class="year-overlay-detail-chart"
+          [attr.viewBox]="'0 0 ' + selectedChart.detailWidth + ' ' + selectedChart.detailHeight"
+          [attr.width]="selectedChart.detailWidth"
+          [attr.height]="selectedChart.detailHeight"
+          role="img"
+          [attr.aria-label]="'Detalle comparativo mensual histórico de ' + selectedChart.branchLabel"
+        >
+          <g class="year-overlay-gridlines">
+            <line
+              *ngFor="let tick of selectedChart.detailTicks"
+              [attr.x1]="selectedChart.detailPlotX"
+              [attr.x2]="selectedChart.detailPlotX + selectedChart.detailPlotWidth"
+              [attr.y1]="tick.y"
+              [attr.y2]="tick.y"
+            ></line>
+          </g>
+
+          <g class="year-overlay-axis-labels">
+            <text
+              *ngFor="let tick of selectedChart.detailTicks"
+              [attr.x]="selectedChart.detailPlotX - 8"
+              [attr.y]="tick.y + 4"
+              text-anchor="end"
+            >
+              {{ tick.label }}
+            </text>
+
+            <text
+              *ngFor="let month of selectedChart.detailMonthLabels"
+              [attr.x]="month.x"
+              [attr.y]="selectedChart.detailPlotY + selectedChart.detailPlotHeight + 24"
+              text-anchor="middle"
+            >
+              {{ month.label }}
+            </text>
+          </g>
+
+          <g class="year-overlay-lines">
+            <g *ngFor="let serie of selectedChart.series">
+              <path
+                class="year-overlay-hitline"
+                [attr.d]="serie.detailPolylinePoints"
+                (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
+              ></path>
+
+              <path
+                [attr.class]="serie.className"
+                [attr.d]="serie.detailPolylinePoints"
+                [style.stroke]="serie.color"
+                (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
+              ></path>
+              <path
+                *ngIf="serie.detailProvisionalPolylinePoints"
+                [attr.class]="serie.className + ' provisional'"
+                [attr.d]="serie.detailProvisionalPolylinePoints"
+                [style.stroke]="serie.color"
+                (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
+              ></path>
+            </g>
+          </g>
+
+          <g class="year-overlay-points">
+            <g *ngFor="let serie of selectedChart.series">
+              <circle
+                *ngFor="let point of serie.detailPoints"
+                [attr.class]="serie.className + ' point' + (point.provisional ? ' provisional' : '')"
+                [attr.cx]="point.x"
+                [attr.cy]="point.y"
+                [style.stroke]="serie.color"
+                r="3.6"
+                (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
+              >
+                <title>{{ point.tooltip }}</title>
+              </circle>
+            </g>
+          </g>
+        </svg>
+      </article>
+
+      <div class="year-overlay-grid">
+        <article
+          *ngFor="let chart of yearOverlayCharts"
+          class="year-overlay-mini-card"
+          [class.selected]="isYearOverlayChartSelected(chart)"
+          role="button"
+          tabindex="0"
+          (click)="selectYearOverlayChart(chart)"
+          (keydown.enter)="selectYearOverlayChart(chart)"
+        >
+          <header>
+            <strong>{{ chart.branchLabel }}</strong>
+            <span class="year-overlay-mini-total" [title]="chart.latestPoint?.tooltip || 'Sin datos para el año seleccionado'">
+              <b>{{ formatOptionalNumber(chart.latestPoint?.value) }}</b>
+              <small *ngIf="chart.latestPoint as point">
+                {{ point.label }} {{ selectedYearOverlayCompareYear || selectedYearOverlayYear }}{{ point.provisional ? ' *' : '' }}
+              </small>
+            </span>
+          </header>
+
+          <svg
+            class="year-overlay-chart"
+            [attr.viewBox]="'0 0 ' + chart.width + ' ' + chart.height"
+            [attr.width]="chart.width"
+            [attr.height]="chart.height"
+            role="img"
+            [attr.aria-label]="'Comparativo mensual histórico de ' + chart.branchLabel"
+          >
+            <g class="year-overlay-gridlines">
+              <line
+                *ngFor="let tick of chart.ticks"
+                [attr.x1]="chart.plotX"
+                [attr.x2]="chart.plotX + chart.plotWidth"
+                [attr.y1]="tick.y"
+                [attr.y2]="tick.y"
+              ></line>
+            </g>
+
+            <g class="year-overlay-axis-labels">
+              <text
+                *ngFor="let tick of chart.ticks"
+                [attr.x]="chart.plotX - 8"
+                [attr.y]="tick.y + 4"
+                text-anchor="end"
+              >
+                {{ tick.label }}
+              </text>
+
+              <text
+                *ngFor="let month of chart.monthLabels"
+                [attr.x]="month.x"
+                [attr.y]="chart.plotY + chart.plotHeight + 24"
+                text-anchor="middle"
+              >
+                {{ month.label }}
+              </text>
+            </g>
+
+            <g class="year-overlay-lines">
+              <g *ngFor="let serie of chart.series">
+                <path
+                  class="year-overlay-hitline"
+                  [attr.d]="serie.polylinePoints"
+                  (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
+                ></path>
+
+                <path
+                  [attr.class]="serie.className"
+                  [attr.d]="serie.polylinePoints"
+                  [style.stroke]="serie.color"
+                  (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
+                ></path>
+              <path
+                *ngIf="serie.provisionalPolylinePoints"
+                [attr.class]="serie.className + ' provisional'"
+                [attr.d]="serie.provisionalPolylinePoints"
+                [style.stroke]="serie.color"
+                (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
+              ></path>
+              </g>
+            </g>
+
+            <g class="year-overlay-points">
+              <g *ngFor="let serie of chart.series">
+                <circle
+                  *ngFor="let point of serie.points"
+                  [attr.class]="serie.className + ' point' + (point.provisional ? ' provisional' : '')"
+                  [attr.cx]="point.x"
+                  [attr.cy]="point.y"
+                  [style.stroke]="serie.color"
+                  r="3"
+                  (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
+                >
+                  <title>{{ point.tooltip }}</title>
+                </circle>
+              </g>
+            </g>
+          </svg>
+        </article>
+      </div>
+    </section>
+
+  </ng-container>
 
   <section class="filters-card">
     <div class="filter-field">
@@ -54,48 +429,7 @@
     </button>
   </section>
 
-  <div
-    *ngIf="errorMessage"
-    class="error-card"
-  >
-    {{ errorMessage }}
-  </div>
-
-  <div
-    *ngIf="loading"
-    class="loading-card"
-  >
-    Cargando KPI Desempeño...
-  </div>
-
   <ng-container *ngIf="!loading && report">
-    <section
-      *ngIf="coverageWarnings.length"
-      class="warnings-card compact-warnings"
-    >
-      <button
-        type="button"
-        class="warnings-toggle"
-        (click)="toggleCoverageWarnings()"
-      >
-        <span>
-          Advertencias de cobertura
-          <strong>{{ coverageWarnings.length }}</strong>
-        </span>
-        <small>
-          {{ showCoverageWarnings ? 'Ocultar detalle' : 'Ver detalle' }}
-        </small>
-      </button>
-
-      <div
-        *ngIf="showCoverageWarnings"
-        class="warnings-list"
-      >
-        <p *ngFor="let warning of coverageWarnings">
-          {{ formatCoverageWarning(warning) }}
-        </p>
-      </div>
-    </section>
     <section
       *ngIf="weeklySection"
       class="content-card chart-card"
@@ -302,358 +636,34 @@
             Punto más bajo por sucursal
           </span>
         </div>
-                <div class="chart-legend">
-          <span
-            *ngFor="let item of weeklyChart.legend; trackBy: trackByWeeklyLegendItem"
-            class="legend-item"
-          >
-            <i [style.background]="item.color"></i>
-            <span>{{ item.label }}</span>
-            <small>{{ item.snapshotLabel }}</small>
-          </span>
-        </div>
       </div>
 
-      <div class="period-grid compact-periods">
-        <article
-          *ngFor="let period of weeklyPeriods; trackBy: trackByWeeklyPeriod"
-          class="period-card"
-          [class.missing]="!period.resolved_snapshot"
-        >
-          <span>{{ period.label }}</span>
-          <strong>{{ formatSnapshotLabel(period) }}</strong>
-          <small>
-            {{ formatDate(period.date_from) }} → {{ formatDate(period.date_to) }}
-          </small>
-        </article>
-      </div>
-    </section>
-
-    <section
-      *ngIf="yearOverlayCharts.length || equivalentsEnabled"
-      class="content-card year-overlay-card"
-    >
-      <div class="section-heading year-overlay-heading">
-        <div>
-          <h2>{{ monthlyBranchYearOverlaySection?.title }}</h2>
-          <label *ngIf="equivalentsEnabled" for="sociosMetric">Modalidad
-            <select id="sociosMetric" [(ngModel)]="sociosMetric" (ngModelChange)="loadReport()" [disabled]="loading">
-              <option *ngFor="let option of sociosMetricOptions" [ngValue]="option.value">{{ option.label }}</option>
-            </select>
-          </label>
-          <button *ngIf="canConfigureFactors" type="button" class="primary-button" (click)="showFactorConfiguration = true">Configurar factores</button>
-          <p>
-            Años superpuestos por sucursal. Los cierres mensuales se mantienen
-            históricos; la línea punteada del mes en curso muestra el corte provisional.
-          </p>
-        </div>
-
-        <div class="year-overlay-live" *ngIf="currentOverlayStatus">
-          <span class="year-overlay-provisional-key" aria-hidden="true"></span>
-          {{ currentOverlayStatus }}
-          <small>Actualización automática cada hora</small>
-          <small *ngIf="refreshError">{{ refreshError }}</small>
-        </div>
-
-        <div class="year-overlay-coverage">
-          <span>Cobertura</span>
-          <strong>
-            {{ monthlyBranchYearOverlaySection?.coverage?.resolved_snapshots_count }}
-            /
-            {{ monthlyBranchYearOverlaySection?.coverage?.expected_snapshots_count }}
-          </strong>
-          <small>cierres mensuales completos</small>
-          <small *ngIf="monthlyBranchYearOverlaySection?.coverage?.partial_snapshots_count">{{ monthlyBranchYearOverlaySection?.coverage?.partial_snapshots_count }} cortes parciales</small>
-        </div>
-      </div>
-
-      <app-track-equivalent-config *ngIf="showFactorConfiguration" (closed)="showFactorConfiguration = false" (saved)="loadReport()"></app-track-equivalent-config>
-
-      <div class="year-overlay-legend">
-        <button
-          *ngFor="let year of monthlyBranchYearOverlaySection?.years"
-          type="button"
-          [class.current]="isYearOverlayYearSelected(year)"
-          [style.--year-color]="getYearOverlayColor(year)"
-          [attr.aria-pressed]="isYearOverlayYearSelected(year)"
-          (click)="selectYearOverlayYear(year)"
-        >
-          {{ year }}
-        </button>
-      </div>
-
-      <article
-        *ngIf="selectedYearOverlayChart as selectedChart"
-        class="year-overlay-detail-card"
-      >
-        <header>
-          <div>
-            <span>Vista seleccionada</span>
-            <strong>{{ selectedChart.branchLabel }}</strong>
-          </div>
-
-          <div class="year-overlay-active-total">
-            <span>{{ sociosMetricLabel }}</span>
-            <strong>{{ formatOptionalNumber(selectedYearOverlayLatestPoint?.value) }}</strong>
-            <small *ngIf="selectedYearOverlayLatestPoint as point">
-              {{ point.activeTotalLabel }}
-            </small>
-          </div>
-
-          <button
-            type="button"
-            class="year-overlay-clear-button"
-            (click)="selectYearOverlayChart(selectedChart)"
-          >
-            Cerrar detalle
-          </button>
-        </header>
-
-        <div class="year-overlay-comparison-panel">
-          <div class="year-overlay-comparison-controls">
-            <div>
-              <span>Base</span>
-              <div class="year-overlay-comparison-years">
-                <button
-                  *ngFor="let year of monthlyBranchYearOverlaySection?.years"
-                  type="button"
-                  [class.current]="isYearOverlayBaseYearSelected(year)"
-                  [style.--year-color]="getYearOverlayColor(year)"
-                  [disabled]="year === selectedYearOverlayCompareYear"
-                  (click)="selectYearOverlayBaseYear(year); $event.stopPropagation()"
-                >
-                  {{ year }}
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <span>Comparar</span>
-              <div class="year-overlay-comparison-years">
-                <button
-                  *ngFor="let year of monthlyBranchYearOverlaySection?.years"
-                  type="button"
-                  [class.current]="isYearOverlayCompareYearSelected(year)"
-                  [style.--year-color]="getYearOverlayColor(year)"
-                  (click)="selectYearOverlayCompareYear(year); $event.stopPropagation()"
-                >
-                  {{ year }}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div
-            *ngIf="selectedYearOverlayComparison as comparison; else noYearOverlayComparison"
-            class="year-overlay-comparison-summary"
-          >
-            <span>Comparación del mismo mes entre años</span>
-            <strong
-              [class.positive]="comparison.diffValue > 0"
-              [class.negative]="comparison.diffValue < 0"
+      <details *ngIf="weeklyPeriods.length" class="period-details">
+        <summary>Detalle de periodos y cortes ({{ weeklyPeriods.length }})</summary>
+        <div *ngIf="weeklyChart as chart" class="chart-legend">
+            <span
+              *ngFor="let item of chart.legend; trackBy: trackByWeeklyLegendItem"
+              class="legend-item"
             >
-              {{ comparison.percentLabel }}
-            </strong>
-            <small>
-              {{ comparison.diffLabel }} socios ·
-              {{ comparison.baseYear }} {{ comparison.baseMonthLabel }}:
-              {{ comparison.baseValueLabel }}
-              vs
-              {{ comparison.compareYear }} {{ comparison.compareMonthLabel }}:
-              {{ comparison.compareValueLabel }}
-            </small>
-          </div>
-
-          <ng-template #noYearOverlayComparison>
-            <div class="year-overlay-comparison-summary muted">
-              <span>Sin comparación</span>
-              <strong>N/A</strong>
-              <small>
-                Sin cierres canónicos comparables del mismo mes en ambos años.
-              </small>
-            </div>
-          </ng-template>
-        </div>
-
-        <svg
-          class="year-overlay-detail-chart"
-          [attr.viewBox]="'0 0 ' + selectedChart.detailWidth + ' ' + selectedChart.detailHeight"
-          [attr.width]="selectedChart.detailWidth"
-          [attr.height]="selectedChart.detailHeight"
-          role="img"
-          [attr.aria-label]="'Detalle comparativo mensual histórico de ' + selectedChart.branchLabel"
-        >
-          <g class="year-overlay-gridlines">
-            <line
-              *ngFor="let tick of selectedChart.detailTicks"
-              [attr.x1]="selectedChart.detailPlotX"
-              [attr.x2]="selectedChart.detailPlotX + selectedChart.detailPlotWidth"
-              [attr.y1]="tick.y"
-              [attr.y2]="tick.y"
-            ></line>
-          </g>
-
-          <g class="year-overlay-axis-labels">
-            <text
-              *ngFor="let tick of selectedChart.detailTicks"
-              [attr.x]="selectedChart.detailPlotX - 8"
-              [attr.y]="tick.y + 4"
-              text-anchor="end"
-            >
-              {{ tick.label }}
-            </text>
-
-            <text
-              *ngFor="let month of selectedChart.detailMonthLabels"
-              [attr.x]="month.x"
-              [attr.y]="selectedChart.detailPlotY + selectedChart.detailPlotHeight + 24"
-              text-anchor="middle"
-            >
-              {{ month.label }}
-            </text>
-          </g>
-
-          <g class="year-overlay-lines">
-            <g *ngFor="let serie of selectedChart.series">
-              <path
-                class="year-overlay-hitline"
-                [attr.d]="serie.detailPolylinePoints"
-                (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
-              ></path>
-
-              <path
-                [attr.class]="serie.className"
-                [attr.d]="serie.detailPolylinePoints"
-                [style.stroke]="serie.color"
-                (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
-              ></path>
-              <path
-                *ngIf="serie.detailProvisionalPolylinePoints"
-                [attr.class]="serie.className + ' provisional'"
-                [attr.d]="serie.detailProvisionalPolylinePoints"
-                [style.stroke]="serie.color"
-                (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
-              ></path>
-            </g>
-          </g>
-
-          <g class="year-overlay-points">
-            <g *ngFor="let serie of selectedChart.series">
-              <circle
-                *ngFor="let point of serie.detailPoints"
-                [attr.class]="serie.className + ' point' + (point.provisional ? ' provisional' : '')"
-                [attr.cx]="point.x"
-                [attr.cy]="point.y"
-                [style.stroke]="serie.color"
-                r="3.6"
-                (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
-              >
-                <title>{{ point.tooltip }}</title>
-              </circle>
-            </g>
-          </g>
-        </svg>
-      </article>
-
-      <div class="year-overlay-grid">
-        <article
-          *ngFor="let chart of yearOverlayCharts"
-          class="year-overlay-mini-card"
-          [class.selected]="isYearOverlayChartSelected(chart)"
-          role="button"
-          tabindex="0"
-          (click)="selectYearOverlayChart(chart)"
-          (keydown.enter)="selectYearOverlayChart(chart)"
-        >
-          <header>
-            <strong>{{ chart.branchLabel }}</strong>
-            <span>
-              {{ formatNumber(chart.minValue) }}
-              -
-              {{ formatNumber(chart.maxValue) }}
+              <i [style.background]="item.color"></i>
+              <span>{{ item.label }}</span>
+              <small>{{ item.snapshotLabel }}</small>
             </span>
-          </header>
-
-          <svg
-            class="year-overlay-chart"
-            [attr.viewBox]="'0 0 ' + chart.width + ' ' + chart.height"
-            [attr.width]="chart.width"
-            [attr.height]="chart.height"
-            role="img"
-            [attr.aria-label]="'Comparativo mensual histórico de ' + chart.branchLabel"
+        </div>
+        <div class="period-grid compact-periods">
+          <article
+            *ngFor="let period of weeklyPeriods; trackBy: trackByWeeklyPeriod"
+            class="period-card"
+            [class.missing]="!period.resolved_snapshot"
           >
-            <g class="year-overlay-gridlines">
-              <line
-                *ngFor="let tick of chart.ticks"
-                [attr.x1]="chart.plotX"
-                [attr.x2]="chart.plotX + chart.plotWidth"
-                [attr.y1]="tick.y"
-                [attr.y2]="tick.y"
-              ></line>
-            </g>
-
-            <g class="year-overlay-axis-labels">
-              <text
-                *ngFor="let tick of chart.ticks"
-                [attr.x]="chart.plotX - 8"
-                [attr.y]="tick.y + 4"
-                text-anchor="end"
-              >
-                {{ tick.label }}
-              </text>
-
-              <text
-                *ngFor="let month of chart.monthLabels"
-                [attr.x]="month.x"
-                [attr.y]="chart.plotY + chart.plotHeight + 24"
-                text-anchor="middle"
-              >
-                {{ month.label }}
-              </text>
-            </g>
-
-            <g class="year-overlay-lines">
-              <g *ngFor="let serie of chart.series">
-                <path
-                  class="year-overlay-hitline"
-                  [attr.d]="serie.polylinePoints"
-                  (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
-                ></path>
-
-                <path
-                  [attr.class]="serie.className"
-                  [attr.d]="serie.polylinePoints"
-                  [style.stroke]="serie.color"
-                  (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
-                ></path>
-              <path
-                *ngIf="serie.provisionalPolylinePoints"
-                [attr.class]="serie.className + ' provisional'"
-                [attr.d]="serie.provisionalPolylinePoints"
-                [style.stroke]="serie.color"
-                (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
-              ></path>
-              </g>
-            </g>
-
-            <g class="year-overlay-points">
-              <g *ngFor="let serie of chart.series">
-                <circle
-                  *ngFor="let point of serie.points"
-                  [attr.class]="serie.className + ' point' + (point.provisional ? ' provisional' : '')"
-                  [attr.cx]="point.x"
-                  [attr.cy]="point.y"
-                  [style.stroke]="serie.color"
-                  r="3"
-                  (click)="selectYearOverlayYear(serie.year); $event.stopPropagation()"
-                >
-                  <title>{{ point.tooltip }}</title>
-                </circle>
-              </g>
-            </g>
-          </svg>
-        </article>
-      </div>
+            <span>{{ period.label }}</span>
+            <strong>{{ formatSnapshotLabel(period) }}</strong>
+            <small>
+              {{ formatDate(period.date_from) }} → {{ formatDate(period.date_to) }}
+            </small>
+          </article>
+        </div>
+      </details>
     </section>
 
     <section

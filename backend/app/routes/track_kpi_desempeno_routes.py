@@ -64,27 +64,35 @@ def get_kpi_desempeno_monthly_report_endpoint():
             or "quarterly"
         )
 
+        preload = enabled() and request.args.get("preload_socios") == "true"
+        capacity_options = {"capacity_cache": {}} if preload else {}
         weekly_branch_series_section = build_weekly_branch_series_section(
+            **capacity_options,
             start_month=start_month,
             end_month=target_month,
         )
 
         historical_branch_series_section = build_historical_branch_series_section(
+            **capacity_options,
             start_month=start_month,
             end_month=target_month,
             granularity=history_granularity,
         )
 
-        monthly_branch_year_overlay_section = build_monthly_branch_year_overlay_section(
-            **overlay_options,
-            start_year=2023,
-            end_month=target_month,
-            current_business_date=(
-                datetime.now(ZoneInfo("America/Tijuana")).date()
-                if request.args.get("include_current_month") == "true"
-                else None
-            ),
-        )
+        current_date = (datetime.now(ZoneInfo("America/Tijuana")).date()
+                        if request.args.get("include_current_month") == "true" else None)
+        overlays = None
+        if preload:
+            from app.warehouse.services.track_equivalent_history_service import build_equivalent_overlay_bundle
+            branches = overlay_options["authorized_branches"]
+            ultra = build_monthly_branch_year_overlay_section(start_year=2023, end_month=target_month,
+                current_business_date=current_date, authorized_branches=branches)
+            overlays = build_equivalent_overlay_bundle(end_month=target_month, current_business_date=current_date,
+                branches=branches, ultra=ultra)
+            monthly_branch_year_overlay_section = overlays[metric]
+        else:
+            monthly_branch_year_overlay_section = build_monthly_branch_year_overlay_section(
+                **overlay_options, start_year=2023, end_month=target_month, current_business_date=current_date)
 
         weekly_closing_section = build_weekly_closing_section(
             target_month=target_month,
@@ -125,6 +133,8 @@ def get_kpi_desempeno_monthly_report_endpoint():
             ],
         }
 
+        if overlays is not None:
+            response["monthly_branch_year_overlays"] = overlays
         return jsonify(response), 200
 
     except PermissionError as exc:
