@@ -1577,3 +1577,109 @@ circle.year-overlay-line.point.provisional,
   font-size: 10px;
   font-weight: 700;
 }
+
+
+/* Initial loading uses the same grid and card geometry as the report. */
+.kpi-skeleton {
+  pointer-events: none;
+}
+
+.kpi-skeleton .skeleton-block {
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: #e8ebef;
+}
+
+.kpi-skeleton .skeleton-heading {
+  width: min(100%, 420px);
+  height: 22px;
+}
+
+.skeleton-switch {
+  display: flex;
+  gap: 3px;
+  width: min(100%, 392px);
+  padding: 3px;
+}
+
+.kpi-skeleton .skeleton-switch .skeleton-block {
+  flex: 1;
+  height: 34px;
+}
+
+.kpi-skeleton .skeleton-note {
+  width: min(100%, 350px);
+  height: 16px;
+}
+
+.kpi-skeleton .skeleton-actions .skeleton-block {
+  width: 130px;
+  height: 32px;
+}
+
+.kpi-skeleton .skeleton-legend .skeleton-block {
+  width: 76px;
+  height: 32px;
+  border-radius: 999px;
+}
+
+.kpi-skeleton .skeleton-chart-card {
+  cursor: default;
+  animation: kpi-skeleton-pulse 1.6s ease-in-out infinite;
+}
+
+.kpi-skeleton .skeleton-chart-card header {
+  align-items: flex-start;
+}
+
+.kpi-skeleton .skeleton-branch {
+  width: 48%;
+  height: 17px;
+}
+
+.kpi-skeleton .skeleton-total {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  width: 27%;
+}
+
+.kpi-skeleton .skeleton-total .skeleton-block:first-child {
+  width: 100%;
+  height: 18px;
+}
+
+.kpi-skeleton .skeleton-total .skeleton-block:last-child {
+  width: 75%;
+  height: 12px;
+}
+
+.skeleton-gridlines {
+  fill: none;
+  stroke: #eef0f3;
+  stroke-width: 1;
+}
+
+.skeleton-line {
+  fill: none;
+  stroke: #dfe3e9;
+  stroke-width: 3;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.skeleton-ticks {
+  fill: #e8ebef;
+}
+
+@keyframes kpi-skeleton-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.62; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kpi-skeleton .skeleton-chart-card { animation: none; }
+}

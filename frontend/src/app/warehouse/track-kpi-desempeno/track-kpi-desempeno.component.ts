@@ -204,7 +204,8 @@ export class TrackKpiDesempenoComponent implements OnInit, OnDestroy {
   startMonth = '';
   historyGranularity: KpiDesempenoDisplayGranularity = 'weekly';
 
-  loading = false;
+  loading = true;
+  readonly skeletonCards = Array.from({ length: 29 }, (_, index) => index);
   errorMessage = '';
   refreshError = '';
   private refreshSubscription?: Subscription;

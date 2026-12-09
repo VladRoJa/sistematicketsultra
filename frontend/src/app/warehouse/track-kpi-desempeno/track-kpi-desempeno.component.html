@@ -10,14 +10,51 @@
     {{ errorMessage }}
   </div>
 
-  <div
-    *ngIf="loading"
-    class="loading-card"
-  >
-    Cargando KPI Desempeño...
-  </div>
+  <section *ngIf="loading && !report" class="content-card year-overlay-card kpi-skeleton"
+    role="status" aria-label="Cargando KPI Desempeño" aria-live="polite">
+    <div aria-hidden="true" class="section-heading year-overlay-heading">
+      <div class="year-overlay-main">
+        <div class="skeleton-block skeleton-heading"></div>
+        <div class="skeleton-switch">
+          <span *ngFor="let option of sociosMetricOptions" class="skeleton-block"></span>
+        </div>
+        <div class="skeleton-block skeleton-note"></div>
+      </div>
+      <div class="year-overlay-actions skeleton-actions">
+        <span class="skeleton-block"></span>
+        <span class="skeleton-block"></span>
+      </div>
+    </div>
+    <div class="year-overlay-legend skeleton-legend" aria-hidden="true">
+      <span *ngFor="let year of [2023, 2024, 2025, 2026]" class="skeleton-block"></span>
+    </div>
+    <div class="year-overlay-grid" aria-hidden="true">
+      <article *ngFor="let index of skeletonCards" class="year-overlay-mini-card skeleton-chart-card">
+        <header>
+          <span class="skeleton-block skeleton-branch"></span>
+          <span class="skeleton-total">
+            <span class="skeleton-block"></span>
+            <span class="skeleton-block"></span>
+          </span>
+        </header>
+        <svg class="year-overlay-chart" viewBox="0 0 360 220" width="360" height="220">
+          <g class="skeleton-gridlines">
+            <path d="M46 22 H330 M46 88 H330 M46 154 H330"></path>
+          </g>
+          <path class="skeleton-line" d="M46 109 L72 92 L98 101 L124 76 L150 89 L176 64 L202 81 L228 68 L254 79 L280 48 L306 61 L330 52"></path>
+          <g class="skeleton-ticks">
+            <rect x="34" y="172" width="24" height="7" rx="3"></rect>
+            <rect x="105" y="172" width="24" height="7" rx="3"></rect>
+            <rect x="176" y="172" width="24" height="7" rx="3"></rect>
+            <rect x="247" y="172" width="24" height="7" rx="3"></rect>
+            <rect x="306" y="172" width="24" height="7" rx="3"></rect>
+          </g>
+        </svg>
+      </article>
+    </div>
+  </section>
 
-  <ng-container *ngIf="!loading && report">
+  <ng-container *ngIf="report">
     <section
       *ngIf="coverageWarnings.length"
       class="warnings-card compact-warnings"
@@ -385,13 +422,14 @@
 
   </ng-container>
 
-  <section class="filters-card">
+  <section class="filters-card" [attr.aria-busy]="loading">
     <div class="filter-field">
       <label for="targetMonth">Mes de corte</label>
       <input
         id="targetMonth"
         type="month"
         [(ngModel)]="targetMonth"
+          [disabled]="loading"
       />
     </div>
 
@@ -401,6 +439,7 @@
         id="startMonth"
         type="month"
         [(ngModel)]="startMonth"
+          [disabled]="loading"
       />
     </div>
 
@@ -409,6 +448,7 @@
       <select
         id="historyGranularity"
         [(ngModel)]="historyGranularity"
+          [disabled]="loading"
       >
         <option
           *ngFor="let option of granularityOptions"
@@ -429,7 +469,7 @@
     </button>
   </section>
 
-  <ng-container *ngIf="!loading && report">
+  <ng-container *ngIf="report">
     <section
       *ngIf="weeklySection"
       class="content-card chart-card"
