@@ -1,5 +1,7 @@
 """Isolated structural migration QA. Never loads app config or a real DB."""
 import importlib.util
+import os
+from uuid import uuid4
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,17 +16,27 @@ migration = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(migration)
 
 
-@pytest.fixture
-def database():
-    engine = sa.create_engine("sqlite:///:memory:")
+@pytest.fixture(params=["sqlite", "postgresql"])
+def database(request):
+    url = os.getenv("TRACK_EQUIVALENT_TEST_POSTGRES_URL") if request.param == "postgresql" else "sqlite:///:memory:"
+    if not url:
+        pytest.skip("Requires disposable PostgreSQL CI database")
+    engine = sa.create_engine(url)
     with engine.begin() as conn:
-        conn.exec_driver_sql("PRAGMA foreign_keys=ON")
+        if request.param == "postgresql":
+            schema = "eq_qa_" + uuid4().hex
+            conn.exec_driver_sql(f"CREATE SCHEMA {schema}")
+            conn.exec_driver_sql(f"SET LOCAL search_path TO {schema}")
+        else:
+            conn.exec_driver_sql("PRAGMA foreign_keys=ON")
         conn.exec_driver_sql("CREATE TABLE users(id INTEGER PRIMARY KEY)")
         conn.exec_driver_sql("CREATE TABLE track_branch_catalog(sucursal_canon TEXT PRIMARY KEY)")
         for branch in sorted(migration.GO | migration.PENDING | {"UNKNOWN"}):
             conn.execute(sa.text("INSERT INTO track_branch_catalog VALUES (:b)"), {"b": branch})
         with patch.object(migration, "op", Operations(MigrationContext.configure(conn))):
             yield conn
+        if request.param == "postgresql":
+            conn.exec_driver_sql(f"DROP SCHEMA {schema} CASCADE")
     engine.dispose()
 
 
@@ -50,14 +62,24 @@ def test_seed_exact_roster_idempotent_and_reversible(database):
 
 def test_constraints_and_history_preservation(database):
     migration.upgrade()
-    with pytest.raises(sa.exc.IntegrityError):
+    with pytest.raises(sa.exc.IntegrityError), database.begin_nested():
         database.exec_driver_sql("DELETE FROM track_equivalent_categories WHERE id=1")
-    with pytest.raises(sa.exc.IntegrityError):
+    with pytest.raises(sa.exc.IntegrityError), database.begin_nested():
         database.exec_driver_sql("UPDATE track_equivalent_factors SET divisor=0 WHERE category_id=1")
-    with pytest.raises(sa.exc.IntegrityError):
+    with pytest.raises(sa.exc.IntegrityError), database.begin_nested():
         database.exec_driver_sql("UPDATE track_equivalent_assignments SET category_id=1 WHERE provider='totalpass'")
     database.exec_driver_sql("UPDATE track_equivalent_state SET version=2")
     migration.seed(database)
     assert database.exec_driver_sql("SELECT version FROM track_equivalent_state").scalar_one() == 2
     with pytest.raises(RuntimeError, match="auditoría"):
         migration.downgrade()
+
+def test_postgres_month_boundaries(database):
+    if database.dialect.name != "postgresql":
+        pytest.skip("PostgreSQL-specific schema constraint")
+    migration.upgrade()
+    for table in ("factors", "assignments"):
+        with pytest.raises(sa.exc.IntegrityError), database.begin_nested():
+            database.exec_driver_sql(
+                f"UPDATE track_equivalent_{table} SET effective_from='2025-01-02'"
+            )

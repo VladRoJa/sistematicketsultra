@@ -75,13 +75,16 @@ def _boot_worker():
             readable, _, _ = select.select([proc.stdout], [], [], remaining)
             if not readable:
                 continue
-            line = proc.stdout.readline()
-            seen.append(line)
-            if "Background dispatch worker ready (id=" in line:
-                output = "".join(seen)
+            # select observes the pipe, not TextIOWrapper's read-ahead buffer.
+            # Consume available bytes directly, retaining split log markers.
+            chunk = os.read(proc.stdout.fileno(), 4096)
+            if not chunk:
+                continue
+            seen.append(chunk.decode("utf-8", errors="replace"))
+            output = "".join(seen)
+            matched = re.search(r"worker ready \(id=([0-9a-f]{32})\)", output)
+            if matched is not None:
                 assert "QA_WORKER_GATE_HARD_OFF" in output, output
-                matched = re.search(r"worker ready \(id=([0-9a-f]{32})\)", line)
-                assert matched is not None, output
                 return proc, matched.group(1)
         raise AssertionError(f"Worker did not start within test gate: {''.join(seen)}")
     except Exception:

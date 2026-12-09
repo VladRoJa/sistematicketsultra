@@ -272,7 +272,13 @@ export class TrackKpiDesempenoComponent implements OnInit, OnDestroy {
         this.sociosMetric = capabilities.enabled ? 'totales' : 'ultra';
         this.loadReport();
       },
-      error: error => { this.errorMessage = this.resolveErrorMessage(error); },
+      error: () => {
+        // Preserve the existing read-only Ultra view if capability discovery fails.
+        this.equivalentsEnabled = false;
+        this.canConfigureFactors = false;
+        this.sociosMetric = 'ultra';
+        this.loadReport();
+      },
     });
     this.refreshSubscription = interval(60 * 60 * 1000).subscribe(() => {
       if (this.loading) { return; }
