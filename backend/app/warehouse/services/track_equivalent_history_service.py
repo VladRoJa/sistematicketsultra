@@ -75,7 +75,18 @@ def period_values(bundle, config, month_end, branches):
                    agregadoras=agg, totales=ultra + agg if ultra is not None and agg is not None else None)
         opened = bundle.get("opening_dates", {}).get(branch)
         state = equivalents.get("estado", "sin_datos")
-        if opened is not None and opened > month_end and all(v is None for v in raw.values()):
+        # Before an evidenced opening, Ultra can already contain pre-sales.
+        # Exclude the unopened club from the operating roster only when neither
+        # provider has a source row. Keep its original Ultra count for inspection.
+        # A present but invalid provider row remains a coverage issue.
+        has_provider_row = any(
+            branch in bundle[provider]["visits"].get(report[snapshot_key], {})
+            for provider, snapshot_key in (
+                ("wellhub", "snapshot_id_wellhub"),
+                ("totalpass", "snapshot_id_totalpass"),
+            )
+        )
+        if opened is not None and opened > (cutoff or month_end) and not has_provider_row:
             state = "no_aplica"
         result[branch] = dict(raw=raw, estado=state, estimado=equivalents.get("estimado", False),
                               reglas=equivalents.get("reglas", {}))

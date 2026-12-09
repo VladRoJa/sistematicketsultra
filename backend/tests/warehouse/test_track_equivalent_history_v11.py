@@ -133,3 +133,34 @@ def test_flag_off_is_default():
     app = Flask(__name__)
     with app.app_context():
         assert not config.enabled()
+
+@pytest.mark.parametrize("presale", [None, Decimal("293")])
+def test_unopened_branch_does_not_invalidate_operating_consolidation(rules, presale):
+    bundle = sources()
+    bundle["opening_dates"] = {"B": date(2026, 5, 1)}
+    for provider in ("wellhub", "totalpass"):
+        del bundle[provider]["visits"][1]["B"]
+    bundle["ultra"]["visits"][3]["B"] = presale
+    for metric in ("agregadoras", "totales"):
+        report = history.build_equivalent_overlay(end_month="2026-04", current_business_date=None,
+            branches=_branches(), metric=metric, config=rules, bundle=bundle)
+        unopened = _point(report, "B")
+        assert unopened["estado"] == "no_aplica"
+        assert unopened["metrics"]["ultra"] == config.presented(presale)
+        assert unopened["socios_activos_cierre_mes"] is None
+        total = _point(report, "TOTAL_ULTRA")
+        assert total["coverage"] == dict(observed=1, expected=1, closed=True)
+        assert total["socios_activos_cierre_mes"] == (100 if metric == "totales" else 0)
+
+
+def test_opening_date_or_conflicting_provider_row_does_not_hide_missingness(rules):
+    bundle = sources()
+    del bundle["totalpass"]["visits"][1]["B"]
+    bundle["wellhub"]["visits"][1]["B"] = None
+    bundle["opening_dates"] = {"B": date(2026, 5, 1)}
+    values, _ = history.period_values(bundle, rules, date(2026, 4, 30), {"B"})
+    assert values["B"]["estado"] != "no_aplica"
+    del bundle["wellhub"]["visits"][1]["B"]
+    bundle["opening_dates"]["B"] = date(2026, 4, 30)
+    values, _ = history.period_values(bundle, rules, date(2026, 4, 30), {"B"})
+    assert values["B"]["estado"] != "no_aplica"
