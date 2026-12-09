@@ -1852,10 +1852,10 @@ private buildTargetMonthFromTrackDate(): string {
     metaOcupacionPxM2: this.formatDecimal(2, 1),
     metaOcupacionMes: this.formatDecimal(metaOcupacionMes, 1),
     ocupacionActual: this.formatDecimal(ocupacionActual, 1),
-    sociosWellhubEq: this.formatOptionalEquivalentes(row.socios_wellhub_eq),
-    sociosTotalpassEq: this.formatOptionalEquivalentes(row.socios_totalpass_eq),
-    sociosAgregadorasEq: this.formatOptionalEquivalentes(row.socios_agregadoras_eq),
-    sociosTotalesEq: this.formatOptionalEquivalentes(row.socios_totales_eq),
+    sociosWellhubEq: this.formatEquivalentMember(row, 'socios_wellhub_eq'),
+    sociosTotalpassEq: this.formatEquivalentMember(row, 'socios_totalpass_eq'),
+    sociosAgregadorasEq: this.formatEquivalentMember(row, 'socios_agregadoras_eq'),
+    sociosTotalesEq: this.formatEquivalentMember(row, 'socios_totales_eq'),
     ocupacionTotalEq: this.formatOptionalEquivalentes(row.ocupacion_total_eq),
     diferenciaOcupacionInicioLabel: this.formatSignedDecimal(diferenciaOcupacionInicio, 1),
     diferenciaOcupacionInicioTone: this.getDifferenceTone(diferenciaOcupacionInicio),
@@ -2226,6 +2226,10 @@ private buildTargetMonthFromTrackDate(): string {
       socios_agregadoras_eq: agregadorasEq,
       socios_totales_eq: totalEq,
       ocupacion_total_eq: totalEq !== null && totalM2 > 0 ? totalEq / totalM2 : null,
+      equivalentes_presentados: rows.length > 0 && rows.every(row => row.equivalentes_decimales !== undefined)
+        ? Object.fromEntries(['socios_wellhub_eq', 'socios_totalpass_eq', 'socios_agregadoras_eq', 'socios_totales_eq'].map(key =>
+          [key, this.sumPresentedEquivalent(rows, key)]))
+        : undefined,
       reactivaciones_real_mtd: this.sumNumber(rows, 'reactivaciones_real_mtd'),
       bajas_reales_mtd: this.sumNumber(rows, 'bajas_reales_mtd'),
       ingreso_real_base_mtd: this.sumNumber(rows, 'ingreso_real_base_mtd'),
@@ -2576,6 +2580,34 @@ private getDaysInMonth(year: number, month: number): number {
     return new Intl.NumberFormat('es-MX', {
       maximumFractionDigits: 0,
     }).format(value ?? 0);
+  }
+
+  private formatEquivalentMember(row: TrackDailyMartRow, key: 'socios_wellhub_eq' | 'socios_totalpass_eq' | 'socios_agregadoras_eq' | 'socios_totales_eq'): string {
+    if (row.equivalentes_presentados) {
+      const value = row.equivalentes_presentados[key];
+      return value == null ? '?' : this.formatInteger(value);
+    }
+    return this.formatOptionalEquivalentes(row[key]);
+  }
+
+  // Use the unrounded decimal strings for consolidated display, never sums of rounded members.
+  private sumPresentedEquivalent(rows: TrackDailyMartRow[], key: string): number | null {
+    const parts: Array<{ digits: bigint; scale: number }> = [];
+    for (const row of rows) {
+      const value = row.equivalentes_decimales?.[key];
+      if (value == null) return null;
+      const match = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(value);
+      if (!match) return null;
+      const frac = match[2] || '';
+      const scale = frac.length - Number(match[3] || 0);
+      if (!Number.isSafeInteger(scale) || Math.abs(scale) > 100) return null;
+      parts.push({digits: BigInt(match[1] + frac), scale});
+    }
+    const scale = Math.max(0, ...parts.map(part => part.scale));
+    const divisor = 10n ** BigInt(scale);
+    const total = parts.reduce((sum, part) => sum + part.digits * 10n ** BigInt(scale - part.scale), 0n);
+    const rounded = total / divisor + (2n * (total % divisor) > divisor ? 1n : 0n);
+    return Number(rounded);
   }
 
   private formatOptionalEquivalentes(value: number | null | undefined): string {

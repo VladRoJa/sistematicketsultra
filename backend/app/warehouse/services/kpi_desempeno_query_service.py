@@ -1589,7 +1589,13 @@ def build_monthly_branch_year_overlay_section(
     start_year: Any = 2023,
     end_month: Any,
     current_business_date: date | None = None,
+    metric: str = "ultra",
+    authorized_branches=None,
 ) -> dict[str, Any]:
+    if metric != "ultra":
+        from app.warehouse.services.track_equivalent_history_service import build_equivalent_overlay
+        return build_equivalent_overlay(end_month=end_month, current_business_date=current_business_date,
+                                        branches=authorized_branches, metric=metric)
     end_year, end_month_number, normalized_end_month = _ensure_target_month(end_month)
 
     try:

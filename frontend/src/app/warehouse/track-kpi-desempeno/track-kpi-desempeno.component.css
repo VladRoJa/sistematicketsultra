@@ -1313,19 +1313,19 @@ td {
 }
 
 /* KPI Desempeño year overlay base vs compare highlight */
-polyline.year-overlay-line.base {
+path.year-overlay-line.base {
   stroke-dasharray: 7 5;
   stroke-width: 3.2;
   opacity: 0.92;
 }
 
-polyline.year-overlay-line.compare {
+path.year-overlay-line.compare {
   stroke-dasharray: none;
   stroke-width: 4;
   opacity: 1;
 }
 
-polyline.year-overlay-line.base.compare {
+path.year-overlay-line.base.compare {
   stroke-dasharray: none;
   stroke-width: 4.4;
   opacity: 1;
@@ -1377,22 +1377,22 @@ circle.year-overlay-line.base.compare.point {
   stroke-width: 1.4;
 }
 
-.year-overlay-detail-card polyline.year-overlay-line.shadow {
+.year-overlay-detail-card path.year-overlay-line.shadow {
   stroke-width: 3.2;
   opacity: 0.22;
 }
 
-.year-overlay-detail-card polyline.year-overlay-line.base {
+.year-overlay-detail-card path.year-overlay-line.base {
   stroke-width: 4.2;
   opacity: 0.92;
 }
 
-.year-overlay-detail-card polyline.year-overlay-line.compare {
+.year-overlay-detail-card path.year-overlay-line.compare {
   stroke-width: 5;
   opacity: 1;
 }
 
-.year-overlay-detail-card polyline.year-overlay-line.base.compare {
+.year-overlay-detail-card path.year-overlay-line.base.compare {
   stroke-width: 5.4;
   opacity: 1;
 }
@@ -1425,8 +1425,8 @@ circle.year-overlay-line.base.compare.point {
   border-top: 2px dashed currentColor;
   vertical-align: middle;
 }
-polyline.year-overlay-line.provisional,
-.year-overlay-detail-card polyline.year-overlay-line.provisional {
+path.year-overlay-line.provisional,
+.year-overlay-detail-card path.year-overlay-line.provisional {
   stroke-dasharray: 4 4;
 }
 circle.year-overlay-line.point.provisional,

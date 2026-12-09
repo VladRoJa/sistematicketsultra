@@ -2,6 +2,7 @@ import { CommonModule } from '@angular/common';
 import { Component, OnInit, OnDestroy } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Subscription, interval } from 'rxjs';
+import { TrackEquivalentConfigComponent } from '../track-equivalent-config/track-equivalent-config.component';
 
 import {
   KpiDesempenoDisplayGranularity,
@@ -180,11 +181,24 @@ type KpiBranchSeriesSection =
 @Component({
   selector: 'app-track-kpi-desempeno',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, TrackEquivalentConfigComponent],
   templateUrl: './track-kpi-desempeno.component.html',
   styleUrls: ['./track-kpi-desempeno.component.css'],
 })
 export class TrackKpiDesempenoComponent implements OnInit, OnDestroy {
+  sociosMetric: 'ultra' | 'agregadoras' | 'totales' = 'totales';
+  equivalentsEnabled = false;
+  canConfigureFactors = false;
+  showFactorConfiguration = false;
+  private capabilitiesSubscription?: Subscription;
+  readonly sociosMetricOptions = [
+    { value: 'ultra', label: 'Socios Ultra' },
+    { value: 'agregadoras', label: 'Socios agregadoras' },
+    { value: 'totales', label: 'Socios totales' },
+  ];
+  get sociosMetricLabel(): string {
+    return this.sociosMetricOptions.find(option => option.value === this.sociosMetric)?.label || 'Socios Ultra';
+  }
   targetMonth = '';
   startMonth = '';
   historyGranularity: KpiDesempenoDisplayGranularity = 'weekly';
@@ -251,7 +265,15 @@ export class TrackKpiDesempenoComponent implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     this.initializeDefaultMonths();
-    this.loadReport();
+    this.capabilitiesSubscription = this.kpiDesempenoService.getEquivalentCapabilities().subscribe({
+      next: capabilities => {
+        this.equivalentsEnabled = capabilities.enabled;
+        this.canConfigureFactors = capabilities.can_configure;
+        this.sociosMetric = capabilities.enabled ? 'totales' : 'ultra';
+        this.loadReport();
+      },
+      error: error => { this.errorMessage = this.resolveErrorMessage(error); },
+    });
     this.refreshSubscription = interval(60 * 60 * 1000).subscribe(() => {
       if (this.loading) { return; }
       const latestClosed = this.shiftMonth(this.getCurrentBusinessMonth(), -1);
@@ -269,6 +291,7 @@ export class TrackKpiDesempenoComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.capabilitiesSubscription?.unsubscribe();
     this.refreshSubscription?.unsubscribe();
     this.reportSubscription?.unsubscribe();
   }
@@ -503,6 +526,7 @@ export class TrackKpiDesempenoComponent implements OnInit, OnDestroy {
       startMonth: this.startMonth,
       historyGranularity: this.historyGranularity,
       includeCurrentMonth: true,
+      sociosMetric: this.sociosMetric,
     }).subscribe({
       next: (response) => {
         this.report = response;
@@ -684,8 +708,7 @@ export class TrackKpiDesempenoComponent implements OnInit, OnDestroy {
   }
 
   getYearOverlayColor(year: number): string {
-    const section = this.monthlyBranchYearOverlaySection;
-    const yearIndex = section?.years?.indexOf(year) ?? -1;
+    const yearIndex = year - 2023;
 
     if (yearIndex < 0) {
       return this.yearOverlayColors[0];
@@ -1079,7 +1102,21 @@ export class TrackKpiDesempenoComponent implements OnInit, OnDestroy {
               activeTotalLabel: this.formatYearOverlayActiveTotalLabel(
                 month.label, yearSeries.year, month.is_provisional === true, month.source?.captured_at,
               ),
-              tooltip: month.is_provisional
+              tooltip: month.metrics
+                ? [
+                    `Sucursal: ${row.branch.track_label}`, `${this.sociosMetricLabel}: ${this.formatOptionalNumber(value)}`,
+                    `Periodo: ${yearSeries.year}-${String(month.month).padStart(2, '0')}`,
+                    `Corte: ${month.source?.business_date || 'Sin datos'}`, `Cobertura: ${month.estado}`,
+                    `${month.coverage?.observed}/${month.coverage?.expected} sucursales · ${month.coverage?.closed ? 'Cierre' : 'Corte parcial'}`,
+                    `Ultra: ${this.formatOptionalNumber(month.metrics['ultra'])}`,
+                    `Wellhub: ${this.formatOptionalNumber(month.metrics['wellhub'])}`,
+                    `TotalPass: ${this.formatOptionalNumber(month.metrics['totalpass'])}`,
+                    `Agregadoras: ${this.formatOptionalNumber(month.metrics['agregadoras'])}`,
+                    `Total: ${this.formatOptionalNumber(month.metrics['totales'])}`,
+                    month.estimado ? 'Histórico estimado; no acredita clasificación comercial' : '',
+                    `Configuración: ${month.config_version}`,
+                  ].filter(Boolean).join('\n')
+                : month.is_provisional
                 ? [`Sucursal: ${row.branch.track_label}`, `Año: ${yearSeries.year}`,
                     `Mes en curso: ${month.label}`, `Socios activos: ${this.formatNumber(value)}`,
                     this.currentOverlayStatus].join('\n')
@@ -1109,7 +1146,7 @@ export class TrackKpiDesempenoComponent implements OnInit, OnDestroy {
           : undefined;
         const provisionalPoints = previous && provisional ? [previous, provisional] : [];
         const toPolyline = (items: KpiYearOverlayPoint[]) =>
-          items.map((point) => `${point.x.toFixed(2)},${point.y.toFixed(2)}`).join(' ');
+          items.map((point, index) => `${index === 0 || point.month !== items[index - 1].month + 1 ? 'M' : 'L'}${point.x.toFixed(2)},${point.y.toFixed(2)}`).join(' ');
         return {
           year: yearSeries.year,
           className: this.resolveYearOverlaySeriesClassName(yearSeries.year),
