@@ -17,6 +17,13 @@ depends_on = None
 
 GO = frozenset("CARROUSEL_TJ SANTA_FE INDEPENDENCIA LOMA_BONITA SEND_MXL VILLA_VERDE PABELLON_RTO SAN_LUIS".split())
 PENDING = frozenset("SEND_CHIH AZAHARES_CUL MISION_ENS PAPALOTE_TJ PASEO_LA_PAZ PASEO_2000 TEC_MXL VILLAS_DEL_REY SEND_CUL STA_CATARINA IXTAPALUCA SAN_ISIDRO_CUL SEND_SALTILLO TLALNEPANTLA SALTILLO_VILLALTA METEPEC INSURGENTES SERRANIA".split())
+# First confirmed operating month, not an asserted day of opening.
+# Evidence: December 2025 reconciliation and operational confirmation, 2026-12-09.
+OPERATING_MONTHS = {
+    "METEPEC": date(2026, 1, 1),
+    "SALTILLO_VILLALTA": date(2026, 1, 1),
+    "TLALNEPANTLA": date(2026, 1, 1),
+}
 CATEGORIES = [
     (1, "wellhub", "general", "General", "10", False),
     (2, "totalpass", "go", "GO", "12", False),
@@ -32,7 +39,7 @@ def seed(bind):
     """Idempotent bootstrap; historical assignments are an explicit fixed roster."""
     meta = sa.MetaData()
     tables = {name: sa.Table("track_equivalent_" + name, meta, autoload_with=bind)
-              for name in ("state", "audit", "categories", "factors", "assignments")}
+              for name in ("state", "audit", "categories", "factors", "assignments", "operating_months")}
     # A populated singleton means initialization already happened. Never reseed
     # deleted/changed operational configuration or overwrite later revisions.
     if bind.execute(sa.select(tables["state"].c.id)).first():
@@ -40,7 +47,8 @@ def seed(bind):
     bind.execute(tables["audit"].insert().values(
         version=1, actor_id=None, created_at=datetime.now(timezone.utc), operation="seed",
         reason="Contrato v1.1; histórico analítico estimado; sin atribuir planes no verificados",
-        before_json={}, after_json={"categories": [list(c) for c in CATEGORIES], "roster": sorted(GO | PENDING)},
+        before_json={}, after_json={"categories": [list(c) for c in CATEGORIES], "roster": sorted(GO | PENDING),
+                                    "operating_months": {b: v.strftime("%Y-%m") for b, v in OPERATING_MONTHS.items()}},
     ))
     for cid, provider, key, name, divisor, estimated in CATEGORIES:
         bind.execute(tables["categories"].insert().values(
@@ -49,6 +57,11 @@ def seed(bind):
             category_id=cid, effective_from=date(2025, 1, 1), version=1, divisor=Decimal(divisor)))
     catalog = sa.Table("track_branch_catalog", meta, autoload_with=bind)
     canons = set(bind.execute(sa.select(catalog.c.sucursal_canon)).scalars())
+    operating = [dict(branch=b, first_operating_month=month,
+                      evidence="Operational confirmation 2026-12-09; month precision")
+                 for b, month in sorted(OPERATING_MONTHS.items()) if b in canons]
+    if operating:
+        bind.execute(tables["operating_months"].insert(), operating)
     assignments = []
     for branch in sorted(canons):
         assignments.append(dict(branch=branch, provider="wellhub", category_id=1,
@@ -92,11 +105,17 @@ def upgrade():
         sa.Column("version", sa.Integer(), sa.ForeignKey("track_equivalent_audit.version", ondelete="RESTRICT"), primary_key=True),
         sa.Column("category_id", sa.Integer(), nullable=False),
         sa.ForeignKeyConstraint(["category_id", "provider"], ["track_equivalent_categories.id", "track_equivalent_categories.provider"], ondelete="RESTRICT"))
+    op.create_table("track_equivalent_operating_months",
+        sa.Column("branch", sa.Text(), sa.ForeignKey("track_branch_catalog.sucursal_canon", ondelete="RESTRICT"), primary_key=True),
+        sa.Column("first_operating_month", sa.Date(), nullable=False),
+        sa.Column("evidence", sa.Text(), nullable=False))
     # Monthly boundaries enforced in DB as well as API. SQLite is used only for
     # isolated structural QA; PostgreSQL is the deployment target.
     if op.get_bind().dialect.name == "postgresql":
         for table in ("track_equivalent_factors", "track_equivalent_assignments"):
             op.create_check_constraint("ck_" + table + "_month", table, "EXTRACT(DAY FROM effective_from) = 1")
+        op.create_check_constraint("ck_eq_operating_month", "track_equivalent_operating_months",
+                                   "EXTRACT(DAY FROM first_operating_month) = 1")
     seed(op.get_bind())
 
 
@@ -105,5 +124,5 @@ def downgrade():
     bind = op.get_bind()
     if bind.execute(sa.text("SELECT version FROM track_equivalent_state WHERE id=1")).scalar_one() != 1:
         raise RuntimeError("Exportar y preservar auditoría operativa antes de revertir esta migración.")
-    for table in ("assignments", "factors", "categories", "audit", "state"):
+    for table in ("operating_months", "assignments", "factors", "categories", "audit", "state"):
         op.drop_table("track_equivalent_" + table)

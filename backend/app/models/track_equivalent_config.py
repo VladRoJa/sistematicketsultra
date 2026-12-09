@@ -56,3 +56,11 @@ class TrackEquivalentAssignmentORM(db.Model):
     __table_args__ = (
         db.ForeignKeyConstraint(["category_id", "provider"], ["track_equivalent_categories.id", "track_equivalent_categories.provider"], ondelete="RESTRICT"),
     )
+
+
+class TrackEquivalentOperatingMonthORM(db.Model):
+    """Month-resolution evidence for legacy clubs without an Opening record."""
+    __tablename__ = "track_equivalent_operating_months"
+    branch = db.Column(db.Text, db.ForeignKey("track_branch_catalog.sucursal_canon", ondelete="RESTRICT"), primary_key=True)
+    first_operating_month = db.Column(db.Date, nullable=False)
+    evidence = db.Column(db.Text, nullable=False)

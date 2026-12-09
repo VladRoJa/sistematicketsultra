@@ -164,3 +164,20 @@ def test_opening_date_or_conflicting_provider_row_does_not_hide_missingness(rule
     bundle["opening_dates"]["B"] = date(2026, 4, 30)
     values, _ = history.period_values(bundle, rules, date(2026, 4, 30), {"B"})
     assert values["B"]["estado"] != "no_aplica"
+
+
+def test_legacy_confirmed_operating_month_and_actual_date_precedence(rules):
+    bundle = sources()
+    for provider in ("wellhub", "totalpass"):
+        del bundle[provider]["visits"][1]["B"]
+    bundle["operating_months"] = {"B": date(2026, 5, 1)}
+    values, _ = history.period_values(bundle, rules, date(2026, 4, 30), {"B"})
+    assert values["B"]["estado"] == "no_aplica"
+    assert values["B"]["raw"]["ultra"] == Decimal(100)
+    bundle["opening_dates"] = {"B": date(2026, 4, 1)}
+    values, _ = history.period_values(bundle, rules, date(2026, 4, 30), {"B"})
+    assert values["B"]["estado"] != "no_aplica"
+    bundle["opening_dates"] = {}
+    bundle["operating_months"]["B"] = date(2026, 4, 1)
+    values, _ = history.period_values(bundle, rules, date(2026, 4, 30), {"B"})
+    assert values["B"]["estado"] != "no_aplica"

@@ -48,11 +48,17 @@ def test_seed_exact_roster_idempotent_and_reversible(database):
     assert count("categories") == 7
     assert count("factors") == 7
     assert count("assignments") == 27 + 26 * 2
+    assert count("operating_months") == 3
+    rows = database.execute(sa.text("SELECT branch, first_operating_month FROM track_equivalent_operating_months")).all()
+    assert {row[0]: str(row[1]) for row in rows} == {
+        b: "2026-01-01" for b in ("METEPEC", "SALTILLO_VILLALTA", "TLALNEPANTLA")
+    }
     assert database.execute(sa.text("SELECT COUNT(*) FROM track_equivalent_assignments WHERE category_id=2")).scalar_one() == 8
     assert database.execute(sa.text("SELECT COUNT(*) FROM track_equivalent_assignments WHERE category_id=7")).scalar_one() == 18
     assert database.execute(sa.text("SELECT COUNT(*) FROM track_equivalent_assignments WHERE category_id IN (3,4,5)")).scalar_one() == 0
     migration.seed(database)
     assert count("assignments") == 79
+    assert count("operating_months") == 3
     migration.downgrade()
     assert not any(t.startswith("track_equivalent_") for t in sa.inspect(database).get_table_names())
     assert database.execute(sa.text("SELECT COUNT(*) FROM track_branch_catalog")).scalar_one() == 27
@@ -83,3 +89,8 @@ def test_postgres_month_boundaries(database):
             database.exec_driver_sql(
                 f"UPDATE track_equivalent_{table} SET effective_from='2025-01-02'"
             )
+
+    with pytest.raises(sa.exc.IntegrityError), database.begin_nested():
+        database.exec_driver_sql(
+            "UPDATE track_equivalent_operating_months SET first_operating_month='2026-01-02'"
+        )

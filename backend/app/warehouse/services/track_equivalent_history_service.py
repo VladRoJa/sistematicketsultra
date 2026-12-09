@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 
 from app.models.warehouse import KpiDesempenoSnapshotORM as Snapshot, KpiDesempenoSnapshotRowORM as Row, TrackBranchAliasORM, TrackBranchCatalogORM
 from app.models.openings import OpeningORM, OpeningStatus
+from app.models.track_equivalent_config import TrackEquivalentOperatingMonthORM
 from app.warehouse.services.track_socios_equivalentes_service import load_equivalent_sources, project_equivalents
 from app.warehouse.services.track_equivalent_config_service import load_config, presented
 
@@ -38,8 +39,8 @@ def load_history_sources(start, end):
     for sid, canon in duplicates:
         values[sid][canon] = None
     bundle["ultra"] = dict(snapshots=by_date, visits=values)
-    # An actual (not planned) opening date is the only evidence to exclude a
-    # club from the expected roster before opening. Do not infer from absent rows.
+    # Actual opening records take precedence. For legacy clubs without one,
+    # use explicitly confirmed operating months; never infer from absent rows.
     opening_dates = {}
     openings = OpeningORM.query.with_entities(
         TrackBranchCatalogORM.sucursal_canon, OpeningORM.actual_opening_date,
@@ -50,6 +51,10 @@ def load_history_sources(start, end):
     for canon, opened in openings:
         opening_dates[canon] = min(opening_dates.get(canon, opened), opened)
     bundle["opening_dates"] = opening_dates
+    bundle["operating_months"] = {
+        row.branch: row.first_operating_month
+        for row in TrackEquivalentOperatingMonthORM.query.all()
+    }
     return bundle
 
 
@@ -86,7 +91,11 @@ def period_values(bundle, config, month_end, branches):
                 ("totalpass", "snapshot_id_totalpass"),
             )
         )
-        if opened is not None and opened > (cutoff or month_end) and not has_provider_row:
+        comparison_date = cutoff or month_end
+        first_month = bundle.get("operating_months", {}).get(branch)
+        before_opening = (opened > comparison_date if opened is not None else
+                          first_month is not None and first_month > comparison_date.replace(day=1))
+        if before_opening and not has_provider_row:
             state = "no_aplica"
         result[branch] = dict(raw=raw, estado=state, estimado=equivalents.get("estimado", False),
                               reglas=equivalents.get("reglas", {}))

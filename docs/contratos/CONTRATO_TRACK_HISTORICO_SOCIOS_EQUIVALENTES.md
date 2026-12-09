@@ -66,6 +66,8 @@ El diagnóstico del 9 de diciembre de 2026 confirma 23 cierres mensuales comunes
 - Ante snapshots duplicados para una fecha, reutilizar el criterio determinista del servicio actual y registrar la anomalía para su revisión.
 - Mantener el alcance de sucursales y fechas de apertura conforme al catálogo y agrupaciones existentes. No considerar faltante una sucursal cuya no aplicabilidad al periodo esté acreditada.
 
+Cuando no exista una fecha real de apertura registrada, se admitirá evidencia del primer mes operativo, persistida por sucursal con su procedencia y sin atribuir un día exacto de apertura. Una fecha real registrada tendrá prioridad. Antes de dicho periodo, la ausencia de filas de ambas agregadoras se clasificará como no aplicable; la preventa seguirá perteneciendo a la serie independiente de Socios Ultra. La existencia de filas de agregadoras, incluso inválidas, impedirá ocultar una inconsistencia mediante esta regla. Para la inicialización histórica acreditada, Metepec, Saltillo Villalta y Tlalnepantla tienen enero de 2026 como primer mes operativo; Serranía utiliza su fecha real registrada en Aperturas (14 de septiembre de 2026). No se modificarán registros de Aperturas para completar esta evidencia.
+
 ### 4.3 Datos ausentes y calidad
 
 Distinguir `completo`, `parcial`, `sin datos`, `sin configuración` y `no aplica`, según la disponibilidad y validez de las fuentes y reglas. Una ausencia de fila, snapshot, factor o asignación no equivale a cero visitas. Solo se representará cero cuando exista evidencia explícita de cero o una no aplicabilidad acreditada y compatible con la métrica.
