@@ -27,6 +27,7 @@ def aggregate_venta_total_snapshot(snapshot_id: int, *, commit: bool = True) -> 
               AND report_type_key = 'venta_total'
               AND snapshot_kind = 'daily'
               AND is_canonical = true
+            FOR UPDATE
             """
         ),
         {"snapshot_id": snapshot_id},
@@ -270,6 +271,148 @@ def aggregate_missing_venta_total_snapshots(
         "max_business_date": max_business_date.isoformat() if max_business_date else None,
         "results": results,
     }
+
+def aggregate_missing_venta_total_month_closes(
+    *, before_date: date, limit: int = 1, dry_run: bool = True,
+) -> dict[str, Any]:
+    """Recover only the latest canonical month-end reports, never open days.
+
+    Each closure commits independently. Existing derived rows are preserved.
+    Dry-run is the default; the scheduler explicitly opts into writes.
+    """
+    if not 1 <= limit <= 12:
+        raise ValueError("limit must be between 1 and 12")
+
+    candidates = db.session.execute(
+        text("""
+            WITH ranked AS (
+                SELECT id, business_date,
+                       row_number() OVER (
+                           PARTITION BY business_date
+                           ORDER BY captured_at DESC, id DESC
+                       ) AS rank
+                FROM venta_total_snapshots
+                WHERE report_type_key = 'venta_total'
+                  AND snapshot_kind = 'daily'
+                  AND is_canonical = true
+                  AND business_date < :before_date
+                  AND business_date = (
+                      date_trunc('month', business_date)
+                      + interval '1 month - 1 day'
+                  )::date
+            )
+            SELECT id, business_date
+            FROM ranked
+            WHERE rank = 1
+              AND NOT EXISTS (
+                  SELECT 1 FROM track_venta_total_daily_branch_agg a
+                  WHERE a.snapshot_id = ranked.id
+              )
+            ORDER BY business_date, id
+            LIMIT :limit
+        """),
+        {"before_date": before_date, "limit": limit},
+    ).mappings().all()
+    planned = [
+        {"snapshot_id": int(row["id"]), "business_date": row["business_date"].isoformat()}
+        for row in candidates
+    ]
+    if dry_run:
+        return {"status": "dry_run", "candidates": planned, "results": []}
+
+    results = []
+    for item in planned:
+        snapshot_id = item["snapshot_id"]
+        try:
+            # Serialize with the existing per-snapshot rebuild and recheck
+            # eligibility after taking the row lock.
+            locked = db.session.execute(text("""
+                SELECT id FROM venta_total_snapshots
+                WHERE id = :id FOR UPDATE
+            """), {"id": snapshot_id}).scalar()
+            eligible = locked and db.session.execute(text("""
+                SELECT s.id FROM venta_total_snapshots s
+                WHERE s.id = :id
+                  AND s.report_type_key = 'venta_total'
+                  AND s.snapshot_kind = 'daily'
+                  AND s.is_canonical = true
+                  AND NOT EXISTS (
+                      SELECT 1 FROM venta_total_snapshots newer
+                      WHERE newer.report_type_key = s.report_type_key
+                        AND newer.snapshot_kind = s.snapshot_kind
+                        AND newer.business_date = s.business_date
+                        AND newer.is_canonical = true
+                        AND (newer.captured_at, newer.id) > (s.captured_at, s.id)
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM track_venta_total_daily_branch_agg a
+                      WHERE a.snapshot_id = s.id
+                  )
+            """), {"id": snapshot_id}).scalar()
+            if not eligible:
+                db.session.rollback()
+                results.append({**item, "status": "skipped"})
+                continue
+            # Fail closed if a sale-bearing raw branch has no unique active
+            # alias. Do not silently publish a partially mapped closure.
+            coverage = db.session.execute(text("""
+                WITH raw_branches AS (
+                    SELECT upper(trim(r.sucursal)) AS raw_name, count(*) AS row_count
+                    FROM venta_total_snapshot_rows r
+                    JOIN venta_total_snapshots s ON s.id = r.snapshot_id
+                    WHERE r.snapshot_id = :id
+                      AND r.fecha ~ '^[0-9]{2}-[0-9]{2}-[0-9]{2}$'
+                      AND to_date(r.fecha, 'DD-MM-YY') >= date_trunc('month', s.business_date)::date
+                      AND to_date(r.fecha, 'DD-MM-YY') <= s.business_date
+                      AND upper(trim(r.estatus)) IN ('ACTIVO', 'FACTURADO')
+                      AND upper(trim(r.sucursal)) NOT IN :excluded
+                    GROUP BY 1
+                ), mapped AS (
+                    SELECT raw.raw_name, raw.row_count,
+                           count(a.raw_branch_name) AS alias_count,
+                           count(a.raw_branch_name) FILTER (
+                               WHERE upper(trim(a.sucursal_canon)) NOT IN :excluded
+                           ) AS included_count
+                    FROM raw_branches raw
+                    LEFT JOIN track_branch_aliases a
+                      ON a.source_family = 'gasca_family'
+                     AND a.is_active = true
+                     AND upper(trim(a.raw_branch_name)) = raw.raw_name
+                    GROUP BY raw.raw_name, raw.row_count
+                )
+                SELECT count(*) FILTER (WHERE alias_count <> 1) AS invalid_aliases,
+                       coalesce(sum(row_count) FILTER (WHERE included_count = 1), 0) AS expected_rows
+                FROM mapped
+            """).bindparams(bindparam("excluded", expanding=True)), {
+                "id": snapshot_id, "excluded": tuple(EXCLUDED_BRANCHES),
+            }).mappings().one()
+            if coverage["invalid_aliases"] or not coverage["expected_rows"]:
+                db.session.rollback()
+                results.append({**item, "status": "failed_validation", "reason": "invalid_source_alias_coverage"})
+                continue
+
+            result = aggregate_venta_total_snapshot(snapshot_id, commit=False)
+            aggregated_rows = db.session.execute(text("""
+                SELECT coalesce(sum(row_count), 0)
+                FROM track_venta_total_daily_branch_agg WHERE snapshot_id = :id
+            """), {"id": snapshot_id}).scalar()
+            if (result["status"] != "ok" or result["rows_deleted"] != 0
+                    or result["rows_inserted"] <= 0
+                    or aggregated_rows != coverage["expected_rows"]):
+                db.session.rollback()
+                results.append({**item, "status": "failed_validation"})
+                continue
+            db.session.commit()
+            results.append(result)
+        except Exception:
+            db.session.rollback()
+            raise
+    return {
+        "status": "partial" if any(r["status"] == "failed_validation" for r in results) else "ok",
+        "candidates": planned,
+        "results": results,
+    }
+
 
 def get_venta_total_daily_branch_agg_health() -> dict[str, Any]:
     row = db.session.execute(

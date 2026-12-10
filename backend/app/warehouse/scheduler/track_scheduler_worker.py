@@ -38,6 +38,9 @@ from app.warehouse.jobs.agregadoras_consolidado_publisher import (
     AgregadorasConsolidadoPublishError,
     publish_agregadoras_consolidado_output,
 )
+from app.warehouse.services.track_venta_total_agg_service import (
+    aggregate_missing_venta_total_month_closes,
+)
 from app.warehouse.services.warehouse_retention_service import (
     purge_venta_total_non_canonical_snapshots,
 )
@@ -524,6 +527,17 @@ def _resolved_schedule_snapshot() -> dict:
     }
 
 
+def _should_run_forecast_history_recovery(
+    *, now_local: datetime, last_run_date: date | None,
+) -> bool:
+    # Opt-in rollout; the historical backfill is never run inside a web request.
+    enabled = os.getenv("TRACK_FORECAST_MONTH_CLOSE_AGG_ENABLED", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+    # Start at local noon, or the first free cycle after noon.
+    return enabled and now_local.hour >= 12 and last_run_date != now_local.date()
+
+
 def run_scheduler_loop() -> None:
     poll_interval_seconds = _env_int(
         "TRACK_SCHEDULER_POLL_INTERVAL_SECONDS",
@@ -538,6 +552,7 @@ def run_scheduler_loop() -> None:
 
     app = create_app()
     last_warehouse_retention_run_date: date | None = None
+    last_forecast_history_run_date: date | None = None
     last_agregadoras_export_check_key: str | None = None
     last_agregadoras_export_error: str | None = None
 
@@ -699,6 +714,22 @@ def run_scheduler_loop() -> None:
                             "Track scheduler falló procesando "
                             "solicitud manual de cierre canónico."
                         )
+
+                if decision is None and _should_run_forecast_history_recovery(
+                    now_local=now_local, last_run_date=last_forecast_history_run_date,
+                ):
+                    last_forecast_history_run_date = now_local.date()
+                    try:
+                        # Clear the previous read transaction; work is bounded to one closure.
+                        db.session.remove()
+                        result = aggregate_missing_venta_total_month_closes(
+                            before_date=now_local.date(), limit=1, dry_run=False,
+                        )
+                        LOGGER.info("Track forecast historical close recovery: %s", result)
+                    except Exception:
+                        LOGGER.exception("Track forecast historical close recovery failed")
+                    finally:
+                        db.session.remove()
 
                 if decision is None:
                     try:

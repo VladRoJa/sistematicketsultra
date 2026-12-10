@@ -9,6 +9,16 @@ on:
       - 'backend/app/track_alerts/services/track_alert_rules_service.py'
       - 'backend/app/track_alerts/services/track_alert_event_service.py'
       - 'backend/app/warehouse/services/track_forecast_service.py'
+      - 'backend/app/warehouse/services/track_forecast_center_service.py'
+      - 'backend/app/warehouse/services/track_venta_total_agg_service.py'
+      - 'backend/app/warehouse/scheduler/track_scheduler_worker.py'
+      - 'backend/tests/warehouse/test_track_forecast_closed_history_postgres.py'
+      - 'backend/tests/warehouse/test_track_forecast_seasonality_backtest.py'
+      - 'backend/scripts/track_forecast_seasonality_backtest.py'
+      - 'backend/tests/warehouse/test_track_scheduler_retention.py'
+      - 'backend/tests/warehouse/test_track_venta_total_agg_service.py'
+      - 'backend/tests/test_track_forecast_service.py'
+      - 'backend/tests/test_track_forecast_center_service.py'
       - 'backend/app/routes/track_routes.py'
       - 'backend/app/warehouse/services/scheduler_priority_service.py'
       - 'backend/tests/warehouse/test_track_m3c1_reader_invisibility_postgres.py'
@@ -78,6 +88,11 @@ jobs:
             tests/warehouse/test_track_daily_query_version_service.py \
             tests/test_track_alert_region_rules_service.py \
             tests/test_track_forecast_service.py \
+            tests/test_track_forecast_center_service.py \
+            tests/warehouse/test_track_forecast_closed_history_postgres.py \
+            tests/warehouse/test_track_forecast_seasonality_backtest.py \
+            tests/warehouse/test_track_scheduler_retention.py \
+            tests/warehouse/test_track_venta_total_agg_service.py \
             tests/test_track_excel_export_service.py \
             tests/warehouse/test_commercial_daily_reports_service.py \
             tests/test_track_regional_operational_service.py \

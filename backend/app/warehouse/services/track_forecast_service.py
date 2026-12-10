@@ -474,9 +474,9 @@ def _resolve_latest_canonical_snapshots_by_year(
         return {}
 
     month_filters = [
-        and_(
-            VentaTotalSnapshotORM.business_date >= business_month,
-            VentaTotalSnapshotORM.business_date < _next_month(business_month),
+        VentaTotalSnapshotORM.business_date
+        == business_month.replace(
+            day=monthrange(business_month.year, business_month.month)[1]
         )
         for business_month in business_months
     ]
@@ -1686,6 +1686,28 @@ def _resolve_goal_from_track_monthly_targets(
     return _to_float(rows["goal_month"]), int(rows["available_count"] or 0)
 
 
+# All historical SUM readers must use one canonical month-end snapshot.
+# Daily Venta Total snapshots contain cumulative month-to-date report rows.
+_CLOSED_HISTORY_SNAPSHOT_SQL = """
+                  AND s.business_date = (
+                      date_trunc('month', s.business_date)
+                      + interval '1 month - 1 day'
+                  )::date
+                  AND a.business_month = date_trunc('month', s.business_date)::date
+                  AND a.sale_date >= a.business_month
+                  AND a.sale_date <= s.business_date
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM venta_total_snapshots newer
+                      WHERE newer.report_type_key = s.report_type_key
+                        AND newer.snapshot_kind = s.snapshot_kind
+                        AND newer.is_canonical = true
+                        AND newer.business_date = s.business_date
+                        AND (newer.captured_at, newer.id) > (s.captured_at, s.id)
+                  )
+"""
+
+
 def _build_historical_curve(
     *,
     target_month: date,
@@ -1725,6 +1747,7 @@ def _build_historical_curve(
                 WHERE s.report_type_key = 'venta_total'
                   AND s.snapshot_kind = 'daily'
                   AND s.is_canonical = true
+                  {_CLOSED_HISTORY_SNAPSHOT_SQL}
                   AND a.business_month >= :history_start_date
                   AND a.business_month < :history_end_date
                   AND EXTRACT(MONTH FROM a.business_month)::int = :target_month_number
@@ -2155,6 +2178,7 @@ def _build_same_day_history(
                 WHERE s.report_type_key = 'venta_total'
                   AND s.snapshot_kind = 'daily'
                   AND s.is_canonical = true
+                  {_CLOSED_HISTORY_SNAPSHOT_SQL}
                   AND a.business_month >= :history_start_date
                   AND a.business_month < :history_end_date
                   AND EXTRACT(MONTH FROM a.business_month)::int = :target_month_number
@@ -2617,7 +2641,7 @@ def _build_branch_drivers(
 
     rows = db.session.execute(
         text(
-            """
+            f"""
             WITH historical AS (
                 SELECT
                     upper(trim(a.sucursal_canon)) AS sucursal_canon,
@@ -2630,6 +2654,7 @@ def _build_branch_drivers(
                 WHERE s.report_type_key = 'venta_total'
                   AND s.snapshot_kind = 'daily'
                   AND s.is_canonical = true
+                  {_CLOSED_HISTORY_SNAPSHOT_SQL}
                   AND a.business_month >= :history_start_date
                   AND a.business_month < :history_end_date
                   AND EXTRACT(MONTH FROM a.business_month)::int = :target_month_number
@@ -2874,7 +2899,7 @@ def _build_cohort_forecast(
 
     rows = db.session.execute(
         text(
-            """
+            f"""
             WITH historical AS (
                 SELECT
                     upper(trim(a.sucursal_canon)) AS sucursal_canon,
@@ -2887,6 +2912,7 @@ def _build_cohort_forecast(
                 WHERE s.report_type_key = 'venta_total'
                   AND s.snapshot_kind = 'daily'
                   AND s.is_canonical = true
+                  {_CLOSED_HISTORY_SNAPSHOT_SQL}
                   AND a.business_month >= :history_start_date
                   AND a.business_month < :history_end_date
                   AND EXTRACT(MONTH FROM a.business_month)::int = :target_month_number
@@ -3315,9 +3341,14 @@ def _build_anchored_remaining_forecast(
                   AND s.is_canonical = true
                   AND date_trunc('month', s.business_date)::date >= :history_start
                   AND date_trunc('month', s.business_date)::date < :target_month
+                  AND s.business_date = (
+                      date_trunc('month', s.business_date)
+                      + interval '1 month - 1 day'
+                  )::date
                 ORDER BY
                     date_trunc('month', s.business_date)::date,
                     s.business_date DESC,
+                    s.captured_at DESC,
                     s.id DESC
             ),
             branch_daily AS (

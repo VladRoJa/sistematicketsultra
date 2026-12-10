@@ -1521,6 +1521,29 @@ class BranchHistoricalDailySeriesTest(unittest.TestCase):
         self.assertEqual(item["snapshot_id"], 302)
         self.assertEqual(item["full_month_total"], Decimal("7.00"))
 
+    def test_partial_month_is_not_a_historical_close(self):
+        self._add_snapshot(snapshot_id=303, business_date=date(2025, 7, 15))
+        self._add_daily_total(
+            snapshot_id=303, sale_date=date(2025, 7, 1), total="100.00",
+        )
+
+        item = self._build()[0]
+
+        self.assertEqual(item["status"], "no_canonical_snapshot")
+        self.assertIsNone(item["snapshot_id"])
+
+    def test_missing_aggregate_does_not_fall_back_to_partial_snapshot(self):
+        self._add_snapshot(snapshot_id=304, business_date=date(2025, 7, 15))
+        self._add_snapshot(snapshot_id=305, business_date=date(2025, 7, 31))
+        self._add_daily_total(
+            snapshot_id=304, sale_date=date(2025, 7, 1), total="100.00",
+        )
+
+        item = self._build()[0]
+
+        self.assertEqual(item["status"], "no_branch_rows")
+        self.assertEqual(item["snapshot_id"], 305)
+
     def test_mtd_at_cutoff_matches_requested_day(self):
         self._add_snapshot(snapshot_id=401, business_date=date(2025, 7, 31))
         for day, total in ((1, "2.00"), (2, "3.00"), (3, "4.00")):

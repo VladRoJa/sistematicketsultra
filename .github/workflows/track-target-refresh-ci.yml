@@ -70,8 +70,13 @@ jobs:
         run: |
           python - <<'PY'
           from alembic.script import ScriptDirectory
-          heads = ScriptDirectory('migrations').get_heads()
-          assert heads == ['trgm120426'], f'Alembic heads inesperadas: {heads}'
+          script = ScriptDirectory('migrations')
+          heads = script.get_heads()
+          assert len(heads) == 1, f'Alembic heads inesperadas: {heads}'
+          lineage = {
+              revision.revision for revision in script.walk_revisions(base='base', head=heads[0])
+          }
+          assert 'trgm120426' in lineage, f'Falta migraci?n de metas en el linaje: {heads}'
           PY
       - name: Test month normalization and immutable financial lineage
         run: |
