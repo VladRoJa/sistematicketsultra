@@ -7,7 +7,9 @@ from unittest.mock import MagicMock
 import pytest
 from flask import Flask
 from app.services import marketing_pass_conversion_dispatch as svc
-from app.services.marketing_pass_conversion_authorization import read_authorizations, VERSION
+from app.services.marketing_pass_conversion_authorization import (
+    read_authorizations, VERSION, authorization_policy, FILE_POLICY, CONTRACT_POLICY,
+)
 from app.services.marketing_pass_conversion_template import template_payload, expected_fingerprint
 from app.services.marketing_campaign_v2_template_upload_service import validate_template
 from app.services.marketing_campaign_v2_contact_gate_service import (
@@ -135,7 +137,8 @@ def test_restart_prior_mandate_never_refreezes(monkeypatch):
     assert svc.run_send()=={"status":"MANDATE_EXISTS_REVIEW","mandate_id":123}
     session.rollback.assert_called_once()
 
-def test_prepares_exact_groups_without_provider_calls(monkeypatch):
+@pytest.mark.parametrize("policy",[FILE_POLICY,CONTRACT_POLICY])
+def test_prepares_exact_groups_without_provider_calls(monkeypatch,policy):
     from app.services.marketing_pass_conversion_policy import Visit
     monkeypatch.setattr(svc,"_utcnow",lambda:NOW)
     monkeypatch.setattr(svc,"_settings",lambda now:(DAY,date(2026,11,1),47,Decimal("100")))
@@ -147,7 +150,8 @@ def test_prepares_exact_groups_without_provider_calls(monkeypatch):
         visits=[Visit(P,"A",date(2026,12,20))],purchases=[],active=set(),branches={"A"},
         sources=[],active_snapshot=1,active_cutoff=DAY.isoformat(),missing_sale_phones=0))
     monkeypatch.setattr(svc,"_verify_sources",lambda *a:None)
-    monkeypatch.setattr(svc,"_authorization",lambda day:({P},"a"*64))
+    monkeypatch.setenv("PASS_CONVERSION_CONTRACT_REFERENCE","SYNTHETIC-CONTRACT")
+    monkeypatch.setattr(svc,"_authorization",lambda day:({P} if policy==FILE_POLICY else None,"a"*64,policy))
     monkeypatch.setattr(svc,"get_blacklisted_phones",lambda **kw:set())
     monkeypatch.setattr(svc,"load_history",lambda **kw:[])
     monkeypatch.setattr(svc,"_template",lambda s:(NS(id=92,upload_fingerprint="b"*64),{"channel"}))
@@ -187,3 +191,39 @@ def test_prepares_exact_groups_without_provider_calls(monkeypatch):
     assert len(frozen)==len(enqueues)==1 and enqueues[0]["expected_phones"]=={P}
     assert audits[0].action==svc.ACTION and audits[0].details["maximum_estimated_usd"]=="0.0542"
     assert P not in json.dumps(audits[0].details)
+    assert audits[0].details["contact_policy"]==policy
+    assert audits[0].details["individual_consent_verified"] is (policy==FILE_POLICY)
+    assert audits[0].details["contract_reference"]==("SYNTHETIC-CONTRACT" if policy==CONTRACT_POLICY else None)
+
+def test_contract_policy_explicit_and_revocable(monkeypatch):
+    monkeypatch.delenv("PASS_CONVERSION_AUTHORIZATION_FILE",raising=False)
+    monkeypatch.delenv("PASS_CONVERSION_CONTACT_POLICY",raising=False)
+    with pytest.raises(ValueError,match="AUTHORIZATION_SOURCE_MISSING"):
+        authorization_policy(DAY)
+    monkeypatch.setenv("PASS_CONVERSION_CONTACT_POLICY",CONTRACT_POLICY)
+    monkeypatch.delenv("PASS_CONVERSION_CONTRACT_ATTESTED",raising=False)
+    with pytest.raises(ValueError,match="CONTRACT_NOT_ATTESTED"):
+        authorization_policy(DAY)
+    monkeypatch.setenv("PASS_CONVERSION_CONTRACT_ATTESTED","true")
+    monkeypatch.setenv("PASS_CONVERSION_CONTRACT_REFERENCE","SYNTHETIC-CONTRACT")
+    phones,digest,policy=authorization_policy(DAY)
+    assert phones is None and policy==CONTRACT_POLICY and len(digest)==64
+    monkeypatch.setenv("PASS_CONVERSION_CONTRACT_REFERENCE","SYNTHETIC-CHANGED")
+    assert authorization_policy(DAY)[1]!=digest
+    monkeypatch.setenv("PASS_CONVERSION_AUTHORIZATION_FILE","not-a-real-file")
+    with pytest.raises(ValueError,match="CONTACT_POLICY_INVALID"):
+        authorization_policy(DAY)
+
+def test_contract_contact_gate_revalidates_opt_out_and_policy(monkeypatch):
+    monkeypatch.setattr(svc,"_authorization",lambda day:(None,"a"*64,CONTRACT_POLICY))
+    monkeypatch.setattr(svc,"get_blacklisted_phones",lambda **kw:{P})
+    monkeypatch.setattr(svc,"load_history",lambda **kw:[])
+    kwargs=dict(phones={P},day=DAY,authorization_digest="a"*64,
+                contact_policy=CONTRACT_POLICY,session=object())
+    with pytest.raises(ValueError,match="BLACKLIST_CHANGED"):
+        svc._check_contacts(**kwargs)
+    monkeypatch.setattr(svc,"get_blacklisted_phones",lambda **kw:set())
+    svc._check_contacts(**kwargs)
+    monkeypatch.setattr(svc,"_authorization",lambda day:(None,"b"*64,CONTRACT_POLICY))
+    with pytest.raises(ValueError,match="AUTHORIZATION_CHANGED"):
+        svc._check_contacts(**kwargs)

@@ -21,7 +21,7 @@ from app.services.marketing_campaign_v2_usd_pricing_service import USD_PER_DELIV
 from app.services.marketing_campaign_v2_blacklist_service import get_blacklisted_phones
 from app.services.marketing_phone import normalize_phone, normalize_member_phone
 from app.services.marketing_campaign_v2_dispatch_branch_service import CampaignV2DispatchBranchResolver
-from app.services.marketing_pass_conversion_authorization import read_authorizations
+from app.services.marketing_pass_conversion_authorization import authorization_policy, FILE_POLICY
 from app.services.marketing_sales_funnel_service import (
     _select_venta_total_snapshot, _select_new_sales_detail_snapshot,
     _load_branch_alias_map, _load_new_sales, _normalize_text, _parse_row_date,
@@ -188,8 +188,17 @@ def run_preview(*,now):
     history=load_history(session=session)
     # With no authoritative file, estimate potential only. No consent is
     # inferred, no recipient list is persisted, and PREVIEW cannot send.
-    authorization_file=os.getenv("PASS_CONVERSION_AUTHORIZATION_FILE","")
-    authorized=read_authorizations(authorization_file,day)[0] if authorization_file else phones
+    authorization_file=os.getenv("PASS_CONVERSION_AUTHORIZATION_FILE","").strip()
+    policy=os.getenv("PASS_CONVERSION_CONTACT_POLICY",FILE_POLICY).strip()
+    verified=False
+    if authorization_file or policy!=FILE_POLICY:
+        authorized,_,policy=authorization_policy(day)
+        verified=policy==FILE_POLICY
+        if authorized is None:
+            authorized=phones
+    else:
+        authorized=phones
+        policy="POTENTIAL_ONLY"
     selection=select_candidates(run_day=day,visits=loaded["visits"],
         purchases=loaded["purchases"],active_phones=loaded["active"],
         blacklisted_phones=blocked,authorized_phones=authorized,contacts=history,
@@ -203,7 +212,7 @@ def run_preview(*,now):
         missing_sale_phones=loaded["missing_sale_phones"],potential_recipients=count,
         branch_counts=dict(Counter(c.branch for c in selection.candidates)),
         excluded=selection.excluded,estimated_maximum_usd=str(Decimal(count)*USD_PER_DELIVERED),
-        individual_consent_verified=bool(authorization_file),send_authorized=False,provider_requests=0,
+        contact_policy=policy,individual_consent_verified=verified,send_authorized=False,provider_requests=0,
         history_scope="SUITE_CAMPAIGN_V2_ONLY")
     record=Audit(action="JOB_COMPLETED",performed_by_user_id=actor,details=summary)
     session.add(record)
