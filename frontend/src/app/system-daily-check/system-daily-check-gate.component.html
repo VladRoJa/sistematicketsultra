@@ -14,6 +14,16 @@
         <p>{{ introSubtitle }}</p>
       </div>
 
+      <div *ngIf="previewMode" class="daily-check-preview-controls">
+        <label>
+          <input type="checkbox" [(ngModel)]="hidePreviewPermanently" />
+          No mostrar más
+        </label>
+        <button type="button" class="daily-check-secondary" (click)="closePreview()">
+          Cerrar
+        </button>
+      </div>
+
       <div class="daily-check-header__meta" *ngIf="selectedBranch">
         <strong>{{ selectedBranch?.sucursal }}</strong>
         <span *ngIf="status?.business_date">
@@ -379,6 +389,7 @@
         <div class="daily-check-footer__copy">
           <strong *ngIf="isMandatory">Esta revisión ya es obligatoria.</strong>
           <span *ngIf="isMandatory">Completa y envía para continuar.</span>
+          <span *ngIf="previewMode">Solo prueba. No se guardará ninguna respuesta.</span>
           <span *ngIf="!isMandatory && status?.postpone_count === 1">
             Te queda un aplazamiento.
           </span>

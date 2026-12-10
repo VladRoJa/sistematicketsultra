@@ -13,6 +13,14 @@ def has_system_daily_check_mvp_access(user) -> bool:
     )
 
 
+def has_system_daily_check_preview_access(user) -> bool:
+    """Read-only validation; never grants operational capture access."""
+    return user is not None and (
+        _normalize(getattr(user, "rol", None)) == "SISTEMAS"
+        or _normalize(getattr(user, "username", None)) == "ADMICORP"
+    )
+
+
 def has_system_daily_check_bi_access(user) -> bool:
     """Acceso BI: rol SISTEMAS o cuentas específicas ADMICORP y SOPORTE."""
     return user is not None and (

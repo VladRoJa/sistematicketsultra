@@ -2,6 +2,7 @@ import {
   buildSystemDailyCheckQuestionGroups,
   canSystemDailyCheckPostpone,
   isSystemDailyCheckMvpCandidate,
+  systemDailyCheckPreviewDismissKey,
   isSystemDailyCheckQuestionComplete,
   resolveSystemDailyCheckGatePresentation,
 } from '../src/app/system-daily-check/system-daily-check-gate-state';
@@ -235,3 +236,15 @@ assert(
   preserveForm.screen === 'form',
   'Una reconsulta no debe borrar progreso si el usuario ya empezó.',
 );
+
+assert(systemDailyCheckPreviewDismissKey({ id: 47, username: 'admicorp' }) !== null,
+  'ADMICORP can preview.');
+assert(systemDailyCheckPreviewDismissKey({ id: 90, rol: ' sistemas ' }) !== null,
+  'SISTEMAS can preview.');
+assert(systemDailyCheckPreviewDismissKey({ id: 91, rol: 'GERENTE' }) === null,
+  'Manager stays in operational capture.');
+assert(systemDailyCheckPreviewDismissKey({ id: 92, username: 'SOPORTE', rol: 'ADMINISTRADOR' }) === null,
+  'BI access alone does not grant preview.');
+assert(systemDailyCheckPreviewDismissKey({ id: 90, rol: 'SISTEMAS' })
+  !== systemDailyCheckPreviewDismissKey({ id: 91, rol: 'SISTEMAS' }),
+  'Dismissal must be isolated per account.');

@@ -145,6 +145,38 @@ class SystemDailyCheckRoutesTest(unittest.TestCase):
             response = self._request("/api/system-daily-checks/questions")
         self.assertEqual(response.status_code, 403)
 
+    def test_stock_preview_is_read_only_and_restricted(self):
+        for role, username, allowed in (
+            ("SISTEMAS", "user.systems", True),
+            ("ADMINISTRADOR", "ADMICORP", True),
+            ("ADMINISTRADOR", "SOPORTE", False),
+            ("GERENTE", "manager", False),
+            ("ADMINISTRADOR", "other", False),
+        ):
+            self.actor.rol, self.actor.username = role, username
+            with (
+                patch.dict("os.environ", {"SYSTEM_DAILY_CHECK_STOCK_PREVIEW_ENABLED": "true"}),
+                patch.object(routes.UserORM, "get_by_id", return_value=self.actor),
+                patch.object(routes, "submit_today") as submit,
+                patch.object(routes, "deliver_stock_alert") as deliver,
+            ):
+                response = self._request("/api/system-daily-checks/stock-preview")
+            self.assertEqual(response.status_code, 200 if allowed else 403)
+            if allowed:
+                self.assertEqual(len(response.get_json()["questions"]), 14)
+            submit.assert_not_called()
+            deliver.assert_not_called()
+        self.session.commit.assert_not_called()
+
+    def test_stock_preview_disabled_by_default(self):
+        self.actor.rol = "SISTEMAS"
+        with (
+            patch.dict("os.environ", {"SYSTEM_DAILY_CHECK_STOCK_PREVIEW_ENABLED": "false"}),
+            patch.object(routes.UserORM, "get_by_id", return_value=self.actor),
+        ):
+            response = self._request("/api/system-daily-checks/stock-preview")
+        self.assertEqual(response.status_code, 403)
+
     def test_postpone_commits_and_returns_service_status(self):
         expected = {
             "eligible": True,

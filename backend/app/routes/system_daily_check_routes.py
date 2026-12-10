@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 from flask import Blueprint, current_app, jsonify, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
@@ -23,7 +24,10 @@ from app.services.system_daily_check_service import (
     postpone_today,
     submit_today,
 )
-from app.utils.system_daily_check_access import has_system_daily_check_mvp_access
+from app.utils.system_daily_check_access import (
+    has_system_daily_check_mvp_access,
+    has_system_daily_check_preview_access,
+)
 from app.services.system_daily_check_stock_notification import deliver_stock_alert
 
 
@@ -231,6 +235,25 @@ def questions():
         SystemDailyCheckValidationError,
         SystemDailyCheckConflictError,
     ) as exc:
+        return _error_response(exc)
+
+
+@system_daily_check_bp.route("/stock-preview", methods=["GET"])
+@jwt_required()
+def stock_preview():
+    try:
+        actor = _current_user()
+        if (
+            os.getenv("SYSTEM_DAILY_CHECK_STOCK_PREVIEW_ENABLED", "false").strip().lower() != "true"
+            or not has_system_daily_check_preview_access(actor)
+        ):
+            raise SystemDailyCheckAuthorizationError(
+                "Vista de validación no disponible para este usuario."
+            )
+        return jsonify({
+            "questions": list_system_daily_check_questions(),
+        }), 200
+    except SystemDailyCheckAuthorizationError as exc:
         return _error_response(exc)
 
 
