@@ -29,3 +29,13 @@ SEND exige también los cuatro flags existentes de Campaign V2; no altera flags 
 
 ## Validación
 Pruebas focales test_marketing_pass_conversion_*.py, regresión scheduler/retención/churn y Campaign V2 por CI. Validar con PostgreSQL de pruebas, después PREVIEW real autorizado y revisar cobertura, historial, presupuesto y plantilla. Separar aceptación del proveedor de entrega/lectura. Medición causal de conversiones comerciales no se habilita por este paquete (EXCEL_IMPORT no se considera atribución directa genérica).
+
+
+## Declaraci?n corporativa de contratos GASCA (alternativa expl?cita)
+El modo por defecto contin?a siendo INDIVIDUAL_FILE. Cuando la organizaci?n confirme que todos los pases elegibles del per?odo cuentan con autorizaci?n de contacto comercial en el contrato GASCA y que las revocaciones se sincronizan con la blacklist Suite, se puede configurar en ambos workers:
+
+    PASS_CONVERSION_CONTACT_POLICY=GASCA_PASS_CONTRACT_ATTESTED
+    PASS_CONVERSION_CONTRACT_ATTESTED=true
+    PASS_CONVERSION_CONTRACT_REFERENCE=<referencia de autorizaci?n corporativa sin PII>
+
+No configurar simult?neamente PASS_CONVERSION_AUTHORIZATION_FILE. La declaraci?n no acredita verificaci?n individual: se registra contact_policy e individual_consent_verified=false en el mandato, junto con la referencia y digest de configuraci?n. El universo sigue restringido a pases elegibles de snapshots can?nicos, se congela por digest y el worker revalida fuente, declaraci?n, blacklist, historial, presupuesto y permisos. Ante retiro de la declaraci?n, cambio de referencia o revocaci?n, se bloquea el despacho. Si existen visitantes sin autorizaci?n contractual o revocaciones no reflejadas, no utilizar este modo; usar fuente individual. El contenido aprobado de la plantilla no cambia. No se leen ni env?an datos del contrato.

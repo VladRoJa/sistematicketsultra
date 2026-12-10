@@ -28,7 +28,7 @@ from app.services.marketing_campaign_v2_contact_gate_service import acquire_camp
 from app.services.marketing_campaign_v2_excel_import_service import rehearse_excel_dispatch, freeze_excel_campaign
 from app.services.marketing_campaign_v2_quota_service import assess_preflight_capacity
 from app.services.marketing_campaign_v2_usd_pricing_service import USD_PER_DELIVERED, USD_RATE_VERSION
-from app.services.marketing_pass_conversion_authorization import read_authorizations
+from app.services.marketing_pass_conversion_authorization import authorization_policy, FILE_POLICY, CONTRACT_POLICY
 from app.services.marketing_pass_conversion_history import JOB_KEY, TEMPLATES, load_history
 from app.services.marketing_pass_conversion_policy import select_candidates, contact_exclusion
 from app.services.marketing_pass_conversion_template import TEMPLATE_NAME, expected_fingerprint
@@ -81,7 +81,7 @@ def _digest(phones):
     return sha256(json.dumps(sorted(phones), separators=(",",":")).encode()).hexdigest()
 
 def _authorization(day):
-    return read_authorizations(os.getenv("PASS_CONVERSION_AUTHORIZATION_FILE",""),day)
+    return authorization_policy(day)
 
 def _template(session):
     template = session.query(Template).filter_by(provider="IVENTAS",template_name=PERMANENT,is_active=True).one_or_none()
@@ -132,9 +132,11 @@ def _verify_sources(contract, day, session, now):
     if sorted(b[0] for b in branches)!=contract["branches"]:
         raise ValueError("PASS_CONVERSION_SCOPE_CHANGED")
 
-def _check_contacts(*, phones, day, authorization_digest, session, exclude_campaign_id=None):
-    authorized,digest=_authorization(day)
-    if digest!=authorization_digest or not phones.issubset(authorized):
+def _check_contacts(*, phones, day, authorization_digest, contact_policy, session, exclude_campaign_id=None):
+    authorized,digest,policy=_authorization(day)
+    if (digest!=authorization_digest or policy!=contact_policy
+            or (authorized is None and policy!=CONTRACT_POLICY)
+            or (authorized is not None and not phones.issubset(authorized))):
         raise ValueError("PASS_CONVERSION_AUTHORIZATION_CHANGED")
     if get_blacklisted_phones(phones=phones,session=session):
         raise ValueError("PASS_CONVERSION_BLACKLIST_CHANGED")
@@ -158,6 +160,8 @@ def _review_mandate(data, now, session):
             or data.get("business_date")!=day.isoformat()
             or data.get("history_start")!=start.isoformat()
             or data.get("operator_id")!=actor or data.get("status")!="AUTHORIZED_PREPARATION"
+            or data.get("contact_policy") not in {FILE_POLICY,CONTRACT_POLICY}
+            or data.get("individual_consent_verified") is not (data.get("contact_policy")==FILE_POLICY)
             or Decimal(data["budget_limit_usd"])!=limit or data.get("rate_version")!=USD_RATE_VERSION
             or Decimal(data["maximum_estimated_usd"])!=USD_PER_DELIVERED*sum(g["count"] for g in data["groups"])
             or Decimal(data["maximum_estimated_usd"])>limit
@@ -175,7 +179,7 @@ def _validate_frozen(*,campaign,group,data,session,now):
             or (campaign.audience_definition_json.get("preview") or {}).get("fingerprint")!=group["fingerprint"]):
         raise ValueError("PASS_CONVERSION_FROZEN_AUDIENCE_CHANGED")
     _check_contacts(phones=set(phones),day=day,authorization_digest=data["authorization_sha256"],
-                    session=session,exclude_campaign_id=campaign.id)
+                    contact_policy=data["contact_policy"],session=session,exclude_campaign_id=campaign.id)
 
 def verify_worker_claim(*,campaign,child,actor_id,now,session):
     meta=(campaign.audience_definition_json or {}).get("source_metadata") or {}
@@ -227,8 +231,12 @@ def run_send():
         raise ValueError("PASS_CONVERSION_PURCHASE_IDENTITY_INCOMPLETE")
     sources=_source_contract(loaded)
     _verify_sources(sources,day,session,_utcnow())
-    authorized,auth_digest=_authorization(day)
+    authorized,auth_digest,contact_policy=_authorization(day)
     phones={v.phone for v in loaded["visits"]}
+    if authorized is None:
+        if contact_policy!=CONTRACT_POLICY:
+            raise ValueError("PASS_CONVERSION_CONTACT_POLICY_INVALID")
+        authorized=phones
     selection=select_candidates(run_day=day,visits=loaded["visits"],purchases=loaded["purchases"],
         active_phones=loaded["active"],blacklisted_phones=get_blacklisted_phones(phones=phones,session=session),
         authorized_phones=authorized,contacts=load_history(session=session),allowed_branches=loaded["branches"],
@@ -267,12 +275,14 @@ def run_send():
     data=dict(version=VERSION,job_key=JOB_KEY,status="AUTHORIZED_PREPARATION",mode="SEND",
         source="reports_scheduler",business_date=day.isoformat(),history_start=start.isoformat(),
         operator_id=actor,sources=sources,authorization_sha256=auth_digest,rate_version=USD_RATE_VERSION,
+        contact_policy=contact_policy,individual_consent_verified=contact_policy==FILE_POLICY,
+        contract_reference=os.getenv("PASS_CONVERSION_CONTRACT_REFERENCE","").strip() if contact_policy==CONTRACT_POLICY else None,
         budget_limit_usd=str(limit),maximum_estimated_usd=str(cost),template_fingerprint=template_fingerprint,
         groups=[g for g,_,_ in entries],excluded=selection.excluded)
     acquire_campaign_v2_contact_gate(session)
     _review_mandate(data,_utcnow(),session)
     _check_contacts(phones={p for items in grouped.values() for p in items},day=day,
-                    authorization_digest=auth_digest,session=session)
+                    authorization_digest=auth_digest,contact_policy=contact_policy,session=session)
     mandate=Audit(action=ACTION,performed_by_user_id=actor,details=data)
     session.add(mandate)
     session.flush()
