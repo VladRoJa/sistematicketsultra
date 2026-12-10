@@ -534,7 +534,8 @@ def _should_run_forecast_history_recovery(
     enabled = os.getenv("TRACK_FORECAST_MONTH_CLOSE_AGG_ENABLED", "").strip().lower() in {
         "1", "true", "yes", "on",
     }
-    return enabled and now_local.hour >= 2 and last_run_date != now_local.date()
+    # Start at local noon, or the first free cycle after noon.
+    return enabled and now_local.hour >= 12 and last_run_date != now_local.date()
 
 
 def run_scheduler_loop() -> None:
