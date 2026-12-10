@@ -91,6 +91,12 @@ export class SystemDailyCheckService {
     }>(`${this.apiUrl}/questions`);
   }
 
+  getStockPreview(): Observable<{ questions: SystemDailyCheckQuestion[] }> {
+    return this.http.get<{ questions: SystemDailyCheckQuestion[] }>(
+      `${this.apiUrl}/stock-preview`,
+    );
+  }
+
   getBranches(): Observable<SystemDailyCheckBranchCatalog> {
     return this.http.get<SystemDailyCheckBranchCatalog>(
       `${this.apiUrl}/branches`,

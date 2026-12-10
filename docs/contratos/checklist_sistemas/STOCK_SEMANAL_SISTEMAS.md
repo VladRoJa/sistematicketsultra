@@ -8,3 +8,10 @@
 - No hay reenvío automático: revisar los estados FAILED, UNCERTAIN o PENDING antes de reenviar manualmente para evitar duplicados.
 - El stock no cambia las 14 preguntas operativas ni su BI histórico.
 - Para deshabilitar la captura, regresar el flag a false y recrear el backend; no se requiere borrar las columnas.
+
+## Vista temporal de validacion
+
+- SYSTEM_DAILY_CHECK_STOCK_PREVIEW_ENABLED=true habilita la vista de prueba al iniciar sesion exclusivamente a SISTEMAS y ADMICORP. El valor por defecto es false.
+- Se simula un lunes incluso en otros dias, sin guardar respuestas, evidencias ni enviar correo. El flujo de captura real de GERENTE no cambia.
+- No mostrar mas se recuerda por cuenta en el navegador al cerrar o finalizar la prueba; en otro navegador puede volver a aparecer.
+- Desactivar el flag de preview al terminar la validacion. El flag operativo de stock semanal es independiente.

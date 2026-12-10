@@ -34,6 +34,7 @@ export interface SystemDailyCheckGateStatusLike {
 
 export interface SystemDailyCheckMvpUserLike {
   username?: unknown;
+  id?: unknown;
   rol?: unknown;
   role?: unknown;
 }
@@ -80,6 +81,19 @@ export function isSystemDailyCheckMvpCandidate(
   ).trim().toUpperCase();
 
   return role === 'GERENTE';
+}
+
+export function systemDailyCheckPreviewDismissKey(
+  user: SystemDailyCheckMvpUserLike | null | undefined,
+): string | null {
+  const role = String(user?.rol ?? user?.role ?? '').trim().toUpperCase();
+  const username = String(user?.username ?? '').trim().toUpperCase();
+  if (role !== 'SISTEMAS' && username !== 'ADMICORP') {
+    return null;
+  }
+  const id = String(user?.id ?? '').trim();
+  const identity = id ? 'id:' + id : username ? 'username:' + username : '';
+  return identity ? 'suite-ultra:system-stock-preview:v1:' + identity : null;
 }
 
 export function buildSystemDailyCheckQuestionGroups<

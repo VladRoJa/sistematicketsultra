@@ -27,6 +27,7 @@ import {
   buildSystemDailyCheckQuestionGroups,
   canSystemDailyCheckPostpone,
   isSystemDailyCheckMvpCandidate,
+  systemDailyCheckPreviewDismissKey,
   isSystemDailyCheckQuestionComplete,
   resolveSystemDailyCheckGatePresentation,
   SystemDailyCheckGateQuestionGroup,
@@ -92,6 +93,12 @@ export class SystemDailyCheckGateComponent
   private readonly retryDelayMs = 60 * 1000;
   private readonly maxTimerSliceMs = 60 * 1000;
   private readonly isPilotUser: boolean;
+  private readonly previewDismissKey: string | null;
+  hidePreviewPermanently = false;
+
+  get previewMode(): boolean {
+    return this.previewDismissKey !== null;
+  }
 
   constructor(
     private readonly checkService: SystemDailyCheckService,
@@ -99,12 +106,16 @@ export class SystemDailyCheckGateComponent
     private readonly renderer: Renderer2,
     @Inject(DOCUMENT) private readonly document: Document,
   ) {
-    this.isPilotUser = isSystemDailyCheckMvpCandidate(
-      this.session.getUser(),
-    );
+    const user = this.session.getUser();
+    this.previewDismissKey = systemDailyCheckPreviewDismissKey(user);
+    this.isPilotUser = !this.previewMode && isSystemDailyCheckMvpCandidate(user);
   }
 
   ngOnInit(): void {
+    if (this.previewMode) {
+      this.bootstrapPreview();
+      return;
+    }
     if (!this.isPilotUser) {
       return;
     }
@@ -131,6 +142,10 @@ export class SystemDailyCheckGateComponent
 
   @HostListener('document:keydown.escape', ['$event'])
   onEscape(event: KeyboardEvent): void {
+    if (this.visible && this.previewMode) {
+      this.closePreview();
+      return;
+    }
     if (this.visible && this.status?.mandatory) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -138,7 +153,7 @@ export class SystemDailyCheckGateComponent
   }
 
   get stockRequired(): boolean {
-    return this.status?.stock_required === true;
+    return this.previewMode || this.status?.stock_required === true;
   }
 
   isValidStock(value: number | null): boolean {
@@ -222,12 +237,14 @@ export class SystemDailyCheckGateComponent
   }
 
   get introTitle(): string {
+    if (this.previewMode) return 'Validación del checklist de Sistemas';
     return this.isMandatory
       ? 'Revisión diaria pendiente'
       : 'Revisión diaria de Sistemas';
   }
 
   get introSubtitle(): string {
+    if (this.previewMode) return 'Modo de prueba: las respuestas no se guardan ni generan correos.';
     if (this.isMandatory) {
       return 'Completa la revisión para continuar usando Suite Ultra.';
     }
@@ -238,6 +255,7 @@ export class SystemDailyCheckGateComponent
   }
 
   get submitLabel(): string {
+    if (this.previewMode) return 'Finalizar prueba';
     return this.submitting
       ? 'Enviando revisión…'
       : 'Enviar revisión';
@@ -362,7 +380,7 @@ export class SystemDailyCheckGateComponent
   }
 
   postpone(): void {
-    if (!this.selectedBranchId || !this.canPostpone) {
+    if (this.previewMode || !this.selectedBranchId || !this.canPostpone) {
       return;
     }
 
@@ -391,6 +409,10 @@ export class SystemDailyCheckGateComponent
     this.attemptedSubmit = true;
     this.errorMessage = '';
 
+    if (this.previewMode) {
+      if (this.canSubmit) this.closePreview();
+      return;
+    }
     if (!this.selectedBranchId || !this.canSubmit) {
       return;
     }
@@ -493,6 +515,39 @@ export class SystemDailyCheckGateComponent
       return value;
     }
     return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  }
+
+  closePreview(): void {
+    if (!this.previewMode) return;
+    if (this.hidePreviewPermanently && this.previewDismissKey) {
+      try {
+        localStorage.setItem(this.previewDismissKey, '1');
+      } catch {
+        // Storage may be disabled; still allow the preview to close.
+      }
+    }
+    this.resetAnswers();
+    this.setVisible(false);
+  }
+
+  private bootstrapPreview(): void {
+    if (!this.previewDismissKey) return;
+    try {
+      if (localStorage.getItem(this.previewDismissKey) === '1') return;
+    } catch {
+      // Storage may be unavailable; preview remains optional.
+    }
+    this.checkService.getStockPreview().subscribe({
+      next: (response) => {
+        this.questions = response.questions || [];
+        if (!this.questions.length) return;
+        this.questionGroups = buildSystemDailyCheckQuestionGroups(this.questions);
+        this.initializeAnswerStates();
+        this.screen = 'form';
+        this.setVisible(true);
+      },
+      error: () => this.setVisible(false),
+    });
   }
 
   private bootstrap(): void {
