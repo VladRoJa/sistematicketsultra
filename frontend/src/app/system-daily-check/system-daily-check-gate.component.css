@@ -153,6 +153,7 @@
 }
 
 .daily-check-field select,
+.daily-check-field input[type="number"],
 .daily-check-field textarea {
   width: 100%;
   border: 1px solid #d0d5dd;
@@ -162,7 +163,8 @@
   font: inherit;
 }
 
-.daily-check-field select {
+.daily-check-field select,
+.daily-check-field input[type="number"] {
   min-height: 48px;
   padding: 0 12px;
 }
@@ -173,6 +175,7 @@
 }
 
 .daily-check-field select:focus,
+.daily-check-field input[type="number"]:focus,
 .daily-check-field textarea:focus {
   outline: 3px solid rgba(229, 69, 37, 0.14);
   border-color: #e54525;

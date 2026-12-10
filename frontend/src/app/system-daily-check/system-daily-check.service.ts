@@ -22,6 +22,7 @@ export interface SystemDailyCheckStatus {
   eligible: boolean;
   sucursal_id: number;
   business_date: string;
+  stock_required?: boolean;
   completed: boolean;
   check_id: number | null;
   postpone_count: number;
@@ -60,6 +61,8 @@ export interface SystemDailyCheckAnswerPayload {
 
 export interface SystemDailyCheckSubmitPayload {
   answers: SystemDailyCheckAnswerPayload[];
+  fingerprint_reader_stock?: number;
+  keyboard_rubber_stock?: number;
   general_status: SystemDailyCheckGeneralStatus;
 }
 

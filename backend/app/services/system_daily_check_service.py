@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -24,6 +25,34 @@ from app.utils.system_daily_check_access import has_system_daily_check_mvp_acces
 
 BUSINESS_TZ = ZoneInfo("America/Tijuana")
 POSTPONE_INTERVAL = timedelta(minutes=5)
+MIN_SYSTEM_STOCK = 2
+STOCK_FIELDS = ("fingerprint_reader_stock", "keyboard_rubber_stock")
+
+
+def is_stock_required(business_date: date) -> bool:
+    return (
+        os.getenv("SYSTEM_DAILY_CHECK_MONDAY_STOCK_ENABLED", "false").lower() == "true"
+        and business_date.weekday() == 0
+    )
+
+
+def validate_weekly_stock(payload: dict, business_date: date) -> dict:
+    if not is_stock_required(business_date):
+        if any(field in payload for field in STOCK_FIELDS):
+            raise SystemDailyCheckValidationError("El stock semanal solo aplica los lunes habilitados.")
+        return {}
+    result = {}
+    for field in STOCK_FIELDS:
+        value = payload.get(field)
+        if type(value) is not int or not 0 <= value <= 2147483647:
+            raise SystemDailyCheckValidationError(
+                f"{field}: captura una cantidad entera no negativa."
+            )
+        result[field] = value
+    if any(value < MIN_SYSTEM_STOCK for value in result.values()):
+        result["stock_alert_status"] = "PENDING"
+    return result
+
 
 # Los nodos técnicos nunca representan sucursales donde se capture checklist.
 SYSTEM_DAILY_CHECK_EXCLUDED_BRANCH_IDS = frozenset({
@@ -393,6 +422,7 @@ def _status_payload(
         "eligible": True,
         "sucursal_id": branch_id,
         "business_date": business_date.isoformat(),
+        "stock_required": is_stock_required(business_date),
         "completed": completed,
         "check_id": getattr(check, "id", None),
         "postpone_count": postpone_count,
@@ -720,6 +750,7 @@ def submit_today(
         business_date=business_date,
         performed_by_user_id=int(actor.id),
         general_status=parsed["general_status"],
+        **validate_weekly_stock(payload, business_date),
         created_at=now_utc,
         submitted_at=now_utc,
     )

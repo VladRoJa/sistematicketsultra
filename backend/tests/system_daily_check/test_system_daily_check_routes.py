@@ -250,6 +250,7 @@ class SystemDailyCheckRoutesTest(unittest.TestCase):
     def test_submit_uses_query_branch_context_and_commits(self):
         check = SimpleNamespace(
             id=44,
+            stock_alert_status=None,
             sucursal_id=11,
             business_date=date(2026, 10, 9),
             performed_by_user_id=self.actor.id,
@@ -315,6 +316,36 @@ class SystemDailyCheckRoutesTest(unittest.TestCase):
         self.session.commit.assert_called_once_with()
         self.session.rollback.assert_not_called()
 
+    def test_stock_notification_runs_after_commit_and_failure_keeps_submission(self):
+        check = SimpleNamespace(
+            id=44, stock_alert_status="PENDING", sucursal_id=11,
+            business_date=date(2026, 12, 14),
+            performed_by_user_id=self.actor.id, general_status="NORMAL",
+            submitted_at=datetime(2026, 12, 14, 16, tzinfo=timezone.utc),
+        )
+        body = {"answers": [], "general_status": "NORMAL",
+                "fingerprint_reader_stock": 0, "keyboard_rubber_stock": 1}
+
+        def fail_delivery(saved_check):
+            self.assertIs(saved_check, check)
+            self.session.commit.assert_called_once_with()
+            raise RuntimeError("SMTP test")
+
+        with (
+            patch.object(routes.UserORM, "get_by_id", return_value=self.actor),
+            patch.object(routes, "submit_today", return_value=check),
+            patch.object(routes, "deliver_stock_alert", side_effect=fail_delivery) as deliver,
+            patch.object(routes, "cleanup_system_daily_check_attachments") as cleanup,
+        ):
+            response = self._request(
+                "/api/system-daily-checks/today/submit?sucursal_id=11",
+                method="POST", json=body,
+            )
+        self.assertEqual(response.status_code, 201)
+        deliver.assert_called_once_with(check)
+        cleanup.assert_not_called()
+        self.session.rollback.assert_called_once_with()
+
     def test_submit_multipart_attaches_evidence_to_matching_no(self):
         issue = SimpleNamespace(id=77, attachments=[])
         answer = SimpleNamespace(
@@ -323,6 +354,7 @@ class SystemDailyCheckRoutesTest(unittest.TestCase):
         )
         check = SimpleNamespace(
             id=44,
+            stock_alert_status=None,
             sucursal_id=11,
             business_date=date(2026, 10, 9),
             performed_by_user_id=self.actor.id,
@@ -405,6 +437,7 @@ class SystemDailyCheckRoutesTest(unittest.TestCase):
         )
         check = SimpleNamespace(
             id=44,
+            stock_alert_status=None,
             sucursal_id=11,
             business_date=date(2026, 10, 9),
             performed_by_user_id=self.actor.id,
@@ -481,6 +514,7 @@ class SystemDailyCheckRoutesTest(unittest.TestCase):
         )
         check = SimpleNamespace(
             id=44,
+            stock_alert_status=None,
             sucursal_id=11,
             business_date=date(2026, 10, 9),
             performed_by_user_id=self.actor.id,

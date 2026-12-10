@@ -157,6 +157,7 @@ class TestMultipartSubmit:
         )
         check = SimpleNamespace(
             id=44,
+            stock_alert_status=None,
             sucursal_id=10,
             business_date=__import__("datetime").date(2026, 10, 9),
             performed_by_user_id=self.actor.id,
@@ -218,6 +219,7 @@ class TestMultipartSubmit:
     def test_evidence_for_yes_or_unknown_issue_rolls_back_without_commit(self):
         check = SimpleNamespace(
             id=44,
+            stock_alert_status=None,
             sucursal_id=10,
             business_date=__import__("datetime").date(2026, 10, 9),
             performed_by_user_id=self.actor.id,
@@ -282,6 +284,7 @@ class TestMultipartSubmit:
         issue = SimpleNamespace(id=301, attachments=[])
         check = SimpleNamespace(
             id=44,
+            stock_alert_status=None,
             sucursal_id=10,
             business_date=__import__("datetime").date(2026, 10, 9),
             performed_by_user_id=self.actor.id,

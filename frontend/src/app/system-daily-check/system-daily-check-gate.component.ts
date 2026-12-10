@@ -78,6 +78,8 @@ export class SystemDailyCheckGateComponent
   selectedBranchId: number | null = null;
   status: SystemDailyCheckStatus | null = null;
   errorMessage = '';
+  fingerprintReaderStock: number | null = null;
+  keyboardRubberStock: number | null = null;
 
   generalStatus: Exclude<
     SystemDailyCheckGeneralStatus,
@@ -135,10 +137,28 @@ export class SystemDailyCheckGateComponent
     }
   }
 
+  get stockRequired(): boolean {
+    return this.status?.stock_required === true;
+  }
+
+  isValidStock(value: number | null): boolean {
+    return value !== null && Number.isInteger(value) && value >= 0 && value <= 2147483647;
+  }
+
+  stockShortage(value: number | null): string {
+    return this.isValidStock(value) && value! < 2
+      ? 'Stock insuficiente. Faltan ' + (2 - value!) + ' unidades.'
+      : '';
+  }
+
+  get totalQuestions(): number {
+    return this.questions.length + (this.stockRequired ? 2 : 0);
+  }
+
   get answeredCount(): number {
     return this.questions.filter((question) => (
       this.answerState(question.question_key).answer !== null
-    )).length;
+    )).length + (this.stockRequired ? Number(this.isValidStock(this.fingerprintReaderStock)) + Number(this.isValidStock(this.keyboardRubberStock)) : 0);
   }
 
   get progressPercent(): number {
@@ -146,7 +166,7 @@ export class SystemDailyCheckGateComponent
       return 0;
     }
     return Math.round(
-      (this.answeredCount / this.questions.length) * 100,
+      (this.answeredCount / this.totalQuestions) * 100,
     );
   }
 
@@ -180,7 +200,7 @@ export class SystemDailyCheckGateComponent
         this.answerState(question.question_key),
       ),
     );
-    if (!allQuestionsValid) {
+    if (!allQuestionsValid || (this.stockRequired && (!this.isValidStock(this.fingerprintReaderStock) || !this.isValidStock(this.keyboardRubberStock)))) {
       return false;
     }
 
@@ -587,6 +607,10 @@ export class SystemDailyCheckGateComponent
   }
 
   private applyStatus(status: SystemDailyCheckStatus): void {
+    if (this.status?.business_date !== status.business_date) {
+      this.fingerprintReaderStock = null;
+      this.keyboardRubberStock = null;
+    }
     this.status = status;
     this.clearRefreshTimer();
 
@@ -687,6 +711,8 @@ export class SystemDailyCheckGateComponent
   }
 
   private resetAnswers(): void {
+    this.fingerprintReaderStock = null;
+    this.keyboardRubberStock = null;
     this.answers = new Map<string, AnswerState>();
     this.initializeAnswerStates();
     this.generalStatus = null;
@@ -728,6 +754,10 @@ export class SystemDailyCheckGateComponent
 
     return {
       answers,
+      ...(this.stockRequired ? {
+        fingerprint_reader_stock: this.fingerprintReaderStock!,
+        keyboard_rubber_stock: this.keyboardRubberStock!,
+      } : {}),
       general_status: this.noCount === 0
         ? 'NORMAL'
         : this.generalStatus as Exclude<
