@@ -65,27 +65,37 @@ def _mandate_counts(row,session):
     status="PARTIAL" if counts["groups_review"] else "RUNNING" if counts["groups_pending"] else "COMPLETED"
     return status,dict(counts)
 
-def list_pass_conversion_runs(*,limit,offset,session=None):
-    session=session if session is not None else db.session
-    rows=session.query(Audit).filter(
+def _run_query(session):
+    return session.query(Audit).filter(
         Audit.details["job_key"].as_string()==JOB_KEY,
         Audit.details["source"].as_string()=="reports_scheduler",
         or_(Audit.action=="PASS_CONVERSION_MANDATE",
             Audit.action=="PASS_CONVERSION_BLOCKED",
             (Audit.action=="JOB_COMPLETED") & (Audit.details["mode"].as_string()=="PREVIEW")),
-    ).order_by(Audit.created_at.desc(),Audit.id.desc()).offset(offset).limit(limit+1).all()
-    result=[]
-    for row in rows[:limit]:
-        data=row.details or {}
-        if row.action=="PASS_CONVERSION_MANDATE":
-            status,counts=_mandate_counts(row,session)
-        elif row.action=="PASS_CONVERSION_BLOCKED":
-            status,counts="BLOCKED",{}
-        else:
-            status,counts="COMPLETED",{"potential_recipients":int(data.get("potential_recipients",0))}
-        result.append({"run_id":int(row.id),"business_date":date.fromisoformat(data["business_date"]).isoformat(),
-            "started_at_utc":None,"finished_at_utc":None,"observed_at_utc":_iso(row.created_at),
-            "status_raw":status,"evidence_type":"PASS_CONVERSION_AUDIT_AND_PROVIDER_JOBS",
-            "is_canonical":None,"is_current":None,"trigger_source":"reports_scheduler",
-            "error_available":status in {"BLOCKED","PARTIAL"},"counts":counts})
-    return {"coverage":"DOMAIN_RUNS","rows":result,"has_more":len(rows)>limit,"limit":limit,"offset":offset}
+    )
+
+def _serialize_run(row,session):
+    data=row.details or {}
+    if row.action=="PASS_CONVERSION_MANDATE":
+        status,counts=_mandate_counts(row,session)
+    elif row.action=="PASS_CONVERSION_BLOCKED":
+        status,counts="BLOCKED",{}
+    else:
+        status,counts="COMPLETED",{"potential_recipients":int(data.get("potential_recipients",0))}
+    return {"run_id":int(row.id),"business_date":date.fromisoformat(data["business_date"]).isoformat(),
+        "started_at_utc":None,"finished_at_utc":None,"observed_at_utc":_iso(row.created_at),
+        "status_raw":status,"evidence_type":"PASS_CONVERSION_AUDIT_AND_PROVIDER_JOBS",
+        "is_canonical":None,"is_current":None,"trigger_source":"reports_scheduler",
+        "error_available":status in {"BLOCKED","PARTIAL"},"counts":counts}
+
+def pass_conversion_day_runs(day,session=None):
+    session=session if session is not None else db.session
+    rows=_run_query(session).filter(Audit.details["business_date"].as_string()==day.isoformat()).order_by(
+        Audit.created_at.desc(),Audit.id.desc()).limit(500).all()
+    return [_serialize_run(row,session) for row in rows]
+
+def list_pass_conversion_runs(*,limit,offset,session=None):
+    session=session if session is not None else db.session
+    rows=_run_query(session).order_by(Audit.created_at.desc(),Audit.id.desc()).offset(offset).limit(limit+1).all()
+    return {"coverage":"DOMAIN_RUNS","rows":[_serialize_run(row,session) for row in rows[:limit]],
+            "has_more":len(rows)>limit,"limit":limit,"offset":offset}

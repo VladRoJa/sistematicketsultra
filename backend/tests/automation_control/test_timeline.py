@@ -36,7 +36,11 @@ def test_reference_schedule_is_never_verified():
     assert result["timezone"] == "America/Tijuana"
     assert len(result["workers"]) == 6
     reports = next(w for w in result["workers"] if w["worker_key"] == "reports-scheduler")
-    assert len(reports["jobs"]) == 10
+    assert len(reports["jobs"]) == 11
+    conversion = next(j for j in reports["jobs"] if j["job_key"] == "reports.pass_conversion_iventas")
+    assert conversion["schedule_verified"] is False
+    assert conversion["reference_slots"] == []
+    assert conversion["coverage"] == "OBSERVED_RUNS"
     assert reports["jobs"][0]["reference_slots"] == ["09:00"] or any(
         j["reference_slots"] == ["09:00"] for j in reports["jobs"]
     )
@@ -171,3 +175,13 @@ def test_valid_date_delegates_to_service(api):
     assert response.status_code == 200
     assert response.get_json()["schedule_verified"] is False
     reader.assert_called_once_with(date(2026, 10, 13))
+
+
+def test_pass_conversion_observation_uses_exact_business_day():
+    day = date(2026, 12, 8)
+    with patch("app.services.automation_control.timeline_service.pass_conversion_day_runs",
+               return_value=[{"observed_at_utc":"2026-12-08T18:04:00+00:00","status_raw":"RUNNING"}]) as reader:
+        rows = _observations("reports.pass_conversion_iventas", day)
+    reader.assert_called_once_with(day)
+    assert rows[0]["observed_time"] == "10:04"
+    assert rows[0]["status_raw"] == "RUNNING"
