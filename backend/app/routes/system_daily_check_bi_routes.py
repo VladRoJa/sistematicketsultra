@@ -10,6 +10,7 @@ from app.models.user_model import UserORM
 from app.services.system_daily_check_bi_service import (
     build_system_daily_check_bi_matrix,
     build_system_daily_check_bi_summary,
+    build_system_daily_check_stock,
     build_system_daily_check_bi_trends,
     configure_system_daily_check_rollout_today,
     get_system_daily_check_bi_attachment,
@@ -165,7 +166,7 @@ def bi_context():
 @system_daily_check_bi_bp.get("/export.xlsx")
 @jwt_required()
 def bi_export_excel():
-    """Exportar los cuatro conjuntos de datos con los filtros del dashboard."""
+    """Exportar los conjuntos de datos con los filtros del dashboard."""
     try:
         actor = _current_user()
         _require_bi_access(actor)
@@ -229,6 +230,20 @@ def bi_summary():
         return _error_response(exc)
 
 
+
+
+@system_daily_check_bi_bp.get("/stock")
+@jwt_required()
+def bi_stock():
+    try:
+        actor = _current_user()
+        _require_bi_access(actor)
+        return jsonify(build_system_daily_check_stock(
+            actor, business_date=_parse_date_arg("date"),
+            branch_id=_parse_branch_id_arg(),
+        )), 200
+    except (SystemDailyCheckAuthorizationError, SystemDailyCheckValidationError) as exc:
+        return _error_response(exc)
 
 
 @system_daily_check_bi_bp.get("/matrix")

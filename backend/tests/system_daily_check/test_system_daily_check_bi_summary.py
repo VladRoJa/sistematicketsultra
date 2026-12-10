@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
+import pytest
+
 from sqlalchemy import Column, Integer, MetaData, Table, create_engine
 from sqlalchemy.orm import Session
 
@@ -16,6 +18,8 @@ from app.models import (
 )
 from app.services.system_daily_check_bi_service import (
     build_system_daily_check_bi_summary,
+    build_system_daily_check_stock,
+    list_system_daily_check_stock_rows,
 )
 
 
@@ -333,5 +337,69 @@ def test_summary_without_expected_universe_is_explicit_na():
         assert result["summary"]["pending"] == 0
         assert result["summary"]["compliance_pct"] is None
         assert result["failures"]["reported_pct"] is None
+    finally:
+        engine.dispose()
+
+
+def test_stock_bi_first_monday_and_historical_scope():
+    from app.services.system_daily_check_service import (
+        SystemDailyCheckAuthorizationError, SystemDailyCheckValidationError,
+    )
+    engine = _engine()
+    monday = date(2026, 12, 14)
+    next_monday = date(2026, 12, 21)
+    now = datetime(2026, 12, 22, 18, tzinfo=timezone.utc)
+    try:
+        with Session(engine) as session:
+            session.add_all([
+                SystemDailyCheckRolloutBranchORM(sucursal_id=10, enabled_from=monday,
+                                                 configured_by_user_id=1),
+                SystemDailyCheckRolloutBranchORM(sucursal_id=11, enabled_from=monday,
+                                                 disabled_from=monday, configured_by_user_id=1),
+            ])
+            for cid, bid, day, readers, rubbers, alert in [
+                (1, 10, monday, 0, 1, "SENT"),
+                (2, 12, monday, 0, 0, "FAILED"),  # outside rollout
+                (3, 10, next_monday, 2, 3, None),
+            ]:
+                check = _check(check_id=cid, branch_id=bid, business_date=day,
+                               status="NORMAL", submitted_at=now)
+                check.fingerprint_reader_stock = readers
+                check.keyboard_rubber_stock = rubbers
+                check.stock_alert_status = alert
+                session.add(check)
+            session.commit()
+            prelaunch = build_system_daily_check_stock(
+                _actor(), session=session, now=datetime(2026, 12, 10, 18, tzinfo=timezone.utc))
+            assert prelaunch["business_date"] is None
+            assert prelaunch["rows"] == []
+            assert prelaunch["available_mondays"] == []
+            historical = build_system_daily_check_stock(
+                _actor(), session=session, business_date=monday, now=now)
+            assert historical["summary"] == {
+                "expected": 2, "sufficient": 0, "shortage": 1, "no_capture": 1,
+                "missing_units": 3, "fingerprint_reader_missing": 2, "keyboard_rubber_missing": 1,
+            }
+            assert historical["rows"][0]["fingerprint_reader_stock"] == 0
+            assert historical["rows"][0]["alert_status"] == "SENT"
+            assert historical["rows"][1]["status"] == "NO_CAPTURE"
+            assert historical["rows"][1]["missing_units"] is None
+            current = build_system_daily_check_stock(_actor(), session=session, now=now)
+            assert current["business_date"] == next_monday.isoformat()
+            assert current["summary"]["expected"] == 1
+            assert current["summary"]["sufficient"] == 1
+            assert current["available_mondays"] == [next_monday.isoformat(), monday.isoformat()]
+            rows = list_system_daily_check_stock_rows(_actor(), session=session,
+                date_from=monday, date_to=next_monday, now=now, branch_id=10)
+            assert [row["status"] for row in rows] == ["SUFFICIENT", "SHORTAGE"]
+            with pytest.raises(SystemDailyCheckValidationError):
+                build_system_daily_check_stock(_actor(), session=session, now=now,
+                                               business_date=date(2026, 12, 15))
+            with pytest.raises(SystemDailyCheckValidationError):
+                build_system_daily_check_stock(_actor(), session=session, now=now,
+                                               business_date=date(2026, 12, 28))
+            with pytest.raises(SystemDailyCheckAuthorizationError):
+                build_system_daily_check_stock(SimpleNamespace(rol="GERENTE", username="manager"),
+                                               session=session, now=now)
     finally:
         engine.dispose()

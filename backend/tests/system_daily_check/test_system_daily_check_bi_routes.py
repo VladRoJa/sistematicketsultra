@@ -613,3 +613,22 @@ def test_bi_issues_passes_issue_level_support_filter():
         page=1,
         page_size=100,
     )
+
+def test_bi_stock_requires_authorization_and_preserves_filters():
+    app = _app()
+    actor = _actor()
+    with (
+        patch.object(routes.UserORM, "get_by_id", return_value=actor),
+        patch.object(routes, "build_system_daily_check_stock", return_value={"rows": []}) as report,
+    ):
+        client = app.test_client()
+        response = client.get("/api/system-daily-checks/bi/stock?date=2026-12-14&branch_id=10",
+                              headers=_headers(app, actor))
+        assert response.status_code == 200
+        report.assert_called_once_with(actor, business_date=date(2026, 12, 14), branch_id=10)
+        report.reset_mock()
+        actor.rol = "GERENTE"
+        actor.username = "gerente"
+        response = client.get("/api/system-daily-checks/bi/stock", headers=_headers(app, actor))
+        assert response.status_code == 403
+        report.assert_not_called()

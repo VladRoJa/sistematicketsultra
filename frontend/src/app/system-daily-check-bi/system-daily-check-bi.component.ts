@@ -23,6 +23,7 @@ import {
 import {
   finalize,
   forkJoin,
+  Subscription,
 } from 'rxjs';
 
 import {
@@ -50,6 +51,8 @@ import {
   SystemDailyCheckRecurrence as SystemDailyCheckBiRecurrence,
   SystemDailyCheckSummary as SystemDailyCheckBiSummary,
   SystemDailyCheckTrends as SystemDailyCheckBiTrends,
+  SystemStockReport,
+  SystemStockValues,
 } from './system-daily-check-bi.models';
 import { SystemDailyCheckBiService } from './system-daily-check-bi.service';
 
@@ -85,6 +88,17 @@ export class SystemDailyCheckBiComponent
   pending: SystemDailyCheckBiPending | null = null;
   issues: SystemDailyCheckBiIssuesDrilldown | null = null;
   detail: SystemDailyCheckBiDetail | null = null;
+
+  stockSummary: SystemStockReport | null = null;
+  stockDetail: SystemStockReport | null = null;
+  stockOpen = false;
+  stockLoading = false;
+  stockDetailLoading = false;
+  stockError = '';
+  stockDetailError = '';
+  stockSelectedDate: string | null = null;
+  private stockRequest?: Subscription;
+  private stockDetailRequest?: Subscription;
 
   loadingContext = true;
   loadingData = false;
@@ -137,6 +151,8 @@ export class SystemDailyCheckBiComponent
   }
 
   ngOnDestroy(): void {
+    this.stockRequest?.unsubscribe();
+    this.stockDetailRequest?.unsubscribe();
     this.revokeEvidenceUrl();
   }
 
@@ -240,6 +256,7 @@ export class SystemDailyCheckBiComponent
 
     this.loadingData = true;
     this.errorMessage = '';
+    this.loadStockSummary();
 
     forkJoin({
       todaySummary: this.biService.getSummary({
@@ -297,6 +314,84 @@ export class SystemDailyCheckBiComponent
           );
         },
       });
+  }
+
+  loadStockSummary(): void {
+    this.stockRequest?.unsubscribe();
+    this.stockSummary = null;
+    this.stockLoading = true;
+    this.stockError = '';
+    this.stockRequest = this.biService.getStock(this.selectedBranchId)
+      .pipe(finalize(() => { this.stockLoading = false; }))
+      .subscribe({
+        next: (report) => { this.stockSummary = report; },
+        error: (error) => {
+          this.stockError = this.apiErrorMessage(error, 'No se pudo consultar el abastecimiento.');
+        },
+      });
+  }
+
+  openStock(): void {
+    if (!this.stockSummary?.business_date) return;
+    this.stockDetail = this.stockSummary;
+    this.stockSelectedDate = this.stockSummary.business_date;
+    this.stockDetailError = '';
+    this.stockOpen = true;
+  }
+
+  changeStockDate(value: string): void {
+    if (!this.stockSummary?.available_mondays.includes(value)) return;
+    this.stockDetailRequest?.unsubscribe();
+    this.stockSelectedDate = value;
+    this.stockDetail = null;
+    this.stockDetailError = '';
+    this.stockDetailLoading = true;
+    this.stockDetailRequest = this.biService.getStock(this.selectedBranchId, value)
+      .pipe(finalize(() => { this.stockDetailLoading = false; }))
+      .subscribe({
+        next: (report) => { this.stockDetail = report; },
+        error: (error) => {
+          this.stockDetailError = this.apiErrorMessage(error, 'No se pudo consultar este corte.');
+        },
+      });
+  }
+
+  closeStock(): void {
+    this.stockDetailRequest?.unsubscribe();
+    this.stockOpen = false;
+    this.stockDetailLoading = false;
+    this.stockDetail = null;
+  }
+
+  openStockCheck(checkId: number): void {
+    this.closeStock();
+    this.openDetail(checkId);
+  }
+
+  stockStatusLabel(value: SystemStockValues): string {
+    if (value.status === 'SHORTAGE') return 'Desabasto';
+    if (value.status === 'SUFFICIENT') return 'Suficiente';
+    return 'Sin captura';
+  }
+
+  stockStatusClass(value: SystemStockValues): string {
+    if (value.status === 'SHORTAGE') return 'status-chip--critical';
+    if (value.status === 'SUFFICIENT') return 'status-chip--normal';
+    return 'status-chip--neutral';
+  }
+
+  stockAlertLabel(value: SystemStockValues): string {
+    switch (value.alert_status) {
+      case 'SENT': return 'Enviado';
+      case 'FAILED': return 'Falló';
+      case 'UNCERTAIN': return 'Entrega incierta';
+      case 'PENDING': return 'Pendiente';
+      default: return value.status === 'SUFFICIENT' ? 'No aplica' : 'Sin registro';
+    }
+  }
+
+  stockQuantityClass(value: number | null, minimum: number): string {
+    return value === null ? '' : value < minimum ? 'stock-shortage' : 'stock-sufficient';
   }
 
   applyFilters(): void {

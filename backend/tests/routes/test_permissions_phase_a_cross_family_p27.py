@@ -53,7 +53,7 @@ EXPECTED_COUNTS = {
     "contact_center": 19,
     "purchase_requisition": 24,
     "system_daily_check": 6,
-    "system_daily_check_bi": 11,
+    "system_daily_check_bi": 12,
     "automation_control": 15,
 }
 HTTP = {"GET", "POST", "PUT", "PATCH", "DELETE"}
@@ -123,7 +123,7 @@ def test_p27_registry_is_exactly_the_reviewed_five_families(registry):
         for blueprint in EXPECTED_WRITES
     }
     assert got == EXPECTED_WRITES
-    assert len(registry) == 75
+    assert len(registry) == 76
     assert sum(len(v) for v in got.values()) == 32
 
 
@@ -210,3 +210,17 @@ def test_p27_stock_preview_is_read_only_and_has_specific_gate(registry):
             "list_system_daily_check_questions"} <= calls
     assert not {"submit_today", "postpone_today", "deliver_stock_alert",
                 "commit", "flush", "add"} & calls
+
+
+def test_p27_stock_bi_is_read_only_and_guarded(registry):
+    rows = [(method, route, fn) for bp, method, route, fn in registry
+            if bp == "system_daily_check_bi" and fn.__name__ == "bi_stock"]
+    assert len(rows) == 1
+    method, route, fn = rows[0]
+    assert method == "GET"
+    assert route == "/api/system-daily-checks/bi/stock"
+    tree = _tree(fn)
+    assert _has_jwt(tree)
+    calls = _calls(tree)
+    assert {"_current_user", "_require_bi_access", "build_system_daily_check_stock"} <= calls
+    assert not {"commit", "flush", "add", "submit_today", "deliver_stock_alert"} & calls

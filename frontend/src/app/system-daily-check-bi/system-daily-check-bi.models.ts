@@ -257,6 +257,43 @@ export interface SystemDailyCheckDetailAnswer {
   issue: SystemDailyCheckIssue | null;
 }
 
+export type SystemStockStatus = 'SHORTAGE' | 'SUFFICIENT' | 'NO_CAPTURE';
+export type SystemStockAlertStatus = 'SENT' | 'FAILED' | 'UNCERTAIN' | 'PENDING';
+
+export interface SystemStockValues {
+  fingerprint_reader_stock: number | null;
+  keyboard_rubber_stock: number | null;
+  fingerprint_reader_missing: number | null;
+  keyboard_rubber_missing: number | null;
+  missing_units: number | null;
+  status: SystemStockStatus;
+  alert_status: SystemStockAlertStatus | null;
+}
+
+export interface SystemStockRow extends SystemStockValues {
+  business_date: string;
+  sucursal_id: number;
+  sucursal: string;
+  check_id: number | null;
+}
+
+export interface SystemStockReport {
+  business_date: string | null;
+  first_monday: string;
+  available_mondays: string[];
+  minimum_stock: number;
+  summary: {
+    expected: number;
+    sufficient: number;
+    shortage: number;
+    no_capture: number;
+    missing_units: number;
+    fingerprint_reader_missing: number;
+    keyboard_rubber_missing: number;
+  };
+  rows: SystemStockRow[];
+}
+
 export interface SystemDailyCheckDetail {
   id: number;
   sucursal_id: number;
@@ -274,6 +311,7 @@ export interface SystemDailyCheckDetail {
     reached_mandatory: boolean;
   };
   answer_count: number;
+  stock?: SystemStockValues | null;
   answers: SystemDailyCheckDetailAnswer[];
 }
 

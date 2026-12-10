@@ -15,6 +15,7 @@ from app.services.system_daily_check_bi_service import (
     build_system_daily_check_bi_summary,
     get_system_daily_check_bi_detail,
     list_system_daily_check_bi_history,
+    list_system_daily_check_stock_rows,
     list_system_daily_check_bi_issues,
 )
 from app.services.system_daily_check_service import (
@@ -44,6 +45,9 @@ STATUS_COLORS = {
     "Sí": "DCFCE7",
     "No": "FEE2E2",
     "No aplica": "F1F5F9",
+    "Suficiente": "DCFCE7",
+    "Desabasto": "FEE2E2",
+    "Sin captura": "F1F5F9",
 }
 
 
@@ -326,6 +330,25 @@ def export_system_daily_check_bi_workbook(
         answers, (17, 20, 29, 25, 21, 46, 17, 64, 30, 24, 15),
         dates + " · Todas las respuestas de capturas visibles.",
         color_columns=(7,),
+    )
+    stock_rows = list_system_daily_check_stock_rows(actor, **options)
+    stock_labels = {"SHORTAGE": "Desabasto", "SUFFICIENT": "Suficiente", "NO_CAPTURE": "Sin captura"}
+    alert_labels = {"SENT": "Enviado", "FAILED": "Falló", "UNCERTAIN": "Entrega incierta", "PENDING": "Pendiente"}
+    _table_sheet(
+        book, "Abastecimiento",
+        ("Corte lunes", "Sucursal", "ID checklist", "Lectores", "Gomas",
+         "Lectores faltantes", "Gomas faltantes", "Total faltantes", "Estado", "Alerta correo"),
+        [
+            (_date(row["business_date"]), row["sucursal"], row["check_id"],
+             row["fingerprint_reader_stock"], row["keyboard_rubber_stock"],
+             row["fingerprint_reader_missing"], row["keyboard_rubber_missing"],
+             row["missing_units"], stock_labels[row["status"]],
+             alert_labels.get(row["alert_status"], "No aplica" if row["status"] == "SUFFICIENT" else "Sin registro"))
+            for row in stock_rows
+        ],
+        (17, 30, 15, 14, 14, 20, 20, 18, 20, 22),
+        dates + " · Lunes desde 14/12/2026; sin captura no equivale a cero.",
+        color_columns=(9,),
     )
     book.active = 0
     buffer = BytesIO()

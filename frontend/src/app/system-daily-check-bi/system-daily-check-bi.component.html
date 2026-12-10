@@ -247,6 +247,44 @@
           </button>
         </section>
 
+      </ng-container>
+
+        <section class="systems-panel systems-stock-panel">
+          <div class="systems-panel__header systems-panel__header--wrap">
+            <div>
+              <span class="systems-panel__eyebrow">Control semanal · Existencias reportadas</span>
+              <h2>Abastecimiento de Sistemas</h2>
+            </div>
+            <button type="button" class="systems-button systems-button--ghost"
+                    *ngIf="stockSummary?.business_date"
+                    (click)="openStock()">Ver existencias ›</button>
+          </div>
+          <div *ngIf="stockLoading" class="systems-inline-empty" aria-live="polite">Consultando existencias…</div>
+          <div *ngIf="stockError" class="systems-inline-empty" role="alert">
+            {{ stockError }}
+            <button type="button" class="systems-button systems-button--ghost" (click)="loadStockSummary()">Reintentar</button>
+          </div>
+          <ng-container *ngIf="stockSummary as stock">
+            <div *ngIf="!stock.business_date" class="systems-inline-empty">
+              Aún sin corte semanal. Primera captura: {{ formatBusinessDate(stock.first_monday) }}.
+            </div>
+            <ng-container *ngIf="stock.business_date">
+              <div class="systems-stock-metrics">
+                <div><span>Stock suficiente</span><strong class="stock-sufficient">{{ stock.summary.sufficient }}</strong></div>
+                <div><span>Con desabasto</span><strong class="stock-shortage">{{ stock.summary.shortage }}</strong></div>
+                <div><span>Sin captura</span><strong>{{ stock.summary.no_capture }}</strong></div>
+                <div><span>Unidades faltantes</span><strong>{{ stock.summary.sufficient + stock.summary.shortage > 0 ? stock.summary.missing_units : '—' }}</strong>
+                  <small *ngIf="stock.summary.sufficient + stock.summary.shortage > 0">{{ stock.summary.fingerprint_reader_missing }} lectores · {{ stock.summary.keyboard_rubber_missing }} gomas</small></div>
+              </div>
+              <p class="systems-panel__note">
+                Corte {{ formatBusinessDate(stock.business_date) }} · {{ stock.summary.expected }} sucursales esperadas ·
+                Mínimo {{ stock.minimum_stock }} de cada insumo. Los faltantes solo incluyen capturas reales.
+              </p>
+            </ng-container>
+          </ng-container>
+        </section>
+
+      <ng-container *ngIf="todaySummary.universe.expected_checklists > 0">
         <section class="systems-insight-grid">
           <article class="systems-panel">
             <div class="systems-panel__header">
@@ -729,6 +767,54 @@
   </ng-container>
 </section>
 
+<!-- ABASTECIMIENTO -->
+<div *ngIf="stockOpen" class="systems-modal-backdrop">
+  <section class="systems-modal systems-modal--wide" role="dialog" aria-modal="true" aria-labelledby="stock-title">
+    <header class="systems-modal__header">
+      <div>
+        <span class="systems-panel__eyebrow">Histórico semanal · {{ selectedBranchLabel }}</span>
+        <h2 id="stock-title">Existencias de Sistemas</h2>
+      </div>
+      <button type="button" class="systems-modal__close" aria-label="Cerrar existencias" (click)="closeStock()">×</button>
+    </header>
+    <div class="systems-modal__body">
+      <label class="systems-field systems-stock-date">
+        <span>Corte de lunes</span>
+        <select [ngModel]="stockSelectedDate" (ngModelChange)="changeStockDate($event)" [disabled]="stockDetailLoading">
+          <option *ngFor="let day of stockSummary?.available_mondays" [value]="day">{{ formatBusinessDate(day) }}</option>
+        </select>
+      </label>
+      <div *ngIf="stockDetailLoading" class="systems-inline-empty">Consultando corte…</div>
+      <div *ngIf="stockDetailError" class="systems-inline-empty" role="alert">{{ stockDetailError }}</div>
+      <ng-container *ngIf="stockDetail as report">
+        <p class="systems-panel__note">
+          {{ report.summary.shortage }} con desabasto · {{ report.summary.no_capture }} sin captura ·
+          {{ report.summary.missing_units }} unidades faltantes · Mínimo {{ report.minimum_stock }} por insumo
+        </p>
+        <div *ngIf="!report.rows.length" class="systems-inline-empty">No hay sucursales esperadas para este corte y filtro.</div>
+        <div *ngIf="report.rows.length" class="systems-stock-table-wrap">
+          <table class="systems-stock-table">
+            <thead><tr><th>Sucursal</th><th>Lectores</th><th>Gomas</th><th>Faltantes</th><th>Estado</th><th>Alerta correo</th><th>Registro</th></tr></thead>
+            <tbody>
+              <tr *ngFor="let row of report.rows">
+                <th scope="row">{{ row.sucursal }}</th>
+                <td [ngClass]="stockQuantityClass(row.fingerprint_reader_stock, report.minimum_stock)">{{ row.fingerprint_reader_stock ?? '—' }}</td>
+                <td [ngClass]="stockQuantityClass(row.keyboard_rubber_stock, report.minimum_stock)">{{ row.keyboard_rubber_stock ?? '—' }}</td>
+                <td>{{ row.missing_units ?? '—' }}<small class="systems-stock-breakdown" *ngIf="row.missing_units">L: {{ row.fingerprint_reader_missing }} · G: {{ row.keyboard_rubber_missing }}</small></td>
+                <td><span class="status-chip" [ngClass]="stockStatusClass(row)">{{ stockStatusLabel(row) }}</span></td>
+                <td>{{ stockAlertLabel(row) }}</td>
+                <td><button *ngIf="row.check_id" type="button" class="systems-button systems-button--ghost"
+                            (click)="openStockCheck(row.check_id)">Ver #{{ row.check_id }}</button>
+                    <span *ngIf="!row.check_id">—</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </ng-container>
+    </div>
+  </section>
+</div>
+
 <!-- PILOTO -->
 <div
   *ngIf="rolloutOpen && context"
@@ -1019,6 +1105,17 @@
           </div>
         </div>
 
+        <article *ngIf="detail.stock as stock" class="systems-answer-card systems-stock-detail">
+          <header class="systems-answer-card__header">
+            <div><small>ABASTECIMIENTO SEMANAL</small><strong>Existencias reportadas</strong></div>
+            <span class="status-chip" [ngClass]="stockStatusClass(stock)">{{ stockStatusLabel(stock) }}</span>
+          </header>
+          <div class="systems-stock-metrics">
+            <div><span>Lectores</span><strong>{{ stock.fingerprint_reader_stock }}</strong><small>Faltantes: {{ stock.fingerprint_reader_missing }}</small></div>
+            <div><span>Gomas</span><strong>{{ stock.keyboard_rubber_stock }}</strong><small>Faltantes: {{ stock.keyboard_rubber_missing }}</small></div>
+            <div><span>Alerta correo</span><strong class="systems-stock-alert-label">{{ stockAlertLabel(stock) }}</strong></div>
+          </div>
+        </article>
         <div class="systems-answer-list">
           <article
             *ngFor="let answer of detail.answers"
