@@ -247,6 +247,7 @@ def test_detail_reconstructs_issue_attachment_and_prompt():
         assert detail["performed_by_username"] == "SISTEMAS"
         assert detail["general_status"] == "MINOR_FAILURE"
         assert detail["answer_count"] == 3
+        assert detail["stock"] is None
         assert detail["prompt"]["postpone_count"] == 2
         assert detail["prompt"]["reached_mandatory"] is True
 
@@ -283,5 +284,24 @@ def test_history_rejects_non_mvp_actor():
                     date_to=date(2026, 10, 9),
                     session=session,
                 )
+    finally:
+        engine.dispose()
+
+def test_detail_includes_real_weekly_stock():
+    engine = _engine()
+    try:
+        with Session(engine) as session:
+            _seed(session)
+            check = session.get(SystemDailyCheckORM, 2)
+            check.business_date = date(2026, 12, 14)
+            check.fingerprint_reader_stock = 0
+            check.keyboard_rubber_stock = 2
+            check.stock_alert_status = "FAILED"
+            session.commit()
+            detail = get_system_daily_check_bi_detail(_actor(), check_id=2, session=session)
+            assert detail["stock"]["status"] == "SHORTAGE"
+            assert detail["stock"]["fingerprint_reader_stock"] == 0
+            assert detail["stock"]["missing_units"] == 2
+            assert detail["stock"]["alert_status"] == "FAILED"
     finally:
         engine.dispose()

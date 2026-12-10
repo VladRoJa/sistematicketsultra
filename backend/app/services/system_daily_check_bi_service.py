@@ -24,6 +24,7 @@ from app.services.system_daily_check_attachment_storage_service import (
 )
 from app.services.system_daily_check_service import (
     QUESTION_BY_KEY,
+    MIN_SYSTEM_STOCK,
     SystemDailyCheckAuthorizationError,
     SystemDailyCheckNotFoundError,
     SystemDailyCheckValidationError,
@@ -372,6 +373,120 @@ def _expected_branch_days(
             pairs.add((int(branch.sucursal_id), current))
             current += timedelta(days=1)
     return pairs
+
+
+# First operational Monday after deployment on 2026-12-10.
+SYSTEM_STOCK_FIRST_MONDAY = date(2026, 12, 14)
+
+
+def _stock_mondays(start: date, end: date) -> list[date]:
+    start = max(start, SYSTEM_STOCK_FIRST_MONDAY)
+    first = start + timedelta(days=(-start.weekday()) % 7)
+    if first > end:
+        return []
+    return [first + timedelta(days=7 * i)
+            for i in range((end - first).days // 7 + 1)]
+
+
+def _stock_values(check) -> dict:
+    readers = check.fingerprint_reader_stock if check is not None else None
+    rubbers = check.keyboard_rubber_stock if check is not None else None
+    captured = readers is not None and rubbers is not None
+    readers_missing = max(0, MIN_SYSTEM_STOCK - readers) if captured else None
+    rubbers_missing = max(0, MIN_SYSTEM_STOCK - rubbers) if captured else None
+    shortage = captured and bool(readers_missing or rubbers_missing)
+    return {
+        "fingerprint_reader_stock": readers,
+        "keyboard_rubber_stock": rubbers,
+        "fingerprint_reader_missing": readers_missing,
+        "keyboard_rubber_missing": rubbers_missing,
+        "missing_units": readers_missing + rubbers_missing if captured else None,
+        "status": "SHORTAGE" if shortage else "SUFFICIENT" if captured else "NO_CAPTURE",
+        "alert_status": check.stock_alert_status if captured else None,
+    }
+
+
+def list_system_daily_check_stock_rows(
+    actor, *, date_from: date, date_to: date, branch_id: object = None,
+    now: datetime | None = None, session: Session | None = None,
+) -> list[dict]:
+    """Expected branch/Monday pairs; stock never changes operational KPIs."""
+    _require_mvp_access(actor)
+    _validate_date_range(date_from, date_to)
+    target_session = _session(session)
+    branch = _normalize_summary_branch_id(branch_id, session=target_session)
+    end = min(date_to, resolve_business_date(now))
+    mondays = _stock_mondays(date_from, end)
+    if not mondays:
+        return []
+
+    pairs = _expected_branch_days(target_session, date_from=mondays[0],
+                                  date_to=mondays[-1], branch_id=branch)
+    monday_set = set(mondays)
+    pairs = {(bid, day) for bid, day in pairs if day in monday_set}
+    if not pairs:
+        return []
+    ids = {bid for bid, _ in pairs}
+    names = dict(target_session.execute(
+        select(Sucursal.sucursal_id, Sucursal.sucursal).where(Sucursal.sucursal_id.in_(ids))
+    ).all())
+    checks = target_session.scalars(select(SystemDailyCheckORM).where(
+        SystemDailyCheckORM.sucursal_id.in_(ids),
+        SystemDailyCheckORM.business_date.in_(mondays),
+    )).all()
+    by_pair = {(int(check.sucursal_id), check.business_date): check for check in checks}
+    rows = []
+    for bid, day in pairs:
+        check = by_pair.get((bid, day))
+        values = _stock_values(check)
+        rows.append({
+            "business_date": day.isoformat(),
+            "sucursal_id": bid,
+            "sucursal": names[bid],
+            "check_id": int(check.id) if check is not None else None,
+            **values,
+        })
+    priority = {"SHORTAGE": 0, "NO_CAPTURE": 1, "SUFFICIENT": 2}
+    rows.sort(key=lambda row: (-date.fromisoformat(row["business_date"]).toordinal(),
+                               priority[row["status"]], -int(row["missing_units"] or 0),
+                               row["sucursal"].casefold(), row["sucursal_id"]))
+    return rows
+
+
+def build_system_daily_check_stock(
+    actor, *, business_date: date | None = None, branch_id: object = None,
+    now: datetime | None = None, session: Session | None = None,
+) -> dict:
+    _require_mvp_access(actor)
+    today = resolve_business_date(now)
+    available = _stock_mondays(SYSTEM_STOCK_FIRST_MONDAY, today)
+    if business_date is not None and business_date not in available:
+        raise SystemDailyCheckValidationError("Selecciona un lunes de captura válido.")
+    selected = business_date if business_date is not None else (available[-1] if available else None)
+    rows = []
+    if selected is not None:
+        rows = list_system_daily_check_stock_rows(
+            actor, date_from=selected, date_to=selected, branch_id=branch_id,
+            now=now, session=session,
+        )
+    elif branch_id not in (None, ""):
+        _normalize_summary_branch_id(branch_id, session=_session(session))
+    return {
+        "business_date": selected.isoformat() if selected else None,
+        "first_monday": SYSTEM_STOCK_FIRST_MONDAY.isoformat(),
+        "available_mondays": [day.isoformat() for day in reversed(available)],
+        "minimum_stock": MIN_SYSTEM_STOCK,
+        "summary": {
+            "expected": len(rows),
+            "sufficient": sum(row["status"] == "SUFFICIENT" for row in rows),
+            "shortage": sum(row["status"] == "SHORTAGE" for row in rows),
+            "no_capture": sum(row["status"] == "NO_CAPTURE" for row in rows),
+            "missing_units": sum(row["missing_units"] or 0 for row in rows),
+            "fingerprint_reader_missing": sum(row["fingerprint_reader_missing"] or 0 for row in rows),
+            "keyboard_rubber_missing": sum(row["keyboard_rubber_missing"] or 0 for row in rows),
+        },
+        "rows": rows,
+    }
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -1337,6 +1452,9 @@ def get_system_daily_check_bi_detail(
                 now_utc=now_utc,
             ),
         },
+        "stock": (_stock_values(check)
+                  if check.fingerprint_reader_stock is not None
+                  and check.keyboard_rubber_stock is not None else None),
         "answer_count": len(serialized_answers),
         "answers": serialized_answers,
     }

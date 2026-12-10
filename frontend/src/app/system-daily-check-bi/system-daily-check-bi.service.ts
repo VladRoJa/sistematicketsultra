@@ -16,6 +16,7 @@ import {
   SystemDailyCheckSummary,
   SystemDailyCheckTrends,
   SystemDailyCheckUniverse,
+  SystemStockReport,
 } from './system-daily-check-bi.models';
 
 @Injectable({ providedIn: 'root' })
@@ -50,6 +51,13 @@ export class SystemDailyCheckBiService {
         responseType: 'blob',
       },
     );
+  }
+
+  getStock(branchId: number | null, businessDate: string | null = null): Observable<SystemStockReport> {
+    let params = new HttpParams();
+    if (branchId !== null) params = params.set('branch_id', String(branchId));
+    if (businessDate !== null) params = params.set('date', businessDate);
+    return this.http.get<SystemStockReport>(this.baseUrl + '/stock', { params });
   }
 
   getMatrix(

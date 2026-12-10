@@ -15,3 +15,11 @@
 - Se simula un lunes incluso en otros dias, sin guardar respuestas, evidencias ni enviar correo. El flujo de captura real de GERENTE no cambia.
 - No mostrar mas se recuerda por cuenta en el navegador al cerrar o finalizar la prueba; en otro navegador puede volver a aparecer.
 - Desactivar el flag de preview al terminar la validacion. El flag operativo de stock semanal es independiente.
+
+## BI de abastecimiento
+
+- Desde el primer lunes operativo 14/12/2026, el resumen muestra el lunes más reciente en America/Tijuana, no la fecha del filtro de tendencias.
+- Se utiliza el rollout vigente en cada lunes y el filtro de sucursal. No se incluyen las sucursales técnicas, DEMO ni capturas fuera de rollout.
+- Sin captura es distinto de cero unidades. Los faltantes suman únicamente cantidades reportadas.
+- El detalle semanal permite consultar lunes anteriores. El Excel añade Abastecimiento para los lunes incluidos en el rango seleccionado, y el detalle del checklist contiene sus cantidades reales.
+- El endpoint de consulta reutiliza el guard BI existente; no envía correos ni modifica registros.

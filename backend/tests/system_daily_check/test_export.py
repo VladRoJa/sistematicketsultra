@@ -71,7 +71,7 @@ def _issue(index):
     }
 
 
-def test_export_all_pages_and_four_sheets(monkeypatch):
+def test_export_all_pages_and_five_sheets(monkeypatch):
     seen_history_pages = []
     seen_issue_pages = []
     seen_details = []
@@ -119,6 +119,21 @@ def test_export_all_pages_and_four_sheets(monkeypatch):
     monkeypatch.setattr(exporter, "list_system_daily_check_bi_history", history)
     monkeypatch.setattr(exporter, "list_system_daily_check_bi_issues", issues)
     monkeypatch.setattr(exporter, "get_system_daily_check_bi_detail", detail)
+    stock_calls = []
+    def stock_rows(actor, **kwargs):
+        stock_calls.append(kwargs)
+        return [{
+            "business_date": "2026-10-05", "sucursal": "PRUEBA", "check_id": 1,
+            "fingerprint_reader_stock": 0, "keyboard_rubber_stock": 1,
+            "fingerprint_reader_missing": 2, "keyboard_rubber_missing": 1,
+            "missing_units": 3, "status": "SHORTAGE", "alert_status": "SENT",
+        }, {
+            "business_date": "2026-10-05", "sucursal": "SIN CAPTURA", "check_id": None,
+            "fingerprint_reader_stock": None, "keyboard_rubber_stock": None,
+            "fingerprint_reader_missing": None, "keyboard_rubber_missing": None,
+            "missing_units": None, "status": "NO_CAPTURE", "alert_status": None,
+        }]
+    monkeypatch.setattr(exporter, "list_system_daily_check_stock_rows", stock_rows)
 
     result = exporter.export_system_daily_check_bi_workbook(
         object(), date_from=date(2026, 10, 1), date_to=date(2026, 10, 9),
@@ -127,11 +142,18 @@ def test_export_all_pages_and_four_sheets(monkeypatch):
     assert isinstance(result, BytesIO)
     book = load_workbook(result, data_only=False)
     assert book.sheetnames == [
-        "Resumen", "Checklists", "Incidencias", "Respuestas",
+        "Resumen", "Checklists", "Incidencias", "Respuestas", "Abastecimiento",
     ]
     assert book["Checklists"].max_row == 4 + 101
     assert book["Incidencias"].max_row == 4 + 201
     assert book["Respuestas"].max_row == 4 + 101
+    assert book["Abastecimiento"]["D5"].value == 0
+    assert book["Abastecimiento"]["H5"].value == 3
+    assert book["Abastecimiento"]["J5"].value == "Enviado"
+    assert book["Abastecimiento"]["D6"].value is None
+    assert book["Abastecimiento"]["I6"].value == "Sin captura"
+    assert stock_calls == [{"date_from": date(2026, 10, 1),
+                           "date_to": date(2026, 10, 9), "branch_id": 1000}]
     assert seen_history_pages == [1, 2]
     assert seen_issue_pages == [1, 2]
     assert len(seen_details) == 101
