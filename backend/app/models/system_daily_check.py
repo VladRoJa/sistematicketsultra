@@ -53,6 +53,9 @@ class SystemDailyCheckORM(db.Model):
         nullable=False,
     )
     general_status = db.Column(db.String(32), nullable=False)
+    fingerprint_reader_stock = db.Column(db.Integer, nullable=True)
+    keyboard_rubber_stock = db.Column(db.Integer, nullable=True)
+    stock_alert_status = db.Column(db.String(16), nullable=True)
     created_at = db.Column(
         db.DateTime(timezone=True),
         nullable=False,
@@ -78,6 +81,16 @@ class SystemDailyCheckORM(db.Model):
             "sucursal_id",
             "business_date",
             name="uq_system_daily_checks_branch_date",
+        ),
+        db.CheckConstraint(
+            "(fingerprint_reader_stock IS NULL AND keyboard_rubber_stock IS NULL) OR "
+            "(fingerprint_reader_stock IS NOT NULL AND keyboard_rubber_stock IS NOT NULL "
+            "AND fingerprint_reader_stock >= 0 AND keyboard_rubber_stock >= 0)",
+            name="ck_system_daily_checks_stock_pair",
+        ),
+        db.CheckConstraint(
+            "stock_alert_status IS NULL OR stock_alert_status IN ('PENDING', 'SENT', 'FAILED', 'UNCERTAIN')",
+            name="ck_system_daily_checks_stock_alert_status",
         ),
         db.CheckConstraint(
             f"general_status IN ({_sql_values(SystemDailyCheckGeneralStatus.ALL)})",

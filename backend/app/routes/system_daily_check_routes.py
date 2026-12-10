@@ -24,6 +24,7 @@ from app.services.system_daily_check_service import (
     submit_today,
 )
 from app.utils.system_daily_check_access import has_system_daily_check_mvp_access
+from app.services.system_daily_check_stock_notification import deliver_stock_alert
 
 
 system_daily_check_bp = Blueprint(
@@ -315,6 +316,13 @@ def today_submit():
             written_storage_keys=written_storage_keys,
         )
         db.session.commit()
+        # The checklist and evidence are already durable. A delivery problem
+        # must never roll back the submission or delete its evidence.
+        try:
+            deliver_stock_alert(check)
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception("No se pudo registrar la alerta de stock.")
         return jsonify({
             "id": check.id,
             "sucursal_id": check.sucursal_id,

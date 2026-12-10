@@ -105,6 +105,7 @@ def test_real_postgres_migration_and_concurrency(monkeypatch):
     )
 
     revision = None
+    stock_revision = ScriptDirectory(str(MIGRATIONS)).get_revision("sysstock121026")
     try:
         with engine.begin() as connection:
             base_metadata.create_all(connection)
@@ -117,6 +118,8 @@ def test_real_postgres_migration_and_concurrency(monkeypatch):
                 [{"sucursal_id": 10}, {"sucursal_id": 11}],
             )
             revision = _apply_migration(connection, monkeypatch)
+            monkeypatch.setattr(stock_revision.module, "op", Operations(MigrationContext.configure(connection)))
+            stock_revision.module.upgrade()
 
             inspector = sa.inspect(connection)
             assert inspector.has_table("system_daily_checks")
@@ -213,7 +216,10 @@ def test_real_postgres_migration_and_concurrency(monkeypatch):
             assert state.postpone_count == 2
 
         submit_barrier = Barrier(2)
+        monkeypatch.setenv("SYSTEM_DAILY_CHECK_MONDAY_STOCK_ENABLED", "true")
+        monday = datetime(2026, 12, 14, 16, tzinfo=timezone.utc)
         payload = _payload()
+        payload.update(fingerprint_reader_stock=0, keyboard_rubber_stock=2)
 
         def submit_worker():
             with Session(engine) as session:
@@ -223,7 +229,7 @@ def test_real_postgres_migration_and_concurrency(monkeypatch):
                         _actor(user_id=2, branch_id=11),
                         payload,
                         requested_branch_id=11,
-                        now=t0,
+                        now=monday,
                         session=session,
                     )
                     session.commit()
@@ -255,8 +261,17 @@ def test_real_postgres_migration_and_concurrency(monkeypatch):
             )
             assert len(checks) == 1
             assert checks[0].performed_by_user_id == 2
+            assert checks[0].fingerprint_reader_stock == 0
+            assert checks[0].keyboard_rubber_stock == 2
+            assert checks[0].stock_alert_status == "PENDING"
 
         with engine.begin() as connection:
+            monkeypatch.setattr(stock_revision.module, "op", Operations(MigrationContext.configure(connection)))
+            stock_revision.module.downgrade()
+            columns = {c["name"] for c in sa.inspect(connection).get_columns("system_daily_checks")}
+            assert "fingerprint_reader_stock" not in columns
+            assert "keyboard_rubber_stock" not in columns
+            assert "stock_alert_status" not in columns
             monkeypatch.setattr(
                 revision.module,
                 "op",

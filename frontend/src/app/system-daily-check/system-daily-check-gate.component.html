@@ -117,7 +117,7 @@
       <div class="daily-check-progress-card">
         <div class="daily-check-progress-card__row">
           <div>
-            <strong>{{ answeredCount }} de {{ questions.length }} revisados</strong>
+            <strong>{{ answeredCount }} de {{ totalQuestions }} revisados</strong>
             <span>Responde todas las preguntas para enviar.</span>
           </div>
           <span class="daily-check-progress-card__percent">
@@ -303,6 +303,38 @@
             class="daily-check-inline-error"
           >
             {{ questionErrorText(question) }}
+          </p>
+        </article>
+      </section>
+
+      <section *ngIf="stockRequired" class="daily-check-group">
+        <header class="daily-check-group__header">
+          <span>Stock de insumos de Sistemas (lunes)</span>
+        </header>
+        <article class="daily-check-question">
+          <label class="daily-check-field">
+            <span>¿Cuántos lectores de huella tienes en stock? *</span>
+            <input type="number" min="0" step="1" max="2147483647" required
+              [(ngModel)]="fingerprintReaderStock" />
+          </label>
+          <p *ngIf="stockShortage(fingerprintReaderStock)" class="daily-check-inline-error">
+            {{ stockShortage(fingerprintReaderStock) }}
+          </p>
+          <p *ngIf="attemptedSubmit && !isValidStock(fingerprintReaderStock)" class="daily-check-inline-error">
+            Captura una cantidad entera no negativa.
+          </p>
+        </article>
+        <article class="daily-check-question">
+          <label class="daily-check-field">
+            <span>¿Cuántas gomas de teclado tienes en stock? *</span>
+            <input type="number" min="0" step="1" max="2147483647" required
+              [(ngModel)]="keyboardRubberStock" />
+          </label>
+          <p *ngIf="stockShortage(keyboardRubberStock)" class="daily-check-inline-error">
+            {{ stockShortage(keyboardRubberStock) }}
+          </p>
+          <p *ngIf="attemptedSubmit && !isValidStock(keyboardRubberStock)" class="daily-check-inline-error">
+            Captura una cantidad entera no negativa.
           </p>
         </article>
       </section>

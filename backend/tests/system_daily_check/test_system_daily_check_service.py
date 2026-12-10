@@ -515,3 +515,57 @@ def test_repeated_submit_is_explicit_conflict_not_duplicate():
             ) == 1
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize("stock,expected", [
+    ((0, 2), "PENDING"), ((2, 1), "PENDING"),
+    ((0, 0), "PENDING"), ((2, 2), None), ((5, 3), None),
+])
+def test_monday_stock_persisted_without_affecting_health(monkeypatch, stock, expected):
+    monkeypatch.setenv("SYSTEM_DAILY_CHECK_MONDAY_STOCK_ENABLED", "true")
+    now = datetime(2026, 12, 14, 16, tzinfo=timezone.utc)
+    engine = _engine()
+    with Session(engine) as session:
+        actor = _actor()
+        payload = _payload()
+        payload.update(fingerprint_reader_stock=stock[0], keyboard_rubber_stock=stock[1])
+        assert get_today_status(actor, requested_branch_id=10, now=now, session=session)["stock_required"]
+        check = submit_today(actor, payload, requested_branch_id=10, now=now, session=session)
+        assert check.fingerprint_reader_stock == stock[0]
+        assert check.keyboard_rubber_stock == stock[1]
+        assert check.stock_alert_status == expected
+        assert check.general_status == "NORMAL"
+        assert len(check.answers) == 14
+        session.commit()
+        with pytest.raises(SystemDailyCheckConflictError):
+            submit_today(actor, payload, requested_branch_id=10, now=now, session=session)
+
+
+@pytest.mark.parametrize("value", [None, -1, 1.5, True, "2", 2147483648])
+def test_monday_stock_rejects_invalid_values(monkeypatch, value):
+    from app.services.system_daily_check_service import validate_weekly_stock
+    from datetime import date
+    monkeypatch.setenv("SYSTEM_DAILY_CHECK_MONDAY_STOCK_ENABLED", "true")
+    with pytest.raises(SystemDailyCheckValidationError):
+        validate_weekly_stock(
+            {"fingerprint_reader_stock": value, "keyboard_rubber_stock": 2},
+            date(2026, 12, 14),
+        )
+
+
+def test_stock_required_only_on_enabled_tijuana_monday(monkeypatch):
+    from app.services.system_daily_check_service import is_stock_required, validate_weekly_stock
+    monkeypatch.setenv("SYSTEM_DAILY_CHECK_MONDAY_STOCK_ENABLED", "true")
+    monday = resolve_business_date(datetime(2026, 12, 14, 8, tzinfo=timezone.utc))
+    sunday = resolve_business_date(datetime(2026, 12, 14, 7, 59, tzinfo=timezone.utc))
+    tuesday = resolve_business_date(datetime(2026, 12, 15, 8, tzinfo=timezone.utc))
+    assert is_stock_required(monday)
+    assert not is_stock_required(sunday)
+    assert not is_stock_required(tuesday)
+    assert validate_weekly_stock({}, tuesday) == {}
+    with pytest.raises(SystemDailyCheckValidationError):
+        validate_weekly_stock({}, monday)
+    with pytest.raises(SystemDailyCheckValidationError):
+        validate_weekly_stock({"fingerprint_reader_stock": 2, "keyboard_rubber_stock": 2}, tuesday)
+    monkeypatch.delenv("SYSTEM_DAILY_CHECK_MONDAY_STOCK_ENABLED")
+    assert not is_stock_required(monday)

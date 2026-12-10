@@ -74,3 +74,29 @@ def test_m1_postgres_downgrade_drops_all_domain_tables(monkeypatch):
     assert "DROP TABLE system_daily_check_issues" in sql
     assert "DROP TABLE system_daily_check_answers" in sql
     assert "DROP TABLE system_daily_checks" in sql
+
+def test_monday_stock_migration_ddl_and_chain(monkeypatch):
+    scripts = ScriptDirectory(str(MIGRATIONS))
+    revision = scripts.get_revision("sysstock121026")
+    assert len(scripts.get_heads()) == 1
+    assert revision.revision in {
+        item.revision for item in scripts.iterate_revisions(scripts.get_current_head(), "base")
+    }
+    output = StringIO()
+    context = MigrationContext.configure(
+        dialect_name="postgresql",
+        opts={"as_sql": True, "output_buffer": output},
+    )
+    monkeypatch.setattr(revision.module, "op", Operations(context))
+    revision.module.upgrade()
+    sql = output.getvalue()
+    for field in ("fingerprint_reader_stock", "keyboard_rubber_stock", "stock_alert_status"):
+        assert f"ADD COLUMN {field}" in sql
+    assert "ck_system_daily_checks_stock_pair" in sql
+    assert "ck_system_daily_checks_stock_alert_status" in sql
+    output.seek(0)
+    output.truncate(0)
+    revision.module.downgrade()
+    sql = output.getvalue()
+    for field in ("fingerprint_reader_stock", "keyboard_rubber_stock", "stock_alert_status"):
+        assert f"DROP COLUMN {field}" in sql
