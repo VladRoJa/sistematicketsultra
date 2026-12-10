@@ -11,6 +11,9 @@ on:
       - 'backend/app/warehouse/services/track_forecast_service.py'
       - 'backend/app/warehouse/services/track_forecast_center_service.py'
       - 'backend/app/warehouse/services/track_venta_total_agg_service.py'
+      - 'backend/app/warehouse/services/venta_total_repository.py'
+      - 'backend/tests/warehouse/test_venta_total_repository.py'
+      - 'backend/tests/warehouse/test_venta_total_manual_canonical_promotion.py'
       - 'backend/app/warehouse/scheduler/track_scheduler_worker.py'
       - 'backend/tests/warehouse/test_track_forecast_closed_history_postgres.py'
       - 'backend/tests/warehouse/test_track_forecast_seasonality_backtest.py'
@@ -93,6 +96,8 @@ jobs:
             tests/warehouse/test_track_forecast_seasonality_backtest.py \
             tests/warehouse/test_track_scheduler_retention.py \
             tests/warehouse/test_track_venta_total_agg_service.py \
+            tests/warehouse/test_venta_total_repository.py \
+            tests/warehouse/test_venta_total_manual_canonical_promotion.py \
             tests/test_track_excel_export_service.py \
             tests/warehouse/test_commercial_daily_reports_service.py \
             tests/test_track_regional_operational_service.py \

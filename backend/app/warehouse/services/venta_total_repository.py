@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from calendar import monthrange
 from dataclasses import asdict, is_dataclass
 from datetime import date, datetime, timezone
 import logging
@@ -16,6 +17,9 @@ from app.extensions import db
 from app.models.warehouse import (
     VentaTotalSnapshotORM,
     VentaTotalSnapshotRowORM,
+)
+from app.warehouse.services.track_venta_total_agg_service import (
+    ensure_venta_total_month_close_aggregate,
 )
 
 
@@ -500,6 +504,25 @@ def _resolve_canonicality_decision(
     }
 
 
+def _prepare_month_close_forecast(snapshot: VentaTotalSnapshotORM) -> None:
+    """Keep month-end derived data and canonical publication atomic.
+
+    Ordinary daily cuts, staging and preview uploads are unaffected.
+    """
+    business_date = snapshot.business_date
+    if (not snapshot.is_canonical or snapshot.snapshot_kind != "daily"
+            or snapshot.report_type_key != VENTA_TOTAL_REPORT_TYPE_KEY
+            or business_date.day != monthrange(business_date.year, business_date.month)[1]):
+        return
+
+    result = ensure_venta_total_month_close_aggregate(int(snapshot.id))
+    if result["status"] not in {"ok", "already_aggregated"}:
+        raise VentaTotalRepositoryError(
+            f"Venta Total month-end forecast aggregate failed: snapshot_id={snapshot.id}, "
+            f"reason={result.get('reason', result['status'])}"
+        )
+
+
 def promote_venta_total_snapshot_canonical(
     *,
     snapshot_id: int,
@@ -622,8 +645,15 @@ def promote_venta_total_snapshot_canonical(
 
     db.session.flush()
 
-    if auto_commit:
-        db.session.commit()
+    try:
+        _prepare_month_close_forecast(snapshot)
+        if auto_commit:
+            db.session.commit()
+    except Exception:
+        # For auto_commit=False the enclosing Track close owns rollback.
+        if auto_commit:
+            db.session.rollback()
+        raise
 
     return {
         "status": "promoted",
@@ -721,6 +751,7 @@ def persist_venta_total_snapshot(
                 is_canonical=True,
             )
             
+        _prepare_month_close_forecast(snapshot)
         db.session.commit()
 
         if (

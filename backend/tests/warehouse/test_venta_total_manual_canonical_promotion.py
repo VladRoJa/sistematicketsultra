@@ -79,8 +79,13 @@ def _create_snapshot(
 
 
 def test_manual_promotion_accepts_corrected_snapshot_with_fewer_rows(
-    isolated_app,
+    isolated_app, monkeypatch,
 ):
+    prepared = []
+    monkeypatch.setattr(
+        repository, "ensure_venta_total_month_close_aggregate",
+        lambda snapshot_id: prepared.append(snapshot_id) or {"status": "ok"},
+    )
     target_date = date(2026, 7, 31)
 
     with isolated_app.app_context():
@@ -139,6 +144,7 @@ def test_manual_promotion_accepts_corrected_snapshot_with_fewer_rows(
 
         assert previous_snapshot.is_canonical is False
         assert corrected_snapshot.is_canonical is True
+        assert prepared == [corrected_snapshot.id]
 
 
 def test_manual_promotion_rejects_unexpected_business_date(
