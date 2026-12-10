@@ -36,7 +36,7 @@ from app.warehouse.services.track_forecast_service import (
     _build_branch_calendar_aligned_historical_expected_daily_curve,
     _build_branch_goal_pace_detail,
     _build_empty_branch_historical_year_series,
-    _build_history_window,
+    _resolve_latest_canonical_snapshots_by_year,
     _resolve_branch_projection_quality_issue,
     _select_track_daily_branch_version_candidates,
     build_branch_calendar_aligned_daily_weights,
@@ -583,29 +583,9 @@ def _load_historical_series_bulk(
 ) -> dict[str, list[dict[str, Any]]]:
     comparison_years = [target_month.year - offset for offset in (3, 2, 1)]
     business_months = [date(year, target_month.month, 1) for year in comparison_years]
-    history_start, history_end = _build_history_window(target_month)
-    snapshots = (
-        db.session.query(VentaTotalSnapshotORM)
-        .filter(
-            VentaTotalSnapshotORM.report_type_key == "venta_total",
-            VentaTotalSnapshotORM.snapshot_kind == "daily",
-            VentaTotalSnapshotORM.is_canonical.is_(True),
-            VentaTotalSnapshotORM.business_date >= history_start,
-            VentaTotalSnapshotORM.business_date < history_end,
-        )
-        .all()
+    selected_by_year = _resolve_latest_canonical_snapshots_by_year(
+        business_months=business_months,
     )
-    selected_by_year: dict[int, VentaTotalSnapshotORM] = {}
-    for snapshot in snapshots:
-        if snapshot.business_date.month != target_month.month:
-            continue
-        current = selected_by_year.get(snapshot.business_date.year)
-        if current is None or (
-            snapshot.business_date,
-            snapshot.captured_at,
-            snapshot.id,
-        ) > (current.business_date, current.captured_at, current.id):
-            selected_by_year[snapshot.business_date.year] = snapshot
 
     snapshot_ids = tuple(snapshot.id for snapshot in selected_by_year.values())
     totals: dict[tuple[int, str], dict[date, Decimal]] = defaultdict(dict)

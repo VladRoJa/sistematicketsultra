@@ -66,3 +66,22 @@ def test_retention_does_not_run_outside_window():
         now_local=now_local,
         last_run_date=None,
     )
+
+
+def test_forecast_history_recovery_is_opt_in_and_bounded_by_day(monkeypatch):
+    now = datetime(2026, 12, 1, 2, 5, tzinfo=TIJUANA)
+    flag = "TRACK_FORECAST_MONTH_CLOSE_AGG_ENABLED"
+    monkeypatch.delenv(flag, raising=False)
+    assert not worker._should_run_forecast_history_recovery(
+        now_local=now, last_run_date=None,
+    )
+    monkeypatch.setenv(flag, "true")
+    assert worker._should_run_forecast_history_recovery(
+        now_local=now, last_run_date=None,
+    )
+    assert not worker._should_run_forecast_history_recovery(
+        now_local=now, last_run_date=now.date(),
+    )
+    assert not worker._should_run_forecast_history_recovery(
+        now_local=now.replace(hour=1), last_run_date=None,
+    )
