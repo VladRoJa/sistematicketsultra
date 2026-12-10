@@ -4,6 +4,10 @@ on:
   pull_request:
     paths:
       - 'backend/app/services/marketing_churn_*'
+      - 'backend/app/services/marketing_pass_conversion_*'
+      - 'backend/app/services/automation_control/pass_conversion_observation_service.py'
+      - 'backend/app/warehouse/jobs/pass_conversion_preview_job.py'
+      - 'backend/tests/services/test_marketing_pass_conversion_*'
       - 'backend/app/services/marketing_retention_preview_service.py'
       - 'backend/app/services/marketing_retention_campaign_plan.py'
       - 'backend/app/services/marketing_retention_dispatch_*'
@@ -103,6 +107,9 @@ jobs:
       - name: Run churn and warehouse regression tests
         run: |
           python -m pytest -q --tb=short -o addopts= \
+            tests/services/test_marketing_pass_conversion_policy.py \
+            tests/services/test_marketing_pass_conversion_history.py \
+            tests/services/test_marketing_pass_conversion_dispatch.py \
             tests/services/test_marketing_retention_preview.py \
             tests/services/test_marketing_retention_campaign_plan.py \
             tests/services/test_marketing_retention_dispatch.py \

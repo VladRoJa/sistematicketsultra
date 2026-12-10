@@ -15,6 +15,7 @@ from app.services.automation_control.cobranza_multibranch_observation_service im
 from app.services.automation_control.job_catalog import IVENTAS_ACTIVITY_JOB_KEY, get_job_catalog
 from app.services.automation_control.churn_observation_service import JOB_KEY as CHURN_JOB_KEY, churn_day_runs
 from app.services.automation_control.retention_observation_service import JOB_KEY as RETENTION_JOB_KEY, retention_day_runs
+from app.services.automation_control.pass_conversion_observation_service import JOB_KEY as PASS_CONVERSION_JOB_KEY, pass_conversion_day_runs
 from app.services.automation_control.job_read_service import (
     _filter_reports_completion, _serialize_reports_completion,
     _filter_iventas_activity, _serialize_iventas_activity, has_completion_marker_source,
@@ -82,6 +83,10 @@ def _observations(job_key: str, day: date) -> list[dict]:
     if job_key == RETENTION_JOB_KEY:
         return [{**run, "observed_hour":stamp.strftime("%H:00"), "observed_time":stamp.strftime("%H:%M")}
                 for run in retention_day_runs(day) if run["observed_at_utc"]
+                for stamp in [datetime.fromisoformat(run["observed_at_utc"]).astimezone(LOCAL_TZ)]]
+    if job_key == PASS_CONVERSION_JOB_KEY:
+        return [{**run, "observed_hour":stamp.strftime("%H:00"), "observed_time":stamp.strftime("%H:%M")}
+                for run in pass_conversion_day_runs(day) if run["observed_at_utc"]
                 for stamp in [datetime.fromisoformat(run["observed_at_utc"]).astimezone(LOCAL_TZ)]]
     model = _MODELS.get(job_key)
     if model is None:
@@ -160,7 +165,7 @@ def daily_timeline(day: date) -> dict:
             "schedule_verified": False,
             "observed": by_hour,
             "coverage": (
-                "OBSERVED_RUNS" if job.key in {MULTIBRANCH_JOB_KEY, CHURN_JOB_KEY, RETENTION_JOB_KEY}
+                "OBSERVED_RUNS" if job.key in {MULTIBRANCH_JOB_KEY, CHURN_JOB_KEY, RETENTION_JOB_KEY, PASS_CONVERSION_JOB_KEY}
                 else "COMPLETION_MARKERS_ONLY" if has_completion_marker_source(job.key)
                 else "OBSERVED_RUNS" if job.key in _MODELS
                 else "NOT_INSTRUMENTED"

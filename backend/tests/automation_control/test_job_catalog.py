@@ -10,7 +10,7 @@ def test_catalog_is_consistent_and_unique():
     catalog.validate_catalog()
     jobs = catalog.get_job_catalog()
     datasets = catalog.get_dataset_catalog()
-    assert len(jobs) == 23
+    assert len(jobs) == 24
     assert len(datasets) == 2
     assert len({job.key for job in jobs}) == len(jobs)
 
@@ -27,6 +27,7 @@ def test_catalog_has_distinct_worker_and_job_identity():
     }
     assert len([job for job in jobs if job.worker_key == "marketing-scheduler"]) == 3
     assert len([job for job in jobs if job.worker_key == "track-scheduler"]) == 7
+    assert len([job for job in jobs if job.worker_key == "reports-scheduler"]) == 11
     assert len([job for job in jobs if job.worker_key == "gasca-sms-worker"]) == 1
 
 
@@ -98,6 +99,11 @@ def test_track_cutoff_is_explicitly_unverified():
 
 def test_conditional_jobs_are_not_presented_as_fixed_daily_runs():
     by_key = {job.key: job for job in catalog.get_job_catalog()}
+    conversion = by_key["reports.pass_conversion_iventas"]
+    assert conversion.worker_key == "reports-scheduler"
+    assert conversion.schedule_kind == "CONDITIONAL"
+    assert conversion.enabled_default is False
+    assert conversion.manual_run_supported is False
     assert by_key[catalog.IVENTAS_ACTIVITY_JOB_KEY].worker_key == "reports-scheduler"
     assert by_key[catalog.IVENTAS_ACTIVITY_JOB_KEY].schedule_kind == "CONDITIONAL"
     assert by_key["track.base_nocturna_retry"].schedule_kind == "CONDITIONAL_DAILY_TIME"

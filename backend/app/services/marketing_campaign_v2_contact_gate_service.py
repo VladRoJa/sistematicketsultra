@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from typing import Any
 from datetime import datetime, timezone
+import os
 
 from sqlalchemy import text
 
@@ -78,6 +79,7 @@ def verify_outbound_contact_admission(
     *, child: MarketingCampaignV2ProviderCampaignORM, session: Any,
     churn_background_actor_id: int | None = None,
     retention_background_actor_id: int | None = None,
+    pass_conversion_background_actor_id: int | None = None,
 ) -> None:
     """Must run under acquire_campaign_v2_contact_gate, before SUBMITTING commit.
 
@@ -117,11 +119,41 @@ def verify_outbound_contact_admission(
             )
         except Exception as exc:
             raise CampaignV2ContactGateConflict("Retencion: validacion operativa bloqueada.") from exc
+    if (metadata.get("automation_job") == "reports.pass_conversion_iventas"
+            or str(getattr(campaign, "name", "")).startswith("CONVERSION_PASES_AUTO_")):
+        if type(pass_conversion_background_actor_id) is not int or pass_conversion_background_actor_id <= 0:
+            raise CampaignV2ContactGateConflict("Conversion de pases: requiere mandato del worker.")
+        from app.services.marketing_pass_conversion_dispatch import verify_worker_claim
+        try:
+            verify_worker_claim(campaign=campaign, child=child, actor_id=pass_conversion_background_actor_id,
+                                now=datetime.now(timezone.utc), session=session)
+        except Exception as exc:
+            raise CampaignV2ContactGateConflict("Conversion de pases: validacion operativa bloqueada.") from exc
     if campaign.source == FOLLOWUP_DERIVED_SOURCE:
         raise CampaignV2ContactGateConflict(
             "El seguimiento congelado no tiene autorización de recontacto ni envío."
         )
     phones = _claim_phones(child)
+    # Count manual conversion sends too once the automation is enabled.
+    # Other campaigns and the existing OFF behavior are unchanged.
+    if (os.getenv("PASS_CONVERSION_IVENTAS_MODE","OFF").strip().upper()=="SEND"
+            and os.getenv("PASS_CONVERSION_SEND_ENABLED","false").strip().lower()=="true"
+            and metadata.get("automation_job")!="reports.pass_conversion_iventas"
+            and not str(getattr(campaign,"name","")).startswith("CONVERSION_PASES_AUTO_")):
+        from app.services.marketing_pass_conversion_history import TEMPLATES, TZ, load_history
+        if child.template_name in TEMPLATES:
+            from app.services.marketing_pass_conversion_policy import contact_exclusion
+            from collections import defaultdict
+            try:
+                day=datetime.now(timezone.utc).astimezone(TZ).date()
+                history=defaultdict(list)
+                for event in load_history(session=session,exclude_campaign_id=campaign.id):
+                    if event.phone in phones:
+                        history[event.phone].append(event)
+                if any(contact_exclusion(day,history[phone]) for phone in phones):
+                    raise ValueError("PASS_CONVERSION_CONTACT_LIMIT")
+            except Exception as exc:
+                raise CampaignV2ContactGateConflict("Conversion de pases: historial o limite de contacto bloqueado.") from exc
     from app.services.marketing_campaign_v2_template_probe_service import (
         probe_spec, validate_probe_claim, TemplateProbeValidation,
     )

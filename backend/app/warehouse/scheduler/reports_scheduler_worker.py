@@ -1114,6 +1114,48 @@ def _run_retention_preview_if_due(now: datetime) -> None:
                     retry_minutes=30, reason="retention_preview_not_ready")
 
 
+
+def _run_pass_conversion_preview_if_due(now: datetime) -> None:
+    mode = os.getenv("PASS_CONVERSION_IVENTAS_MODE", "OFF").strip().upper()
+    if mode not in {"PREVIEW", "SEND"}:
+        return
+    now = now.astimezone(ZoneInfo("America/Tijuana"))
+    job_key = "pass_conversion_iventas_" + mode.lower()
+    key = _job_date_key(job_key, now.date())
+    if (now.weekday() != 1 or key in _COMPLETED_BY_JOB_AND_DATE
+            or now < _scheduled_datetime(now=now, hour_env="PASS_CONVERSION_RUN_HOUR",
+                                         minute_env="PASS_CONVERSION_RUN_MINUTE",
+                                         default_hour=10, default_minute=0)
+            or (key in _NEXT_RETRY_BY_JOB_AND_DATE and now < _NEXT_RETRY_BY_JOB_AND_DATE[key])):
+        return
+    if get_secondary_job_block_reason(now) is not None:
+        return
+    from app.warehouse.jobs.pass_conversion_preview_job import run_preview, record_block
+    try:
+        if mode == "SEND":
+            from app.services.marketing_pass_conversion_dispatch import run_send
+            result = run_send()
+        else:
+            result = run_preview(now=now)
+        if result["status"] in {"PREVIEW_COMPLETED", "ALREADY_OBSERVED", "QUEUE_PHASE_FINISHED",
+                                "PARTIAL_REVIEW", "MANDATE_EXISTS_REVIEW"}:
+            _mark_job_as_completed(job_key, now.date())
+            logger.info("%s status=%s audit_id=%s", job_key, result["status"], result.get("audit_id"))
+            return
+    except Exception as exc:
+        db.session.rollback()
+        logger.error("%s bloqueado: %s", job_key, type(exc).__name__)
+        try:
+            record_block(now=now,mode=mode,reason=str(exc))
+        except Exception:
+            db.session.rollback()
+            logger.warning("%s no pudo registrar bloqueo", job_key)
+    finally:
+        db.session.remove()
+    _schedule_retry(job_key=job_key, business_date=now.date(), now=now,
+                    retry_minutes=30, reason="pass_conversion_preview_not_ready")
+
+
 def _resolved_schedule_snapshot() -> dict:
     """Use the same flag/time resolvers used for real reports decisions."""
     now = _now_local()
@@ -1166,6 +1208,13 @@ def _resolved_schedule_snapshot() -> dict:
         "reports.churn_mensual_iventas": schedule_spec(
             enabled=os.getenv("CHURN_IVENTAS_MODE", "OFF").strip().upper() in {"PREVIEW", "SEND"},
             timezone_name="America/Tijuana", kind="CONDITIONAL", conditional=True,
+        ),
+        "reports.pass_conversion_iventas": schedule_spec(
+            enabled=os.getenv("PASS_CONVERSION_IVENTAS_MODE", "OFF").strip().upper() == "PREVIEW"
+            or (os.getenv("PASS_CONVERSION_IVENTAS_MODE", "OFF").strip().upper() == "SEND"
+                and _env_bool("PASS_CONVERSION_SEND_ENABLED", False)),
+            timezone_name="America/Tijuana", kind="CONDITIONAL", conditional=True,
+            slots=schedule_hour("PASS_CONVERSION_RUN_HOUR", "PASS_CONVERSION_RUN_MINUTE", 10, 0),
         ),
         "reports.retention_iventas": schedule_spec(
             enabled=os.getenv("RETENTION_IVENTAS_MODE", "OFF").strip().upper() in {"PREVIEW", "SEND"},
@@ -1224,6 +1273,7 @@ def run_scheduler_loop() -> None:
             _run_cobranza_recurrente_if_due(now)
             _run_churn_monday_if_due(now)
             _run_retention_preview_if_due(now)
+            _run_pass_conversion_preview_if_due(now)
             _run_commercial_daily_reports_if_due(now)
             _run_iventas_activity_if_due(now)
 
