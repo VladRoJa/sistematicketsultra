@@ -52,7 +52,7 @@ EXPECTED_WRITES = {
 EXPECTED_COUNTS = {
     "contact_center": 19,
     "purchase_requisition": 24,
-    "system_daily_check": 5,
+    "system_daily_check": 6,
     "system_daily_check_bi": 11,
     "automation_control": 15,
 }
@@ -123,7 +123,7 @@ def test_p27_registry_is_exactly_the_reviewed_five_families(registry):
         for blueprint in EXPECTED_WRITES
     }
     assert got == EXPECTED_WRITES
-    assert len(registry) == 74
+    assert len(registry) == 75
     assert sum(len(v) for v in got.values()) == 32
 
 
@@ -193,3 +193,20 @@ def test_p27_delegated_finance_checks_are_not_mistaken_for_handler_checks(
         assert name in functions
         assert service in _calls(_tree(functions[name]))
         assert "_current_user" in _calls(_tree(functions[name]))
+
+def test_p27_stock_preview_is_read_only_and_has_specific_gate(registry):
+    rows = [
+        (method, route, fn) for bp, method, route, fn in registry
+        if bp == "system_daily_check" and fn.__name__ == "stock_preview"
+    ]
+    assert len(rows) == 1
+    method, route, fn = rows[0]
+    assert method == "GET"
+    assert route == "/api/system-daily-checks/stock-preview"
+    tree = _tree(fn)
+    assert _has_jwt(tree)
+    calls = _calls(tree)
+    assert {"_current_user", "has_system_daily_check_preview_access",
+            "list_system_daily_check_questions"} <= calls
+    assert not {"submit_today", "postpone_today", "deliver_stock_alert",
+                "commit", "flush", "add"} & calls
