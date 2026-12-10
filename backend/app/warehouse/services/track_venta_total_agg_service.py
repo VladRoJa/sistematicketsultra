@@ -272,6 +272,93 @@ def aggregate_missing_venta_total_snapshots(
         "results": results,
     }
 
+def _aggregate_validated_missing_month_close(snapshot_id: int) -> dict[str, Any]:
+    """Prepare derived rows without committing; caller owns the transaction.
+
+    Caller must lock and validate canonical month-end identity and absence of
+    aggregates before calling. A failed result requires caller rollback.
+    """
+    # Fail closed if a sale-bearing raw branch has no unique active
+    # alias. Do not silently publish a partially mapped closure.
+    coverage = db.session.execute(text("""
+        WITH raw_branches AS (
+            SELECT upper(trim(r.sucursal)) AS raw_name, count(*) AS row_count
+            FROM venta_total_snapshot_rows r
+            JOIN venta_total_snapshots s ON s.id = r.snapshot_id
+            WHERE r.snapshot_id = :id
+              AND r.fecha ~ '^[0-9]{2}-[0-9]{2}-[0-9]{2}$'
+              AND to_date(r.fecha, 'DD-MM-YY') >= date_trunc('month', s.business_date)::date
+              AND to_date(r.fecha, 'DD-MM-YY') <= s.business_date
+              AND upper(trim(r.estatus)) IN ('ACTIVO', 'FACTURADO')
+              AND upper(trim(r.sucursal)) NOT IN :excluded
+            GROUP BY 1
+        ), mapped AS (
+            SELECT raw.raw_name, raw.row_count,
+                   count(a.raw_branch_name) AS alias_count,
+                   count(a.raw_branch_name) FILTER (
+                       WHERE upper(trim(a.sucursal_canon)) NOT IN :excluded
+                   ) AS included_count
+            FROM raw_branches raw
+            LEFT JOIN track_branch_aliases a
+              ON a.source_family = 'gasca_family'
+             AND a.is_active = true
+             AND upper(trim(a.raw_branch_name)) = raw.raw_name
+            GROUP BY raw.raw_name, raw.row_count
+        )
+        SELECT count(*) FILTER (WHERE alias_count <> 1) AS invalid_aliases,
+               coalesce(sum(row_count) FILTER (WHERE included_count = 1), 0) AS expected_rows
+        FROM mapped
+    """).bindparams(bindparam("excluded", expanding=True)), {
+        "id": snapshot_id, "excluded": tuple(EXCLUDED_BRANCHES),
+    }).mappings().one()
+    if coverage["invalid_aliases"] or not coverage["expected_rows"]:
+        return {"snapshot_id": snapshot_id, "status": "failed_validation",
+                "reason": "invalid_source_alias_coverage"}
+
+    result = aggregate_venta_total_snapshot(snapshot_id, commit=False)
+    aggregated_rows = db.session.execute(text("""
+        SELECT coalesce(sum(row_count), 0)
+        FROM track_venta_total_daily_branch_agg WHERE snapshot_id = :id
+    """), {"id": snapshot_id}).scalar()
+    if (result["status"] != "ok" or result["rows_deleted"] != 0
+            or result["rows_inserted"] <= 0
+            or aggregated_rows != coverage["expected_rows"]):
+        return {"snapshot_id": snapshot_id, "status": "failed_validation",
+                "reason": "aggregate_row_reconciliation_failed"}
+    return result
+
+
+def ensure_venta_total_month_close_aggregate(snapshot_id: int) -> dict[str, Any]:
+    """Materialize a canonical monthly closure in its publication transaction.
+
+    Existing aggregates are immutable here. The source repository has already
+    flushed the new canonical state and source rows; no internal commit.
+    """
+    snapshot = db.session.execute(text("""
+        SELECT id FROM venta_total_snapshots
+        WHERE id = :id
+          AND report_type_key = 'venta_total'
+          AND snapshot_kind = 'daily'
+          AND is_canonical = true
+          AND business_date = (
+              date_trunc('month', business_date) + interval '1 month - 1 day'
+          )::date
+        FOR UPDATE
+    """), {"id": snapshot_id}).scalar()
+    if not snapshot:
+        return {"snapshot_id": snapshot_id, "status": "skipped",
+                "reason": "not_canonical_month_close"}
+
+    present = db.session.execute(text("""
+        SELECT 1 FROM track_venta_total_daily_branch_agg
+        WHERE snapshot_id = :id LIMIT 1
+    """), {"id": snapshot_id}).scalar()
+    if present:
+        return {"snapshot_id": snapshot_id, "status": "already_aggregated"}
+
+    return _aggregate_validated_missing_month_close(snapshot_id)
+
+
 def aggregate_missing_venta_total_month_closes(
     *, before_date: date, limit: int = 1, dry_run: bool = True,
 ) -> dict[str, Any]:
@@ -353,54 +440,10 @@ def aggregate_missing_venta_total_month_closes(
                 db.session.rollback()
                 results.append({**item, "status": "skipped"})
                 continue
-            # Fail closed if a sale-bearing raw branch has no unique active
-            # alias. Do not silently publish a partially mapped closure.
-            coverage = db.session.execute(text("""
-                WITH raw_branches AS (
-                    SELECT upper(trim(r.sucursal)) AS raw_name, count(*) AS row_count
-                    FROM venta_total_snapshot_rows r
-                    JOIN venta_total_snapshots s ON s.id = r.snapshot_id
-                    WHERE r.snapshot_id = :id
-                      AND r.fecha ~ '^[0-9]{2}-[0-9]{2}-[0-9]{2}$'
-                      AND to_date(r.fecha, 'DD-MM-YY') >= date_trunc('month', s.business_date)::date
-                      AND to_date(r.fecha, 'DD-MM-YY') <= s.business_date
-                      AND upper(trim(r.estatus)) IN ('ACTIVO', 'FACTURADO')
-                      AND upper(trim(r.sucursal)) NOT IN :excluded
-                    GROUP BY 1
-                ), mapped AS (
-                    SELECT raw.raw_name, raw.row_count,
-                           count(a.raw_branch_name) AS alias_count,
-                           count(a.raw_branch_name) FILTER (
-                               WHERE upper(trim(a.sucursal_canon)) NOT IN :excluded
-                           ) AS included_count
-                    FROM raw_branches raw
-                    LEFT JOIN track_branch_aliases a
-                      ON a.source_family = 'gasca_family'
-                     AND a.is_active = true
-                     AND upper(trim(a.raw_branch_name)) = raw.raw_name
-                    GROUP BY raw.raw_name, raw.row_count
-                )
-                SELECT count(*) FILTER (WHERE alias_count <> 1) AS invalid_aliases,
-                       coalesce(sum(row_count) FILTER (WHERE included_count = 1), 0) AS expected_rows
-                FROM mapped
-            """).bindparams(bindparam("excluded", expanding=True)), {
-                "id": snapshot_id, "excluded": tuple(EXCLUDED_BRANCHES),
-            }).mappings().one()
-            if coverage["invalid_aliases"] or not coverage["expected_rows"]:
+            result = _aggregate_validated_missing_month_close(snapshot_id)
+            if result["status"] != "ok":
                 db.session.rollback()
-                results.append({**item, "status": "failed_validation", "reason": "invalid_source_alias_coverage"})
-                continue
-
-            result = aggregate_venta_total_snapshot(snapshot_id, commit=False)
-            aggregated_rows = db.session.execute(text("""
-                SELECT coalesce(sum(row_count), 0)
-                FROM track_venta_total_daily_branch_agg WHERE snapshot_id = :id
-            """), {"id": snapshot_id}).scalar()
-            if (result["status"] != "ok" or result["rows_deleted"] != 0
-                    or result["rows_inserted"] <= 0
-                    or aggregated_rows != coverage["expected_rows"]):
-                db.session.rollback()
-                results.append({**item, "status": "failed_validation"})
+                results.append({**item, **result})
                 continue
             db.session.commit()
             results.append(result)
