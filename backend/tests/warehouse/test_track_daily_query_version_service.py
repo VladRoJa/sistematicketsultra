@@ -37,6 +37,7 @@ def isolated_app():
                     is_current BOOLEAN NOT NULL DEFAULT 1,
                     replaces_version_id INTEGER NULL,
                     base_version_id INTEGER NULL,
+                    income_forecast_origin_version_id INTEGER NULL,
                     requested_by TEXT NULL,
                     trigger_source TEXT NOT NULL,
                     retry_count INTEGER NOT NULL DEFAULT 0,
