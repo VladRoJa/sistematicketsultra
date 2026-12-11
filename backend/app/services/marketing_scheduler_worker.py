@@ -15,6 +15,9 @@ from app.services.automation_control.worker_health_service import emit_worker_he
 from app.warehouse.services.scheduler_priority_service import (
     get_secondary_job_block_reason,
 )
+from app.services.marketing_iventas_fx_scheduler_service import (
+    fx_capture_enabled, run_iventas_fx_capture_if_due,
+)
 from app.services.marketing_iventas_costs_scheduler_service import (
     costs_capture_enabled, run_iventas_costs_capture_if_due,
 )
@@ -789,6 +792,11 @@ def run_scheduler_loop() -> None:
                 costs_now = _now_local()
                 if get_secondary_job_block_reason(costs_now) is None:
                     run_iventas_costs_capture_if_due(now=costs_now)
+
+            if fx_capture_enabled():
+                fx_now = _now_local()
+                if get_secondary_job_block_reason(fx_now) is None:
+                    run_iventas_fx_capture_if_due(now=fx_now)
 
         except Exception:  # noqa: BLE001
             LOGGER.exception(

@@ -10,6 +10,7 @@ on:
       - 'backend/app/routes/marketing_campaign_v2_routes.py'
       - 'backend/migrations/versions/ivcost121126_consumption_snapshots.py'
       - 'backend/migrations/versions/ivinv121126_inventory_snapshots.py'
+      - 'backend/migrations/versions/ivfx121126_fix_snapshots.py'
       - 'backend/tests/**/test_marketing_iventas_*'
       - 'backend/tests/marketing/test_marketing_permissions_p26_9_integral_inventory.py'
       - 'backend/scripts/ops/*iventas*'
@@ -24,11 +25,26 @@ jobs:
   backend-consumption:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_DB: iventas_fx_test
+          POSTGRES_USER: iventas_test
+          POSTGRES_PASSWORD: synthetic-ci-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U iventas_test -d iventas_fx_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     env:
       SECRET_KEY: synthetic-consumption-ci
       JWT_SECRET_KEY: synthetic-consumption-jwt-ci
       CAMPAIGN_V2_PROVIDER_SEND_ENABLED: "false"
       IVENTAS_COSTS_AUTO_CAPTURE_ENABLED: "false"
+      IVENTAS_FX_AUTO_CAPTURE_ENABLED: "false"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -40,6 +56,7 @@ jobs:
         working-directory: backend
         env:
           PYTHONPATH: .
+          IVENTAS_FX_TEST_DATABASE_URI: postgresql+psycopg2://iventas_test:synthetic-ci-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/iventas_fx_test
         run: |
           python -m pytest -q --tb=short \
             tests/marketing/test_marketing_scheduler_worker.py \
@@ -47,6 +64,9 @@ jobs:
             tests/warehouse/test_reports_scheduler_priority.py \
             tests/marketing/test_marketing_permissions_p26_9_integral_inventory.py \
             tests/marketing/test_marketing_iventas_consumption_http.py \
+            tests/test_marketing_iventas_fx.py \
+            tests/test_marketing_iventas_fx_postgres.py \
+            tests/test_marketing_iventas_consumption_history.py \
             tests/test_marketing_iventas_consumption_core.py \
             tests/test_marketing_iventas_consumption_query.py \
             tests/test_marketing_iventas_costs_scheduler.py \

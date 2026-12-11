@@ -1025,7 +1025,7 @@ def get_iventas_consumption_endpoint():
     from datetime import date
     from app.integrations.iventas.costs_client import validate_period
     from app.services.marketing_iventas_consumption_query import read_dispatch_cohort
-    from app.services.marketing_iventas_consumption_snapshot import read_latest_observation
+    from app.services.marketing_iventas_consumption_snapshot import read_latest_observation, read_dashboard_history
     from app.services.marketing_iventas_inventory_snapshot import read_latest_inventory
     from app.services.marketing_iventas_consumption_service import compare_dispatch_cohort, attach_cost_estimates
     try:
@@ -1033,7 +1033,9 @@ def get_iventas_consumption_endpoint():
         _require_campaign_v2_global_management(access)
         if str(user.username or "").strip().upper() != "ADMICORP":
             raise MarketingAuthorizationError("Consumo iVentas: acceso piloto restringido.")
-        _validate_query_args({"from", "to"})
+        _validate_query_args({"from", "to", "history"})
+        if request.args.getlist("history") not in ([], ["1"]):
+            return _error("Selector de historial invalido.", 400)
         if any(len(request.args.getlist(key)) != 1 for key in ("from", "to")):
             return _error("Se requieren dos fechas.", 400)
         start = date.fromisoformat(request.args["from"])
@@ -1050,7 +1052,12 @@ def get_iventas_consumption_endpoint():
         if cohort["stats_as_of"] is not None:
             cohort["stats_as_of"] = cohort["stats_as_of"].isoformat()
         comparison = compare_dispatch_cohort(provider, cohort["totals"]) if provider else None
-        return jsonify({"provider": provider, "suite": cohort, "comparison": comparison}), 200
+        result = {"provider": provider, "suite": cohort, "comparison": comparison}
+        if request.args.get("history") == "1":
+            result["history"] = read_dashboard_history(db.session, start, end, provider)
+            from app.services.marketing_iventas_fx_service import attach_dashboard_fix
+            attach_dashboard_fix(db.session, result, start, end)
+        return jsonify(result), 200
     except Exception:
         current_app.logger.exception("iVentas consumption report failed")
         return _error("No fue posible consultar consumo iVentas.", 500)
