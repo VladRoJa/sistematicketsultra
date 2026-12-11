@@ -219,6 +219,13 @@ const applicationRoutes: Routes = [
         pathMatch: 'full',
       },
       {
+        path: 'marketing/iventas-consumption',
+        canActivate: [AdmicorpGuard],
+        loadComponent: () =>
+          import('./marketing-iventas-consumption/marketing-iventas-consumption.component')
+            .then(m => m.MarketingIVentasConsumptionComponent),
+      },
+      {
         path: 'marketing/campaigns-v2',
         loadComponent: () =>
           import('./marketing-campaign-v2/marketing-campaign-v2-page.component')

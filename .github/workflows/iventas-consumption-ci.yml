@@ -1,0 +1,53 @@
+name: iVentas Consumption CI
+
+on:
+  pull_request:
+    paths:
+      - 'backend/app/integrations/iventas/costs_client.py'
+      - 'backend/app/services/marketing_iventas_*'
+      - 'backend/app/services/marketing_scheduler_worker.py'
+      - 'backend/app/models/marketing.py'
+      - 'backend/app/routes/marketing_campaign_v2_routes.py'
+      - 'backend/migrations/versions/ivcost121126_consumption_snapshots.py'
+      - 'backend/migrations/versions/ivinv121126_inventory_snapshots.py'
+      - 'backend/tests/**/test_marketing_iventas_*'
+      - 'backend/tests/marketing/test_marketing_permissions_p26_9_integral_inventory.py'
+      - 'backend/scripts/ops/*iventas*'
+      - 'frontend/src/app/marketing-iventas-consumption/**'
+      - '.github/workflows/iventas-consumption-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend-consumption:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SECRET_KEY: synthetic-consumption-ci
+      JWT_SECRET_KEY: synthetic-consumption-jwt-ci
+      CAMPAIGN_V2_PROVIDER_SEND_ENABLED: "false"
+      IVENTAS_COSTS_AUTO_CAPTURE_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: python -m pip install -r backend/requirements.txt pytest==8.3.5
+      - name: Consumption and scheduler regressions
+        working-directory: backend
+        env:
+          PYTHONPATH: .
+        run: |
+          python -m pytest -q --tb=short \
+            tests/marketing/test_marketing_scheduler_worker.py \
+            tests/warehouse/test_scheduler_priority_service.py \
+            tests/warehouse/test_reports_scheduler_priority.py \
+            tests/marketing/test_marketing_permissions_p26_9_integral_inventory.py \
+            tests/marketing/test_marketing_iventas_consumption_http.py \
+            tests/test_marketing_iventas_consumption_core.py \
+            tests/test_marketing_iventas_consumption_query.py \
+            tests/test_marketing_iventas_costs_scheduler.py \
+            tests/test_marketing_iventas_inventory_snapshot.py

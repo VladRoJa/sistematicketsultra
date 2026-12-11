@@ -3143,3 +3143,29 @@ class MarketingRetentionPreviewMemberORM(db.Model):
         db.CheckConstraint("visit_count BETWEEN 1 AND 3", name="ck_retention_preview_visits"),
         db.Index("ix_retention_preview_member_history", "member_id"),
     )
+
+
+class MarketingIVentasCostSnapshotORM(db.Model):
+    __tablename__ = "marketing_iventas_cost_snapshots"
+    id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
+    period_from = db.Column(db.Date, nullable=False)
+    period_to = db.Column(db.Date, nullable=False)
+    data_as_of = db.Column(db.DateTime(timezone=True), nullable=False)
+    raw_json = db.Column(db.Text, nullable=False)
+    sha256 = db.Column(db.String(64), nullable=False, unique=True)
+    created_at = db.Column(db.DateTime(timezone=True), nullable=False, server_default=db.func.now())
+    __table_args__ = (
+        db.CheckConstraint("period_to >= period_from AND period_to - period_from <= 30",
+                           name="ck_iventas_cost_period"),
+        db.Index("ix_iventas_cost_period_asof", "period_from", "period_to", "data_as_of", "id"),
+    )
+
+
+
+class MarketingIVentasInventorySnapshotORM(db.Model):
+    __tablename__ = "marketing_iventas_inventory_snapshots"
+    id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
+    observed_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    raw_jsonl = db.Column(db.Text, nullable=False)
+    sha256 = db.Column(db.String(64), nullable=False, unique=True)
+    created_at = db.Column(db.DateTime(timezone=True), nullable=False, server_default=db.func.now())

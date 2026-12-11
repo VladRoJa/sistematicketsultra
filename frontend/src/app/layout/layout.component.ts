@@ -426,6 +426,10 @@ ngOnInit(): void {
 
   if (marketingUsername === 'ADMICORP') {
     marketingConversionSubmenu.push({
+      label: 'Consumo iVentas',
+      path: '/marketing/iventas-consumption',
+    });
+    marketingConversionSubmenu.push({
       label: 'Embudo mensual',
       path: '/marketing-conversion',
     });
