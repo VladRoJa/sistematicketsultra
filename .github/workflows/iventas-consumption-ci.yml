@@ -47,6 +47,7 @@ jobs:
             tests/warehouse/test_reports_scheduler_priority.py \
             tests/marketing/test_marketing_permissions_p26_9_integral_inventory.py \
             tests/marketing/test_marketing_iventas_consumption_http.py \
+            tests/test_marketing_iventas_consumption_history.py \
             tests/test_marketing_iventas_consumption_core.py \
             tests/test_marketing_iventas_consumption_query.py \
             tests/test_marketing_iventas_costs_scheduler.py \
