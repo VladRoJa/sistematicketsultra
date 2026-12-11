@@ -162,6 +162,8 @@ interface TrackViewRow {
   sociosAgregadorasEq: string;
   sociosTotalesEq: string;
   ocupacionTotalEq: string;
+  sociosTotalesEqTitle: string;
+  ocupacionTotalEqTitle: string;
   diferenciaOcupacionInicioLabel: string;
   diferenciaOcupacionInicioTone: ProgressTone;
   avanceOcupacionLabel: string;
@@ -838,7 +840,9 @@ private saveBlobAsFile(blob: Blob, filename: string): void {
 
           this.agregadorasFreshnessLabel =
             this.buildAgregadorasFreshnessLabel(visibleRows);
-          this.equivalenciasFreshnessLabel = this.buildEquivalenciasFreshnessLabel(response);
+          this.equivalenciasFreshnessLabel = this.buildEquivalenciasFreshnessLabel({
+            ...response, rows: visibleRows,
+          });
 
           this.summaryCards = this.buildSummaryCards(visibleRows);
           this.dataMartRows = visibleRows;
@@ -1857,6 +1861,8 @@ private buildTargetMonthFromTrackDate(): string {
     sociosAgregadorasEq: this.formatEquivalentMember(row, 'socios_agregadoras_eq'),
     sociosTotalesEq: this.formatEquivalentMember(row, 'socios_totales_eq'),
     ocupacionTotalEq: this.formatOptionalEquivalentes(row.ocupacion_total_eq),
+    sociosTotalesEqTitle: this.equivalentCutoffTitle(row.equivalentes_total_corte, row.equivalentes_total_arrastrado),
+    ocupacionTotalEqTitle: this.equivalentCutoffTitle(row.equivalentes_ocupacion_corte, row.equivalentes_ocupacion_arrastrada),
     diferenciaOcupacionInicioLabel: this.formatSignedDecimal(diferenciaOcupacionInicio, 1),
     diferenciaOcupacionInicioTone: this.getDifferenceTone(diferenciaOcupacionInicio),
     avanceOcupacionLabel: this.formatPercentWithDecimals(avanceOcupacion, 2),
@@ -2192,6 +2198,15 @@ private buildTargetMonthFromTrackDate(): string {
     const agregadorasEq = this.sumCompleteEquivalentes(rows, 'socios_agregadoras_eq');
     const totalEq = this.sumCompleteEquivalentes(rows, 'socios_totales_eq');
     const totalM2 = this.sumNumber(rows, 'm2_sin_circulaciones');
+    const hasTemporalEquivalents = rows.length > 0 && rows.every(row => row.equivalentes_decimales !== undefined);
+    const hasCompleteOccupancy = rows.length > 0 && rows.every(row =>
+      row.equivalentes_ocupacion_numerador != null && row.equivalentes_ocupacion_m2 != null);
+    const occupancyNumerator = hasCompleteOccupancy
+      ? rows.reduce((sum, row) => sum + Number(row.equivalentes_ocupacion_numerador), 0) : null;
+    const occupancyM2 = hasCompleteOccupancy
+      ? rows.reduce((sum, row) => sum + Number(row.equivalentes_ocupacion_m2), 0) : null;
+    const totalCutoffs = new Set(rows.map(row => row.equivalentes_total_corte).filter(Boolean));
+    const occupancyCutoffs = new Set(rows.map(row => row.equivalentes_ocupacion_corte).filter(Boolean));
     const totalMetaFaycgo = this.sumNumber(rows, 'meta_faycgo_mes');
 
     const totalProyeccionUsuariosCierre = this.sumNumber(
@@ -2225,7 +2240,14 @@ private buildTargetMonthFromTrackDate(): string {
       socios_totalpass_eq: tpEq,
       socios_agregadoras_eq: agregadorasEq,
       socios_totales_eq: totalEq,
-      ocupacion_total_eq: totalEq !== null && totalM2 > 0 ? totalEq / totalM2 : null,
+      ocupacion_total_eq: hasTemporalEquivalents
+        ? (occupancyNumerator !== null && occupancyM2 !== null && occupancyM2 > 0
+          ? occupancyNumerator / occupancyM2 : null)
+        : (totalEq !== null && totalM2 > 0 ? totalEq / totalM2 : null),
+      equivalentes_total_corte: totalEq !== null && totalCutoffs.size === 1 ? [...totalCutoffs][0] : null,
+      equivalentes_ocupacion_corte: hasCompleteOccupancy && occupancyCutoffs.size === 1 ? [...occupancyCutoffs][0] : null,
+      equivalentes_total_arrastrado: rows.some(row => row.equivalentes_total_arrastrado),
+      equivalentes_ocupacion_arrastrada: rows.some(row => row.equivalentes_ocupacion_arrastrada),
       equivalentes_presentados: rows.length > 0 && rows.every(row => row.equivalentes_decimales !== undefined)
         ? Object.fromEntries(['socios_wellhub_eq', 'socios_totalpass_eq', 'socios_agregadoras_eq', 'socios_totales_eq'].map(key =>
           [key, this.sumPresentedEquivalent(rows, key)]))
@@ -2431,7 +2453,27 @@ private formatIsoDateTimeLabel(value: string): string {
     hour12: false,
   }).format(parsedDate);
 }
+  private equivalentCutoffTitle(cutoff: string | null | undefined, carried: boolean | undefined): string {
+    if (cutoff) {
+      return (carried ? 'Último valor válido al ' : 'Corte al ') + this.formatIsoDateLabel(cutoff);
+    }
+    return carried ? 'Últimos valores válidos de las sucursales (distintos cortes o cobertura incompleta)' : '';
+  }
+
   private buildEquivalenciasFreshnessLabel(response: TrackDailyMartResponse): string {
+    const dates = new Set<string>();
+    for (const row of response.rows ?? []) {
+      if (row.equivalentes_total_arrastrado && row.equivalentes_total_corte) dates.add(row.equivalentes_total_corte);
+      if (row.equivalentes_ocupacion_arrastrada && row.equivalentes_ocupacion_corte) dates.add(row.equivalentes_ocupacion_corte);
+    }
+    if (dates.size) {
+      const cuts = [...dates].sort().map(day => this.formatIsoDateLabel(day));
+      const lastValid = cuts.length === 1 ? cuts[0] : cuts.join(', ');
+      const aggregators = response.equivalencias_corte
+        ? 'Agregadoras al ' + this.formatIsoDateLabel(response.equivalencias_corte)
+        : 'Agregadoras sin corte común en el mes';
+      return aggregators + ' · Totales/ocupación: último corte válido ' + lastValid;
+    }
     if (response.equivalencias_estado === 'parcial_tarifa_historica') {
       return response.equivalencias_corte
         ? `Socios: Wellhub al ${this.formatIsoDateLabel(response.equivalencias_corte)} · TotalPass sin tabulador histórico`
