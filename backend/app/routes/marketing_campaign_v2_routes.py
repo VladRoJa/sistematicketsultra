@@ -1055,6 +1055,8 @@ def get_iventas_consumption_endpoint():
         result = {"provider": provider, "suite": cohort, "comparison": comparison}
         if request.args.get("history") == "1":
             result["history"] = read_dashboard_history(db.session, start, end, provider)
+            from app.services.marketing_iventas_fx_service import attach_dashboard_fix
+            attach_dashboard_fix(db.session, result, start, end)
         return jsonify(result), 200
     except Exception:
         current_app.logger.exception("iVentas consumption report failed")

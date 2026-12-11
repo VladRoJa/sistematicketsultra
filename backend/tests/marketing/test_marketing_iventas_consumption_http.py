@@ -86,10 +86,12 @@ def test_history_opt_in_and_gated():
          patch.object(snapshots, "read_latest_observation", return_value=None), \
          patch.object(inventories, "read_latest_inventory", return_value=None), \
          patch.object(cohort, "read_dispatch_cohort", return_value=row), \
-         patch.object(snapshots, "read_dashboard_history", return_value={"monthly": []}) as history:
+         patch.object(snapshots, "read_dashboard_history", return_value={"monthly": []}) as history, \
+         patch("app.services.marketing_iventas_fx_service.attach_dashboard_fix") as fx:
         assert "history" not in api.get(URL + PERIOD, headers=headers).json
         history.assert_not_called()
         result = api.get(URL + PERIOD + "&history=1", headers=headers)
         assert result.status_code == 200
         assert result.json["history"] == {"monthly": []}
         history.assert_called_once()
+        fx.assert_called_once()
