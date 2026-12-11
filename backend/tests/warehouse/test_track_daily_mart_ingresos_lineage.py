@@ -45,6 +45,10 @@ def test_mart_uses_generic_ingresos_snapshot_lineage(
         source_business_date_agregadoras=business_date,
         source_snapshot_id=501,
         source_snapshot_id_reporte_direccion=999,
+        source_snapshot_id_wellhub=700,
+        source_snapshot_id_totalpass=701,
+        ingreso_wellhub_mtd=Decimal("150"),
+        ingreso_totalpass_mtd=Decimal("100"),
     )
 
     monkeypatch.setattr(
@@ -100,3 +104,8 @@ def test_mart_uses_generic_ingresos_snapshot_lineage(
 
     assert row["source_snapshot_id_ingresos"] == 501
     assert row["source_snapshot_id_ingresos"] != 999
+
+    assert row["forecast_provider_lineage"] == {
+        "wellhub": {"snapshot_id": 700, "amount": Decimal("150")},
+        "totalpass": {"snapshot_id": 701, "amount": Decimal("100")},
+    }

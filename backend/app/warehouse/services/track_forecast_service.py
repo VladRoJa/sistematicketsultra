@@ -1,17 +1,23 @@
 from __future__ import annotations
 
 from calendar import monthrange
+from copy import deepcopy
+import hashlib
+import json
 from collections import Counter
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from types import SimpleNamespace
 from typing import Any, Literal, Sequence, TypedDict
 
+from flask import g, has_app_context, has_request_context
 from sqlalchemy import Date, Integer, Numeric, and_, bindparam, func, or_, text
 
 from app.extensions import db
 from app.models.warehouse import (
     TrackDailyMartORM,
     TrackDailyVersionORM,
+    TrackIncomeForecastEmissionORM,
     VentaTotalSnapshotORM,
 )
 from app.warehouse.services.track_daily_query_version_service import (
@@ -26,6 +32,13 @@ from app.warehouse.services.track_branch_cohort_service import (
     build_track_branch_cohort_lookup,
     get_track_branch_cohort_definitions,
     get_track_branch_cohort_key,
+)
+
+from app.warehouse.services.track_income_forecast_policy import (
+    Observation,
+    OFFICIAL_POLICY_VERSION,
+    forecast_legacy_components,
+    summarize,
 )
 
 
@@ -1637,9 +1650,14 @@ def _get_selected_mart_rows(
             SELECT
                 sucursal_canon,
                 target_month,
-                COALESCE(ingreso_real_total_mtd, ingreso_real_mtd, 0) AS real_mtd,
+                COALESCE(ingreso_real_total_mtd, ingreso_real_mtd) AS real_mtd,
                 ingreso_real_base_mtd,
                 ingreso_real_agregadora_mtd,
+                track_date,
+                track_daily_version_id,
+                source_snapshot_id_ingresos,
+                source_business_date_ingresos,
+                source_business_date_agregadoras,
                 meta_faycgo_mes
             FROM track_daily_mart
             WHERE track_daily_version_id = :track_daily_version_id
@@ -2010,7 +2028,7 @@ def _build_executive_status(
         return {
             "level": "warning",
             "code": "insufficient_branch_history",
-            "title": "Histórico insuficiente para proyectar sucursal",
+            "title": "Sin proyección completa de ingresos",
             "message": branch_projection_quality_issue["message"],
             "primary_metric_label": "Proyección de cierre",
             "primary_metric_value": None,
@@ -2415,6 +2433,171 @@ def resolve_branch_income_projection_mode(
     )
 
 
+def _get_recorded_income_emission(version_id: int):
+    # Cache only for a single HTTP request, never across scheduler cycles.
+    if not has_request_context():
+        return db.session.get(TrackIncomeForecastEmissionORM, version_id)
+    cache = getattr(g, "_track_income_emissions", None)
+    if cache is None:
+        cache = g._track_income_emissions = {}
+    if version_id not in cache:
+        cache[version_id] = db.session.get(TrackIncomeForecastEmissionORM, version_id)
+    return cache[version_id]
+
+
+def _get_income_forecast_origin(version_id: int, cutoff: date) -> int:
+    """Resolve only explicit target-copy lineage, never infer from amounts."""
+    def lookup():
+        version = db.session.get(TrackDailyVersionORM, version_id)
+        origin_id = getattr(version, "income_forecast_origin_version_id", None)
+        if (
+            version is None or version.track_date != cutoff
+            or version.trigger_source != "monthly_targets_publication"
+            or type(origin_id) is not int or origin_id >= version_id or origin_id <= 0
+        ):
+            return version_id
+        origin = db.session.get(TrackDailyVersionORM, origin_id)
+        if (
+            origin is None or origin.track_date != cutoff
+            or origin.version_type != version.version_type
+            or origin.status not in {"success", "replaced"}
+        ):
+            return version_id
+        return origin_id
+
+    if not has_request_context():
+        return lookup()
+    cache = getattr(g, "_track_income_forecast_origins", None)
+    if cache is None:
+        cache = g._track_income_forecast_origins = {}
+    key = (version_id, cutoff)
+    if key not in cache:
+        cache[key] = lookup()
+    return cache[key]
+
+
+def _version_uses_3m(version_id: int) -> bool:
+    def lookup():
+        version = db.session.get(TrackDailyVersionORM, version_id)
+        return getattr(version, "income_forecast_policy_version", None) == OFFICIAL_POLICY_VERSION
+    if not has_request_context():
+        return lookup()
+    cache = getattr(g, "_track_income_forecast_policy", None)
+    if cache is None:
+        cache = g._track_income_forecast_policy = {}
+    if version_id not in cache:
+        cache[version_id] = lookup()
+    return cache[version_id]
+
+
+def _unavailable_recorded_income(version_id, basis, *, official=False):
+    return {
+        "status": "insufficient_history", "method": "source_aligned_income",
+        "projection_label": "Mediana de ingresos restantes" if official else "Ultra y agregadoras por fecha de corte",
+        "forecast_policy": OFFICIAL_POLICY_VERSION if official else "corrected_reference",
+        "projected_close": None, "covered_subtotal": None, "components": {},
+        "historical_progress_pct_at_cutoff": None, "historical_months": 0,
+        "confidence": None, "calculation_basis": basis,
+        "track_daily_version_id": version_id,
+        "quality_issue": {"code": "unverified_income_components",
+                          "message": "El pronostico de esta version no tiene evidencia utilizable."},
+    }
+
+
+def _candidate_projection_for_read(candidate):
+    # Stable API shape for all existing consumers; raw evidence stays immutable.
+    if not isinstance(candidate, dict) or candidate.get("status") not in {"available", "partial", "unavailable"}:
+        return None
+    components = candidate.get("components")
+    if not isinstance(components, dict) or set(components) not in ({"ultra", "aggregators"}, {"ultra", "wellhub", "totalpass"}):
+        return None
+    if any(not isinstance(v, dict) for v in components.values()):
+        return None
+    complete = candidate["status"] == "available"
+    if complete != (_finite_income(candidate.get("projected_close")) is not None):
+        return None
+    return {
+        "status": "available" if complete else "insufficient_history",
+        "method": "source_aligned_income",
+        "forecast_policy": OFFICIAL_POLICY_VERSION,
+        "projection_label": "Mediana de ingresos restantes",
+        "projected_close": candidate.get("projected_close"),
+        "covered_subtotal": candidate.get("covered_subtotal"),
+        "historical_progress_pct_at_cutoff": None,
+        "historical_months": 3 if any(v.get("method") == "remaining_median_3m" for v in components.values()) else 0,
+        "confidence": None,
+        "quality_issue": None if complete else {"code": "incomplete_income_sources", "message": "Falta un ingreso o un reporte utilizable."},
+        "components": {k: {"actual_mtd": v.get("actual"), "projected_close": v.get("amount"),
+                           "remaining": v.get("remaining"), "source_business_date": v.get("business_date"),
+                           "method": v.get("method"), "reason": v.get("reason")}
+                       for k, v in components.items()},
+    }
+
+
+def _same_recorded_value(left: Any, right: Any) -> bool:
+    if left is None or right is None:
+        return left is None and right is None
+    return _finite_income(left) is not None and _finite_income(left) == _finite_income(right)
+
+
+def _recorded_income_projection(
+    *, mart_row: Any, sucursal_canon: str, cutoff: date, current_income_mtd: Any,
+) -> dict[str, Any] | None:
+    """Use frozen operational result for an exact emitted version.
+
+    Historical versions with no artifact are recalculated, not certified as
+    a prior publication. Only versions explicitly designated 3M use the candidate.
+    """
+    version_id = getattr(mart_row, "track_daily_version_id", None)
+    if type(version_id) is not int or version_id <= 0 or not has_app_context():
+        return None
+    origin_id = version_id
+    emission = _get_recorded_income_emission(version_id)
+    if emission is None:
+        origin_id = _get_income_forecast_origin(version_id, cutoff)
+        if origin_id != version_id:
+            emission = _get_recorded_income_emission(origin_id)
+        if emission is None:
+            if _version_uses_3m(version_id):
+                return _unavailable_recorded_income(version_id, "missing_version_evidence", official=True)
+            return None
+    payload = emission.payload
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    entries = [branch for branch in payload.get("branches", [])
+               if branch.get("sucursal_canon") == sucursal_canon.strip().upper()]
+    branch = entries[0] if len(entries) == 1 else {}
+    base_date = getattr(mart_row, "source_business_date_ingresos", None)
+    agg_date = getattr(mart_row, "source_business_date_agregadoras", None)
+    official = getattr(emission, "policy_version", None) == OFFICIAL_POLICY_VERSION
+    projection = (_candidate_projection_for_read(branch.get("candidate")) if official
+                  else branch.get("corrected_reference"))
+    valid = (
+        emission.track_date == cutoff
+        and payload.get("version_id") == origin_id
+        and payload.get("track_date") == cutoff.isoformat()
+        and digest == emission.payload_sha256
+        and (not official or (payload.get("policy_version") == OFFICIAL_POLICY_VERSION and _version_uses_3m(version_id)))
+        and (official or getattr(emission, "policy_version", None) != "remaining-median-3m-shadow-v1" or not _version_uses_3m(version_id))
+        and _same_recorded_value(branch.get("base"), getattr(mart_row, "ingreso_real_base_mtd", None))
+        and _same_recorded_value(branch.get("aggregators"), getattr(mart_row, "ingreso_real_agregadora_mtd", None))
+        and _same_recorded_value(branch.get("total"), current_income_mtd)
+        and branch.get("base_date") == (base_date.isoformat() if isinstance(base_date, date) else None)
+        and branch.get("aggregators_date") == (agg_date.isoformat() if isinstance(agg_date, date) else None)
+        and branch.get("base_snapshot_id") == getattr(mart_row, "source_snapshot_id_ingresos", None)
+        and isinstance(projection, dict)
+        and projection.get("method") == "source_aligned_income"
+    )
+    if not valid:
+        return _unavailable_recorded_income(version_id, "recorded_version_mismatch", official=official)
+    return {
+        **deepcopy(projection),
+        "calculation_basis": "recorded_version" if origin_id == version_id else "recorded_target_copy",
+        "track_daily_version_id": version_id,
+        "income_forecast_origin_version_id": origin_id,
+    }
+
+
 def build_branch_income_projection_summary(
     *,
     sucursal_canon: str,
@@ -2422,7 +2605,30 @@ def build_branch_income_projection_summary(
     cutoff_day: int,
     current_income_mtd: Decimal | None,
     first_store_income_date: date | None = None,
+    mart_row: Any = None,
+    historical_curve: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if mart_row is not None:
+        cutoff = target_month.replace(day=cutoff_day)
+        recorded = _recorded_income_projection(
+            mart_row=mart_row, sucursal_canon=sucursal_canon, cutoff=cutoff,
+            current_income_mtd=current_income_mtd,
+        )
+        if recorded is not None:
+            return recorded
+        result = _build_source_aligned_income_projection(
+            sucursal_canon=sucursal_canon,
+            cutoff=cutoff,
+            current_income_mtd=current_income_mtd,
+            first_store_income_date=first_store_income_date,
+            mart_row=mart_row,
+            historical_curve=historical_curve,
+        )
+        result["calculation_basis"] = "version_recalculation"
+        version_id = getattr(mart_row, "track_daily_version_id", None)
+        result["track_daily_version_id"] = version_id if type(version_id) is int else None
+        return result
+
     normalized_branch = str(sucursal_canon or "").strip().upper()
 
     if not normalized_branch:
@@ -2472,7 +2678,7 @@ def build_branch_income_projection_summary(
             "quality_issue": None,
         }
 
-    curve = _build_historical_curve(
+    curve = historical_curve if historical_curve is not None else _build_historical_curve(
         target_month=target_month.replace(day=1),
         cutoff_day=cutoff_day,
         scope="branch",
@@ -2536,6 +2742,115 @@ def build_branch_income_projection_summary(
         "historical_months": historical_months,
         "confidence": curve.get("confidence"),
         "quality_issue": None,
+    }
+
+
+
+def _finite_income(value: Any) -> Decimal | None:
+    try:
+        result = Decimal(str(value))
+    except (InvalidOperation, TypeError, ValueError):
+        return None
+    return result if result.is_finite() else None
+
+
+def _income_observation(mart_row: Any, amount_key: str, date_key: str) -> Observation | None:
+    amount = _finite_income(getattr(mart_row, amount_key, None))
+    source_date = getattr(mart_row, date_key, None)
+    if amount is None or type(source_date) is not date:
+        return None
+    return Observation(source_date, amount)
+
+
+def _build_source_aligned_income_projection(
+    *,
+    sucursal_canon: str,
+    cutoff: date,
+    current_income_mtd: Decimal | None,
+    first_store_income_date: date | None,
+    mart_row: Any,
+    historical_curve: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Use the base curve only on Ultra; grouped providers use their own cutoff.
+
+    This is the corrected reference, not the 3M candidate. Do not query the
+    mutable provider bridge to reconstruct an old version's individual amounts.
+    """
+    base = _income_observation(
+        mart_row, "ingreso_real_base_mtd", "source_business_date_ingresos"
+    )
+    agg = _income_observation(
+        mart_row, "ingreso_real_agregadora_mtd", "source_business_date_agregadoras"
+    )
+    total = _finite_income(current_income_mtd)
+    base_reference = {}
+    issue = None
+    if (
+        total is None or base is None or agg is None
+        or abs(base.amount + agg.amount - total) > Decimal("0.02")
+        or getattr(mart_row, "track_date", cutoff) != cutoff
+        or str(getattr(mart_row, "sucursal_canon", "")).strip().upper()
+           != sucursal_canon.strip().upper()
+    ):
+        issue = {
+            "code": "unverified_income_components",
+            "message": "No se pudo conciliar el ingreso y las fechas de las fuentes.",
+        }
+        components = {}
+        result = {"status": "unavailable", "projected_close": None, "covered_subtotal": None}
+    else:
+        ratio = None
+        if (
+            base.business_date.replace(day=1) == cutoff.replace(day=1)
+            and base.business_date <= cutoff
+            and base.business_date.day != monthrange(cutoff.year, cutoff.month)[1]
+        ):
+            base_reference = build_branch_income_projection_summary(
+                sucursal_canon=sucursal_canon,
+                target_month=cutoff.replace(day=1),
+                cutoff_day=base.business_date.day,
+                current_income_mtd=base.amount,
+                first_store_income_date=first_store_income_date,
+                historical_curve=historical_curve,
+            )
+            if (base_reference.get("status") == "available"
+                and base_reference.get("method") == "existing_stable_historical_pace"):
+                progress = _finite_income(base_reference.get("historical_progress_pct_at_cutoff"))
+                if progress is not None:
+                    ratio = progress / Decimal("100")
+        components = forecast_legacy_components(cutoff, base, agg, ratio)
+        result = summarize(components)
+        if result["status"] != "available":
+            issue = {
+                "code": "incomplete_income_sources",
+                "message": "Al menos una fuente no tiene un corte utilizable.",
+            }
+
+    def serialize(value):
+        return str(value) if value is not None else None
+
+    return {
+        "status": "available" if result["status"] == "available" else "insufficient_history",
+        "method": "source_aligned_income",
+        "projection_label": "Ultra y agregadoras por fecha de corte",
+        "projected_close": serialize(result["projected_close"]),
+        "covered_subtotal": serialize(result["covered_subtotal"]),
+        "historical_progress_pct_at_cutoff": base_reference.get("historical_progress_pct_at_cutoff"),
+        "historical_months": base_reference.get("historical_months", 0),
+        "confidence": None,
+        "quality_issue": issue,
+        "base_history_quality_issue": base_reference.get("quality_issue"),
+        "components": {
+            key: {
+                "actual_mtd": serialize(value.actual),
+                "projected_close": serialize(value.amount),
+                "remaining": serialize(value.remaining),
+                "source_business_date": value.business_date.isoformat() if value.business_date else None,
+                "method": value.method,
+                "reason": value.reason,
+            }
+            for key, value in components.items()
+        },
     }
 
 
@@ -3678,6 +3993,70 @@ def _build_anchored_remaining_forecast(
         "items": [total_item] + items,
     }
 
+def _source_aligned_forecasts_for_mart_rows(
+    rows: Sequence[dict[str, Any]], cutoff: date,
+) -> dict[str, dict[str, Any]]:
+    """One shared income projection per exact version/branch."""
+    # Local import avoids a module cycle; center already bulk-loads the
+    # same canonical month-end series, independently of the goal.
+    from app.warehouse.services.track_forecast_center_service import (
+        _load_historical_series_bulk, _preloaded_base_curve,
+    )
+    canons = tuple(str(row["sucursal_canon"]).strip().upper() for row in rows)
+    if len(set(canons)) != len(canons):
+        raise ValueError("Duplicate Track branch in selected version")
+    if not canons:
+        return {}
+    dates = load_first_store_income_dates_bulk(canons)
+    series = _load_historical_series_bulk(
+        branch_canons=canons, target_month=cutoff.replace(day=1), cutoff_day=cutoff.day,
+    )
+    result = {}
+    for row, canon in zip(rows, canons):
+        base_date = row.get("source_business_date_ingresos")
+        result[canon] = build_branch_income_projection_summary(
+            sucursal_canon=canon,
+            target_month=cutoff.replace(day=1), cutoff_day=cutoff.day,
+            current_income_mtd=_finite_income(row.get("real_mtd")),
+            first_store_income_date=dates.get(canon),
+            mart_row=SimpleNamespace(**row),
+            historical_curve=_preloaded_base_curve(series[canon], base_date.day if isinstance(base_date, date) else cutoff.day),
+        )
+    return result
+
+
+def _complete_income_close(
+    forecasts: dict[str, dict[str, Any]], branches: Sequence[str],
+) -> tuple[float | None, dict[str, Any] | None]:
+    keys = [str(value).strip().upper() for value in branches]
+    values = [_finite_income(forecasts.get(key, {}).get("projected_close")) for key in keys]
+    missing = [key for key, value in zip(keys, values) if value is None]
+    if not values or missing:
+        return None, {
+            "code": "incomplete_income_sources", "severity": "warning",
+            "message": "No hay un cierre completo con las fuentes disponibles.",
+            "reasons": ["Sin proyeccion completa: " + ", ".join(missing)] if missing else ["Sin sucursales"],
+        }
+    return float(sum(values, Decimal("0"))), None
+
+
+def _apply_income_forecasts_to_breakdowns(
+    branch_drivers: dict[str, Any], cohort_forecast: dict[str, Any],
+    forecasts: dict[str, dict[str, Any]],
+) -> None:
+    """Historical pace stays descriptive; official closing amounts never diverge."""
+    for item in branch_drivers.get("items", []):
+        amount, issue = _complete_income_close(forecasts, [item["sucursal_canon"]])
+        item["projected_close"] = amount
+        item["projection_quality_issue"] = issue
+    for item in cohort_forecast.get("items", []):
+        amount, issue = _complete_income_close(forecasts, item["branches"])
+        item["projected_close"] = amount
+        item["projection_quality_issue"] = issue
+        # The retired cohort extrapolation is not the M2 candidate.
+        item["projected_close_experimental"] = None
+
+
 def build_venta_total_forecast(
     *,
     track_date: date,
@@ -3705,6 +4084,7 @@ def build_venta_total_forecast(
         raise ValueError(f"No existe fila Track para branch={branch!r} en la versión resuelta.")
 
     selected_branches = [str(row["sucursal_canon"]) for row in mart_rows]
+    income_forecasts = _source_aligned_forecasts_for_mart_rows(mart_rows, track_date)
 
     real_mtd = sum((_to_float(row["real_mtd"]) or 0.0) for row in mart_rows)
     real_base_mtd = sum((_to_float(row["ingreso_real_base_mtd"]) or 0.0) for row in mart_rows)
@@ -3771,8 +4151,6 @@ def build_venta_total_forecast(
     status_vs_goal = None
 
     if progress_pct and progress_pct > 0:
-        projected_close = real_mtd / progress_pct
-
         if historical_expected_mtd and historical_expected_mtd > 0:
             trend_factor = real_mtd / historical_expected_mtd
 
@@ -3795,11 +4173,14 @@ def build_venta_total_forecast(
     )
 
     if branch_projection_quality_issue:
-        projected_close = None
         weighted_goal_mtd = None
         gap_vs_weighted_goal = None
         gap_vs_weighted_goal_pct = None
         status_vs_goal = None
+
+    projected_close, branch_projection_quality_issue = _complete_income_close(
+        income_forecasts, selected_branches,
+    )
 
     coverage = _build_history_coverage(
         target_month=target_month,
@@ -3841,6 +4222,18 @@ def build_venta_total_forecast(
         trend_factor=trend_factor,
     )
 
+    forecast_explanation.update({
+        "formula_key": "source_aligned_income",
+        "formula": "projected_close = sum(branch_ultra_forecast + branch_aggregators_forecast)",
+        "plain_text": (
+            ("Por fuente, sumamos el ingreso acumulado y el ingreso restante tipico de los ultimos tres meses completos; "
+             "si falta historial, usamos el ritmo diario. Sumamos los cierres de las sucursales."
+             if any(f.get("forecast_policy") == OFFICIAL_POLICY_VERSION for f in income_forecasts.values())
+             else "El cierre suma las proyecciones por sucursal: Ultra segun su avance historico o ritmo lineal, y agregadoras segun su propio corte.")
+            if projected_close is not None else "No hay un cierre completo con las fuentes disponibles."
+        ),
+    })
+
     same_day_history = _build_same_day_history(
         target_month=target_month,
         cutoff_day=cutoff_day,
@@ -3866,12 +4259,10 @@ def build_venta_total_forecast(
         mart_rows=mart_rows,
     )
 
-    anchored_remaining_forecast = _build_anchored_remaining_forecast(
-        target_month=target_month,
-        cutoff_day=cutoff_day,
-        scope=scope,
-        mart_rows=mart_rows,
-    )
+    _apply_income_forecasts_to_breakdowns(branch_drivers, cohort_forecast, income_forecasts)
+    # Retain the legacy reference implementation for offline analyses, not
+    # as a competing operational or candidate amount in this response.
+    anchored_remaining_forecast = {"status": "not_applicable", "items": []}
 
     warnings = _build_forecast_warnings(
         generation_mode=generation_mode,
@@ -3910,6 +4301,7 @@ def build_venta_total_forecast(
             "goal_status_message": goal_status_message,
             "history_coverage": coverage,
             "branch_projection_quality_issue": branch_projection_quality_issue,
+            "income_projection_by_branch": income_forecasts,
         },
         "summary": {
             "real_mtd": real_mtd,
@@ -4532,11 +4924,34 @@ def build_branch_forecast_detail(
         projection_quality_issue=projection_quality_issue,
     )
 
+    source_projection = forecast_data_quality.get("income_projection_by_branch", {}).get(normalized_branch)
+    if source_projection is not None:
+        base_component = source_projection.get("components", {}).get("ultra", {})
+        base_close = _finite_income(base_component.get("projected_close"))
+        base_actual = _finite_income(base_component.get("actual_mtd"))
+        base_path = None
+        if base_close is not None and base_actual is not None and base_component.get("source_business_date") == track_date.isoformat():
+            base_path = build_branch_projected_daily_path(
+                expected_curve=historical_expected, target_month=target_month,
+                cutoff_day=cutoff_day, metric_basis="base_mtd",
+                current_mtd_at_cutoff=base_actual, projected_close=base_close,
+            )
+        comparable_base_projection.update({
+            "method": "source_aligned_base",
+            "formula": "base_projected_close = shared_ultra_forecast",
+            "projected_close": base_close,
+            "quality_issue": None if base_close is not None else projection_quality_issue,
+            "path": base_path,
+            "status": ("available" if base_path and base_path["status"] == "available"
+                       else "projected_path_unavailable" if base_close is not None
+                       else "blocked_by_forecast_quality"),
+        })
+
     summary = dict(forecast_summary)
     summary["total_projection_basis"] = {
         "metric_basis": "total_mtd",
         "includes_agregadoras": True,
-        "source": "existing_stable_forecast",
+        "source": "source_aligned_income" if source_projection is not None else "existing_stable_forecast",
     }
     goal_pace = _build_branch_goal_pace_detail(
         goal_status=str(forecast_data_quality.get("goal_status") or ""),
@@ -4557,6 +4972,14 @@ def build_branch_forecast_detail(
         historical_expected=historical_expected,
         calendar_aligned_distribution=calendar_aligned_distribution,
     )
+    if source_projection is not None:
+        close = _finite_income(source_projection.get("projected_close"))
+        goal = goal_pace["goal_month"]
+        goal_pace["projected_close"] = close
+        if close is not None and goal is not None and goal > 0:
+            goal_pace["projected_gap_to_goal"] = close - goal
+            goal_pace["projected_goal_attainment_pct"] = close / goal
+
     for summary_field, goal_pace_field in (
         ("weighted_goal_mtd", "goal_expected_mtd_at_cutoff"),
         ("gap_vs_weighted_goal", "gap_vs_goal_pace"),

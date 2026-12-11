@@ -1769,6 +1769,19 @@ class TrackDailyVersionORM(db.Model):
         nullable=True,
     )
 
+    # A version records the approved calculation policy before its capture.
+    income_forecast_policy_version = db.Column(db.String(64), nullable=True)
+    # Timestamp of the successful publication transition, not a consultation.
+    income_forecast_published_at_utc = db.Column(db.DateTime(timezone=True), nullable=True)
+
+    # Set only by target-only republication. Preserve the exact original
+    # income evidence even if replaced preview mart rows are retired.
+    income_forecast_origin_version_id = db.Column(
+        db.BigInteger,
+        db.ForeignKey("track_daily_versions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
     requested_by = db.Column(db.Text, nullable=True)
     trigger_source = db.Column(db.Text, nullable=False)
     retry_count = db.Column(
@@ -2226,4 +2239,24 @@ class SociosActivosSnapshotRowORM(db.Model):
             "snapshot_id",
             db.func.lower(db.func.btrim(email_raw)),
         ),
+    )
+
+
+class TrackIncomeForecastEmissionORM(db.Model):
+    """Immutable evidence captured alongside a new Track mart."""
+    __tablename__ = "track_income_forecast_emissions"
+
+    version_id = db.Column(
+        db.BigInteger,
+        db.ForeignKey("track_daily_versions.id", ondelete="RESTRICT"),
+        primary_key=True,
+    )
+    track_date = db.Column(db.Date, nullable=False)
+    captured_at_utc = db.Column(db.DateTime(timezone=True), nullable=False)
+    policy_version = db.Column(db.String(64), nullable=False)
+    payload_sha256 = db.Column(db.String(64), nullable=False)
+    payload = db.Column(db.JSON, nullable=False)
+    __table_args__ = (
+        Index("ix_track_income_forecast_emissions_date", "track_date"),
+        db.CheckConstraint("payload_sha256 ~ '^[0-9a-f]{64}$'", name="ck_track_income_emission_sha256"),
     )

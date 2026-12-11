@@ -88,12 +88,14 @@ class TrackForecastServiceCharacterizationTest(unittest.TestCase):
         ],
     )
     def test_pending_goal_preserves_stable_projected_close(self, *_mocks):
-        result = build_venta_total_forecast(
-            track_date=date(2026, 7, 15),
-            generation_mode="manual_preview",
-            track_daily_version_id=1,
-            scope="national",
-        )
+        with patch("app.warehouse.services.track_forecast_service._source_aligned_forecasts_for_mart_rows",
+                   return_value={"TIJUANA":{"projected_close":"206.40"}}):
+            result = build_venta_total_forecast(
+                track_date=date(2026, 7, 15),
+                generation_mode="manual_preview",
+                track_daily_version_id=1,
+                scope="national",
+            )
 
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["data_quality"]["goal_status"], "pending")
@@ -104,11 +106,12 @@ class TrackForecastServiceCharacterizationTest(unittest.TestCase):
         self.assertIsNone(result["summary"]["gap_vs_weighted_goal_pct"])
         self.assertIsNone(result["summary"]["status_vs_goal"])
 
-        self.assertAlmostEqual(result["summary"]["projected_close"], 200.0)
+        self.assertAlmostEqual(result["summary"]["projected_close"], 206.40)
         self.assertAlmostEqual(
             result["executive_status"]["primary_metric_value"],
-            200.0,
+            206.40,
         )
+        self.assertEqual(result["forecast_explanation"]["formula_key"], "source_aligned_income")
 
         warning_codes = {warning["code"] for warning in result["warnings"]}
         self.assertIn("goal_pending", warning_codes)

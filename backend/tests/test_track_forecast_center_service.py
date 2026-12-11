@@ -561,15 +561,15 @@ class ForecastCenterQualityTest(unittest.TestCase):
 
         self.assertEqual(
             methodology["projection_formula"],
-            "method_dependent_by_operational_age",
+            "source_aligned_income",
         )
         self.assertEqual(
             methodology["historical_projection_formula"],
-            "projected_close = real_mtd / historical_progress_pct",
+            "projected_close = ultra_mtd / historical_progress_pct + aggregators_linear",
         )
         self.assertEqual(
             methodology["linear_projection_formula"],
-            "projected_close = real_mtd / cutoff_day * days_in_month",
+            "projected_close = ultra_linear + aggregators_linear",
         )
         self.assertEqual(
             methodology["operational_age_threshold_months"],
@@ -587,7 +587,7 @@ class ForecastCenterQualityTest(unittest.TestCase):
             ],
             "branch_historical_calendar_weights",
         )
-        self.assertFalse(
+        self.assertTrue(
             methodology["fallback_is_linear"]
         )
 
@@ -674,7 +674,8 @@ class ForecastCenterAggregationTest(unittest.TestCase):
                 _result("B", goal=Decimal("300"), projected=None),
             ]
         )
-        self.assertEqual(result["projected_close"], Decimal("120"))
+        self.assertIsNone(result["projected_close"])
+        self.assertEqual(result["projected_close_covered_subtotal"], Decimal("120"))
         self.assertEqual(result["projected_gap_to_goal"], Decimal("20"))
         self.assertEqual(result["projected_goal_attainment_pct"], Decimal("1.2"))
         self.assertEqual(result["metric_coverage"]["projected_close"]["status"], "partial")
@@ -1156,7 +1157,7 @@ class ForecastCenterCompactCalculationTest(unittest.TestCase):
         self.assertEqual(result.quality["history_status"], "missing_expected_month_total")
 
 
-class ForecastCenterLegacyFallbackTest(unittest.TestCase):
+class ForecastCenterSourceAlignedTest(unittest.TestCase):
     TARGET_MONTH = date(2026, 7, 1)
 
     def _legacy_curve(self, *, available: bool = True):
@@ -1250,14 +1251,20 @@ class ForecastCenterLegacyFallbackTest(unittest.TestCase):
         historical_count: int = 0,
         goal: Decimal = Decimal("400000"),
         inconsistent_components: bool = False,
+        agg: Decimal = Decimal("0"),
+        agg_day: int | None = None,
         first_store_income_date: date | None = None,
     ):
         branch = _branch("NEW", 99, cohort=cohort)
         mart = SimpleNamespace(
             ingreso_real_total_mtd=real,
             ingreso_real_mtd=real,
-            ingreso_real_base_mtd=real,
-            ingreso_real_agregadora_mtd=Decimal("0"),
+            sucursal_canon="NEW",
+            track_date=self.TARGET_MONTH.replace(day=cutoff),
+            ingreso_real_base_mtd=real - agg + (Decimal("1") if inconsistent_components else Decimal("0")),
+            ingreso_real_agregadora_mtd=agg,
+            source_business_date_ingresos=self.TARGET_MONTH.replace(day=cutoff),
+            source_business_date_agregadoras=self.TARGET_MONTH.replace(day=agg_day or cutoff),
             meta_faycgo_mes=goal,
         )
         candidates = []
@@ -1369,91 +1376,74 @@ class ForecastCenterLegacyFallbackTest(unittest.TestCase):
             Decimal("310000"),
         )
 
-    def test_new_gym_uses_provisional_legacy_fallback_from_day_ten(self):
+    def test_new_gym_uses_explicit_linear_without_other_club_curve(self):
         result = self._calculate()
-        self.assertEqual(result.quality["projection_method"], "legacy_21_calendar_weights")
-        self.assertTrue(result.quality["projection_is_provisional"])
-        self.assertEqual(result.quality["reference_sample_count"], 12)
-        self.assertEqual(result.quality["minimum_cutoff_day"], 10)
-        self.assertEqual(result.series["projected"][0]["status"], "cutoff_anchor")
-        self.assertIsNone(result.series["projected"][0]["daily"])
-        self.assertEqual(
-            result.series["projected"][-1]["cumulative"],
-            result.summary["projected_close"],
-        )
-        future_daily = [point["daily"] for point in result.series["projected"][1:]]
-        self.assertGreater(len(set(future_daily)), 1)
+        self.assertEqual(result.quality["projection_method"], "linear_mtd_pace")
+        self.assertFalse(result.quality["projection_is_provisional"])
+        self.assertEqual(result.summary["projected_close"], Decimal("310000.00"))
+        self.assertEqual(result.quality["income_projection"]["components"]["ultra"]["reason"],
+                         "insufficient_verified_history")
+        self.assertEqual(result.series["projected"][-1]["cumulative"], Decimal("310000.00"))
 
-    def test_day_nine_is_unavailable(self):
+    def test_day_nine_is_available_with_verified_cutoff(self):
         result = self._calculate(cutoff=9)
-        self.assertEqual(result.quality["projection_method"], "unavailable")
-        self.assertEqual(result.quality["projection_method_reason"], "minimum_cutoff_day_not_reached")
+        self.assertEqual(result.quality["projection_method"], "linear_mtd_pace")
+        self.assertEqual(result.summary["projected_close"], Decimal("344444.44"))
 
-    def test_missing_dates_blocks_fallback(self):
+    def test_missing_previous_dates_do_not_hide_verified_close(self):
         result = self._calculate(missing_day=5)
-        self.assertEqual(result.quality["projection_method"], "unavailable")
-        self.assertEqual(result.quality["projection_method_reason"], "missing_dates")
+        self.assertTrue(result.quality["has_daily_gaps"])
+        self.assertEqual(result.summary["projected_close"], Decimal("310000.00"))
 
-    def test_non_positive_real_blocks_fallback(self):
+    def test_confirmed_zero_is_not_missing(self):
         result = self._calculate(real=Decimal("0"))
-        self.assertEqual(result.quality["projection_method"], "unavailable")
-        self.assertEqual(result.quality["projection_method_reason"], "invalid_real_mtd")
+        self.assertEqual(result.summary["projected_close"], Decimal("0.00"))
 
-    def test_unavailable_reference_curve_blocks_fallback(self):
+    def test_unavailable_reference_curve_does_not_block_linear(self):
         result = self._calculate(legacy_available=False)
-        self.assertEqual(result.quality["projection_method_reason"], "legacy_21_curve_unavailable")
+        self.assertEqual(result.summary["projected_close"], Decimal("310000.00"))
 
-    def test_new_gym_with_immature_history_and_extreme_trend_uses_legacy_fallback(self):
-        result = self._calculate(
-            historical_count=1,
-            real=Decimal("400001"),
-        )
-        self.assertEqual(result.quality["projection_method"], "legacy_21_calendar_weights")
-        self.assertEqual(result.quality["projection_method_status"], "available")
-        self.assertTrue(result.quality["projection_is_provisional"])
-        self.assertEqual(
-            result.quality["projection_method_reason"],
-            "insufficient_comparable_branch_history",
-        )
+    def test_extreme_trend_uses_explicit_linear_for_all_cohorts(self):
+        for cohort in ("new_gyms", "legacy_21"):
+            result = self._calculate(cohort=cohort, historical_count=1, real=Decimal("400001"))
+            self.assertEqual(result.quality["projection_method"], "linear_mtd_pace")
+            self.assertEqual(result.summary["projected_close"], Decimal("1240003.10"))
 
-    def test_legacy_branch_with_extreme_trend_remains_unavailable(self):
-        result = self._calculate(
-            cohort="legacy_21",
-            historical_count=1,
-            real=Decimal("400001"),
-        )
-        self.assertEqual(result.quality["projection_method"], "unavailable")
-        self.assertEqual(
-            result.quality["projection_method_reason"],
-            "legacy_fallback_not_allowed_for_cohort",
-        )
-
-    def test_extreme_trend_with_missing_dates_remains_unavailable(self):
-        result = self._calculate(
-            historical_count=1,
-            real=Decimal("400001"),
-            missing_day=5,
-        )
-        self.assertEqual(result.quality["projection_method"], "unavailable")
-        self.assertEqual(result.quality["projection_method_reason"], "missing_dates")
+    def test_extreme_trend_with_missing_dates_preserves_verified_close(self):
+        result = self._calculate(historical_count=1, real=Decimal("400001"), missing_day=5)
+        self.assertTrue(result.quality["has_daily_gaps"])
+        self.assertEqual(result.summary["projected_close"], Decimal("1240003.10"))
 
     def test_inconsistent_components_remain_unavailable(self):
         result = self._calculate(inconsistent_components=True)
-        self.assertEqual(result.quality["projection_method"], "unavailable")
-        self.assertEqual(
-            result.quality["projection_method_reason"],
-            "inconsistent_components",
-        )
+        self.assertIsNone(result.summary["projected_close"])
+        self.assertEqual(result.quality["projection_method_reason"], "unverified_income_components")
 
-    def test_invalid_goal_remains_unavailable(self):
-        result = self._calculate(goal=Decimal("0"))
-        self.assertEqual(result.quality["projection_method"], "unavailable")
-        self.assertEqual(result.quality["projection_method_reason"], "invalid_goal")
+    def test_goal_is_independent_of_close_and_path(self):
+        with_goal = self._calculate(goal=Decimal("400000"))
+        for goal in (Decimal("0"), Decimal("800000"), None):
+            result = self._calculate(goal=goal)
+            self.assertEqual(result.summary["projected_close"], with_goal.summary["projected_close"])
+            self.assertEqual(result.series["projected"][-1]["cumulative"],
+                             result.summary["projected_close"])
 
-    def test_legacy_branch_without_history_does_not_receive_fallback(self):
+    def test_legacy_branch_without_history_uses_same_policy(self):
         result = self._calculate(cohort="legacy_21")
-        self.assertEqual(result.quality["projection_method"], "unavailable")
-        self.assertEqual(result.quality["projection_method_reason"], "legacy_fallback_not_allowed_for_cohort")
+        self.assertEqual(result.summary["projected_close"], Decimal("310000.00"))
+
+    def test_independent_aggregator_cutoff_and_historical_base(self):
+        result = self._calculate(real=Decimal("120000"), agg=Decimal("20000"),
+                                 agg_day=9, historical_count=3)
+        self.assertEqual(result.summary["projected_close"], Decimal("378888.89"))
+        self.assertEqual(result.quality["income_projection"]["components"]["aggregators"]["source_business_date"],
+                         "2026-07-09")
+        self.assertEqual(result.series["projected"][-1]["cumulative"], Decimal("378888.89"))
+
+    def test_stale_provider_preserves_partial_evidence(self):
+        result = self._calculate(real=Decimal("120000"), agg=Decimal("20000"),
+                                 agg_day=7, historical_count=3)
+        self.assertIsNone(result.summary["projected_close"])
+        self.assertEqual(result.quality["income_projection"]["covered_subtotal"], "310000.00")
 
 
 if __name__ == "__main__":

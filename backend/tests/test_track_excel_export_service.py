@@ -510,7 +510,7 @@ def test_sensitized_forecast_matches_forecast_layout_and_keeps_formulas(
     assert info["H12"].value == "VILLAS DEL REY"
     assert info["J12"].value == "existing_stable_historical_pace"
     assert info["M12"].value == 0.8
-    assert info["P12"].value == "=IFERROR(L12/M12,NA())"
+    assert info["P12"].value == 1000
     assert info["R12"].value == "=IFERROR(P12-Q12,NA())"
 
     assert info["AD4"].value == "VILLAS DEL REY"

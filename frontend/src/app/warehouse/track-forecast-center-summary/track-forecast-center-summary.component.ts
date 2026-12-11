@@ -119,16 +119,16 @@ export class TrackForecastCenterSummaryComponent implements OnChanges {
 
   private toCohortCard(item: TrackForecastCenterBreakdownItem): CohortCard {
     const summary = item.summary;
-    const projectionCoverage = item.metric_coverage.projected_close_comparable_to_goal;
+    const projectionCoverage = item.metric_coverage.projected_close;
     return {
       label: item.label,
       branchCount: `${item.branch_count} sucursales`,
       goal: this.formatCurrency(summary.goal_month),
       real: this.formatCurrency(summary.real_mtd),
       gap: this.formatCurrency(summary.gap_vs_goal_pace),
-      projection: summary.projected_close_comparable_to_goal === null
+      projection: summary.projected_close === null
         ? 'Proyección no disponible'
-        : this.formatCurrency(summary.projected_close_comparable_to_goal),
+        : this.formatCurrency(summary.projected_close),
       attainment: summary.projected_goal_attainment_pct === null
         ? '—'
         : this.formatPercent(summary.projected_goal_attainment_pct),
@@ -186,10 +186,13 @@ export class TrackForecastCenterSummaryComponent implements OnChanges {
       secondary.push(`${unavailable} sucursales sin proyección disponible.`);
     }
 
-    const coverage = summary.metric_coverage.projected_close_comparable_to_goal;
+    const coverage = summary.metric_coverage.projected_close;
+    if (summary.projected_close === null && summary.projected_close_covered_subtotal != null) {
+      secondary.push("Subtotal cubierto: " + this.formatCurrency(summary.projected_close_covered_subtotal));
+    }
     return {
       label,
-      value: this.formatCurrency(summary.projected_close_comparable_to_goal),
+      value: this.formatCurrency(summary.projected_close),
       secondary,
       coverage: this.formatCoverage(coverage),
       tone: 'neutral',
@@ -203,8 +206,15 @@ export class TrackForecastCenterSummaryComponent implements OnChanges {
     const linear = methods.linear_mtd_pace.branch_count;
     const provisional = methods.legacy_21_calendar_weights.branch_count;
     const branchCount = this.response.summary.branch_count;
-    const projected = this.formatCurrency(summary.projected_close_comparable_to_goal);
+    const projected = this.formatCurrency(summary.projected_close);
     const attainment = this.formatPercent(summary.projected_goal_attainment_pct);
+    if (summary.projected_close === null) {
+      return 'No hay una proyección completa para el alcance; revisar cobertura por sucursal.';
+    }
+    if (summary.projected_goal_attainment_pct === null ||
+        summary.metric_coverage.projected_close_comparable_to_goal.status !== 'available') {
+      return 'Cierre estimado: ' + projected + '. La comparación contra meta no tiene cobertura completa.';
+    }
 
     if (
       this.response.context.cohort === 'new_gyms'

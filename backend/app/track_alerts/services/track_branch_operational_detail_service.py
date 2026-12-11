@@ -1860,7 +1860,7 @@ def _business_rules() -> dict[str, Any]:
         "bajas_rule": "monthly_limit_consumption",
         "domiciliados_pacing": "weekday_curve",
         "domiciliados_formula": "clientes_nuevos_weekday_curve",
-        "projection_method": "existing_stable_historical_pace",
+        "projection_method": "source_aligned_income",
         "operational_projection_method": OPERATIONAL_PROJECTION_METHOD,
         "operational_projection_window_calendar_days": (
             OPERATIONAL_PROJECTION_WINDOW_CALENDAR_DAYS
@@ -2327,6 +2327,7 @@ def get_track_branch_operational_detail(
                     current_metrics["ingreso"].get("actual_mtd")
                 ),
                 first_store_income_date=first_store_income_date,
+                mart_row=rows_by_version[int(current_version.id)],
             )
         )
 

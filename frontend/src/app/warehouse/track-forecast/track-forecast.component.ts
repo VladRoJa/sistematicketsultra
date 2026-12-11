@@ -72,7 +72,7 @@ const COHORT_DETAIL_METRIC_TOOLTIPS: Readonly<Record<CohortDetailMetricKey, stri
   historical_expected_mtd: 'Referencia histórica de cuánto llevaba normalmente esta sucursal al mismo día del mes. Depende de los meses comparables disponibles y no representa por sí sola una proyección de cierre.',
   gap: 'Diferencia entre el ingreso real acumulado y el esperado histórico al corte. Fórmula conceptual: Real MTD menos Esperado histórico. Un valor negativo indica que la sucursal va por debajo de su ritmo histórico.',
   trend_factor: 'Ritmo actual frente al esperado histórico al corte. Un 100% indica que la sucursal avanza exactamente al ritmo histórico esperado; menos de 100% está por debajo y más de 100% está por encima.',
-  projected_close: 'Estimación de cierre calculada con el avance histórico del mes. Solo se muestra cuando la sucursal supera los controles de calidad y estabilidad del forecast.',
+  projected_close: 'Cierre compartido: Ultra por avance histórico propio o ritmo lineal; agregadoras por su fecha de corte.',
   confidence: 'Calidad del histórico utilizado para interpretar la tendencia. Considera cobertura histórica, volumen comparable y estabilidad del factor de tendencia.',
 };
 
@@ -313,7 +313,7 @@ export class TrackForecastComponent implements OnInit {
     return (
       this.forecast?.data_quality?.branch_projection_quality_issue?.message
       || this.forecastExplanation?.plain_text
-      || 'No hay histórico suficiente para calcular una proyección estable.'
+      || 'No hay un cierre completo con las fuentes disponibles.'
     );
   }
 
@@ -683,7 +683,7 @@ export class TrackForecastComponent implements OnInit {
   }
 
   get forecastFormula(): string {
-    return this.forecastExplanation?.formula || 'projected_close = real_mtd / historical_progress_pct';
+    return this.forecastExplanation?.formula || 'projected_close = ultra_forecast + aggregators_forecast';
   }
 
   get goalStatusMessage(): string {

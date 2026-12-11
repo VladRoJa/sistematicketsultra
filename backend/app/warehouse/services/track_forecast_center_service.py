@@ -37,13 +37,13 @@ from app.warehouse.services.track_forecast_service import (
     _build_branch_goal_pace_detail,
     _build_empty_branch_historical_year_series,
     _resolve_latest_canonical_snapshots_by_year,
-    _resolve_branch_projection_quality_issue,
     _select_track_daily_branch_version_candidates,
     build_branch_calendar_aligned_daily_weights,
     build_branch_current_track_daily_values,
+    build_branch_income_projection_summary,
+    build_branch_projected_daily_path,
     build_legacy_21_calendar_aligned_daily_weights,
     load_first_store_income_dates_bulk,
-    resolve_branch_income_projection_mode,
 )
 
 
@@ -1021,6 +1021,23 @@ def _build_linear_mtd_pace_expected_curve(
     }
 
 
+def _preloaded_base_curve(historical_series: Sequence[dict[str, Any]], cutoff_day: int) -> dict[str, Any]:
+    available = [item for item in historical_series if item["status"] == "available"]
+    close = sum((item["full_month_total"] for item in available), Decimal("0"))
+    mtd = sum((
+        item["points"][min(cutoff_day, item["days_in_month"]) - 1]["cumulative_total"]
+        for item in available
+    ), Decimal("0"))
+    count = len(available)
+    return {
+        "historical_months": count,
+        "historical_mtd_total": float(mtd),
+        "historical_month_total": float(close),
+        "historical_progress_pct": float(mtd) / float(close) if close > 0 else None,
+        "confidence": "alta" if count >= 3 else "media" if count == 2 else "baja" if count else "sin_historia",
+    }
+
+
 def calculate_compact_branch_forecast(
     *,
     branch: ForecastCenterBranch,
@@ -1036,11 +1053,6 @@ def calculate_compact_branch_forecast(
     first_store_income_dates = (
         getattr(bundle, "first_store_income_dates", {}) or {}
     )
-    projection_mode = resolve_branch_income_projection_mode(
-        first_store_income_date=first_store_income_dates.get(canon),
-        cutoff_date=track_date,
-    )
-
     real_mtd = _decimal(mart.ingreso_real_total_mtd)
     if real_mtd is None:
         real_mtd = _decimal(mart.ingreso_real_mtd)
@@ -1072,49 +1084,6 @@ def calculate_compact_branch_forecast(
         if available_history
         else None
     )
-    historical_expected_mtd = (
-        historical_mtd_total / Decimal(len(available_history))
-        if available_history
-        else None
-    )
-    trend_factor = (
-        real_mtd / historical_expected_mtd
-        if real_mtd is not None
-        and historical_expected_mtd is not None
-        and historical_expected_mtd > 0
-        else None
-    )
-    curve = {
-        "historical_months": len(available_history),
-        "historical_mtd_total": historical_mtd_total,
-        "historical_month_total": historical_month_total,
-        "historical_progress_pct": historical_progress,
-        "confidence": (
-            "alta"
-            if len(available_history) >= 3
-            else "media"
-            if len(available_history) == 2
-            else "baja"
-            if len(available_history) == 1
-            else "sin_historia"
-        ),
-    }
-    own_projected_close = (
-        real_mtd / historical_progress
-        if real_mtd is not None and historical_progress is not None and historical_progress > 0
-        else None
-    )
-    quality_issue = _resolve_branch_projection_quality_issue(
-        scope="branch",
-        curve=curve,
-        trend_factor=trend_factor,
-        enforce_legacy_history_thresholds=(
-            projection_mode != "historical"
-        ),
-    )
-    if quality_issue:
-        own_projected_close = None
-
     own_distribution = build_branch_calendar_aligned_daily_weights(
         historical_series=historical_series,
         target_month=bundle.target_month,
@@ -1127,174 +1096,74 @@ def calculate_compact_branch_forecast(
         track_date=track_date,
         track_daily_version_id=track_daily_version_id,
     )
-    invalid_current_statuses = sorted(
-        {
-            str(point["daily_value_status"])
-            for point in current_points
-            if point["daily_value_status"]
-            not in {"available", "available_with_negative_adjustment"}
-        }
-    )
-    current_cutoff_matches_real = bool(
-        current_points
-        and current_points[-1].get("date") == track_date
-        and _decimal(current_points[-1].get("total_mtd")) == real_mtd
-    )
-    historical_expected_mtd_average = (
-        historical_mtd_total / Decimal(len(available_history))
-        if available_history
-        else None
-    )
-    insufficient_comparable_history = (
-        len(available_history) < 3
-        or historical_expected_mtd_average is None
-        or historical_expected_mtd_average < Decimal("50000")
-    )
-    extreme_trend = trend_factor is not None and trend_factor > 3
-    historical_model_issue_allows_legacy = insufficient_comparable_history
-
-    projection_method = "unavailable"
-    projection_method_status = "unavailable"
-    projection_is_provisional = False
-    projection_method_reason = "projection_unavailable"
-    projected_close = own_projected_close
-    distribution = own_distribution
-    reference_sample_count: int | None = None
-    reference_branch_count: int | None = None
-    minimum_cutoff_day: int | None = None
-
-    if missing_dates:
-        projected_close = None
-        projection_method_reason = "missing_dates"
-    elif invalid_current_statuses:
-        projected_close = None
-        projection_method_reason = invalid_current_statuses[0]
-    elif not current_cutoff_matches_real:
-        projected_close = None
-        projection_method_reason = "inconsistent_current_real"
-    elif projection_mode == "linear_mtd_pace":
-        if (
-            real_mtd is None
-            or not real_mtd.is_finite()
-            or real_mtd < 0
-        ):
-            projected_close = None
-            projection_method_reason = "invalid_real_mtd"
-        else:
-            days_in_month = monthrange(
-                bundle.target_month.year,
-                bundle.target_month.month,
-            )[1]
-
-            projected_close = (
-                real_mtd
-                / Decimal(bundle.cutoff_day)
-                * Decimal(days_in_month)
-            )
-            distribution = _build_linear_mtd_pace_distribution(
-                target_month=bundle.target_month,
-                cutoff_day=bundle.cutoff_day,
-            )
-            projection_method = "linear_mtd_pace"
-            projection_method_status = "available"
-            projection_is_provisional = False
-            projection_method_reason = (
-                "under_twelve_operating_months"
-            )
-    elif own_projected_close is not None:
-        projection_method = "branch_historical_calendar_weights"
-        projection_method_status = "available"
-        projection_method_reason = "sufficient_branch_history"
-    elif not historical_model_issue_allows_legacy:
-        projection_method_reason = (
-            "extreme_trend_factor" if extreme_trend else "historical_projection_unavailable"
-        )
-    else:
-        legacy_curve = getattr(bundle, "legacy_21_curve", {}) or {}
-        legacy_distribution = _legacy_curve_as_branch_distribution(
-            curve=legacy_curve,
-            target_month=bundle.target_month,
-            cutoff_day=bundle.cutoff_day,
-        )
-        expected_share_at_cutoff = legacy_distribution.get(
-            "historical_progress_pct_at_cutoff"
-        )
-        future_share = (
-            Decimal("1") - expected_share_at_cutoff
-            if isinstance(expected_share_at_cutoff, Decimal)
-            else None
-        )
-        if branch.cohort != TRACK_BRANCH_COHORT_NEW_GYMS:
-            projection_method_reason = "legacy_fallback_not_allowed_for_cohort"
-        elif bundle.cutoff_day < 10:
-            projection_method_reason = "minimum_cutoff_day_not_reached"
-        elif real_mtd is None or not real_mtd.is_finite() or real_mtd <= 0:
-            projection_method_reason = "invalid_real_mtd"
-        elif goal_status != "available":
-            projection_method_reason = "invalid_goal"
-        elif legacy_curve.get("status") != "available":
-            projection_method_reason = "legacy_21_curve_unavailable"
-        elif (
-            not isinstance(expected_share_at_cutoff, Decimal)
-            or not expected_share_at_cutoff.is_finite()
-            or expected_share_at_cutoff <= 0
-        ):
-            projection_method_reason = "non_positive_expected_share_at_cutoff"
-        elif future_share is None or future_share <= 0:
-            projection_method_reason = "insufficient_future_calendar_share"
-        else:
-            projected_close = real_mtd / expected_share_at_cutoff
-            distribution = legacy_distribution
-            projection_method = "legacy_21_calendar_weights"
-            projection_method_status = "available"
-            projection_is_provisional = True
-            projection_method_reason = "insufficient_comparable_branch_history"
-            reference_sample_count = int(
-                legacy_curve.get("valid_branch_month_samples") or 0
-            )
-            reference_branch_count = int(
-                legacy_curve.get("contributing_branch_count") or 0
-            )
-            minimum_cutoff_day = 10
-
-    if projection_method == "linear_mtd_pace":
-        historical_expected = (
-            _build_branch_calendar_aligned_historical_expected_daily_curve(
-                distribution=own_distribution,
-                target_month=bundle.target_month,
-                cutoff_day=bundle.cutoff_day,
-                historical_expected_month_total=historical_expected_month_total,
-            )
-        )
-        projection_expected = (
-            _build_linear_mtd_pace_expected_curve(
-                distribution=distribution,
-            )
-        )
-    else:
-        historical_expected = (
-            _build_branch_calendar_aligned_historical_expected_daily_curve(
-                distribution=distribution,
-                target_month=bundle.target_month,
-                cutoff_day=bundle.cutoff_day,
-                historical_expected_month_total=(
-                    Decimal("1")
-                    if projection_method == "legacy_21_calendar_weights"
-                    else historical_expected_month_total
-                ),
-            )
-        )
-        projection_expected = historical_expected
-
-    goal_pace = _build_branch_goal_pace_detail(
-        goal_status=goal_status,
-        goal_month=goal_month,
-        real_mtd_at_cutoff=real_mtd,
-        projected_close=projected_close,
+    base_date = getattr(mart, "source_business_date_ingresos", None)
+    base_day = base_date.day if isinstance(base_date, date) else bundle.cutoff_day
+    income = build_branch_income_projection_summary(
+        sucursal_canon=canon,
         target_month=bundle.target_month,
         cutoff_day=bundle.cutoff_day,
-        historical_expected=projection_expected,
+        current_income_mtd=real_mtd,
+        first_store_income_date=first_store_income_dates.get(canon),
+        mart_row=mart,
+        historical_curve=_preloaded_base_curve(historical_series, base_day),
+    )
+    projected_close = _decimal(income.get("projected_close"))
+    if projected_close is None:
+        projection_method = "unavailable"
+        projection_method_reason = (income.get("quality_issue") or {}).get("code", "projection_unavailable")
+    elif any(component.get("method") in {"historical_base_pace", "remaining_median_3m"}
+             for component in income.get("components", {}).values()):
+        projection_method = "branch_historical_calendar_weights"
+        projection_method_reason = "sufficient_branch_history"
+    else:
+        projection_method = "linear_mtd_pace"
+        projection_method_reason = "source_aligned_linear"
+    projection_method_status = "available" if projected_close is not None else "unavailable"
+    projection_is_provisional = False
+    reference_sample_count = reference_branch_count = minimum_cutoff_day = None
+
+    # Goal pacing remains a presentation concern, not an input to projected_close.
+    historical_expected = _build_branch_calendar_aligned_historical_expected_daily_curve(
+        distribution=own_distribution,
+        target_month=bundle.target_month,
+        cutoff_day=bundle.cutoff_day,
+        historical_expected_month_total=historical_expected_month_total,
+    )
+    linear_distribution = _build_linear_mtd_pace_distribution(
+        target_month=bundle.target_month, cutoff_day=bundle.cutoff_day,
+    )
+    linear_expected = _build_linear_mtd_pace_expected_curve(distribution=linear_distribution)
+    distribution = own_distribution
+    pace_expected = historical_expected
+    if projection_method == "linear_mtd_pace":
+        distribution = linear_distribution
+        pace_expected = linear_expected
+    goal_pace = _build_branch_goal_pace_detail(
+        goal_status=goal_status if real_mtd is not None else "pending",
+        goal_month=goal_month,
+        real_mtd_at_cutoff=real_mtd,
+        projected_close=None,
+        target_month=bundle.target_month,
+        cutoff_day=bundle.cutoff_day,
+        historical_expected=pace_expected,
         calendar_aligned_distribution=distribution,
+    )
+    # The daily interpolation is illustrative and never changes the close.
+    projected_path = build_branch_projected_daily_path(
+        expected_curve=linear_expected,
+        target_month=bundle.target_month,
+        cutoff_day=bundle.cutoff_day,
+        metric_basis="total_mtd",
+        current_mtd_at_cutoff=real_mtd,
+        projected_close=projected_close,
+    )
+    goal_pace["projected_gap_to_goal"] = (
+        projected_close - goal_month
+        if projected_close is not None and goal_month is not None and goal_month > 0 else None
+    )
+    goal_pace["projected_goal_attainment_pct"] = (
+        projected_close / goal_month
+        if projected_close is not None and goal_month is not None and goal_month > 0 else None
     )
     actual = [
         {
@@ -1316,26 +1185,6 @@ def calculate_compact_branch_forecast(
         }
         for point in goal_pace["points"]
     ]
-    projected_path = goal_pace.get("projected_path")
-    if projected_close is not None and (
-        not projected_path or projected_path.get("status") != "available"
-    ):
-        projection_method = "unavailable"
-        projection_method_status = "unavailable"
-        projection_is_provisional = False
-        projection_method_reason = (
-            f"projected_path_{projected_path.get('status')}"
-            if projected_path
-            else "projected_path_unavailable"
-        )
-        projected_close = None
-        reference_sample_count = None
-        reference_branch_count = None
-        minimum_cutoff_day = None
-        goal_pace["projected_close"] = None
-        goal_pace["projected_gap_to_goal"] = None
-        goal_pace["projected_goal_attainment_pct"] = None
-        goal_pace["status"] = "projection_unavailable"
     projected = []
     if projected_path and projected_path.get("status") == "available":
         projected = [
@@ -1423,6 +1272,8 @@ def calculate_compact_branch_forecast(
             "projection_method_status": projection_method_status,
             "projection_is_provisional": projection_is_provisional,
             "projection_method_reason": projection_method_reason,
+            "income_projection": income,
+            "projected_path_method": "illustrative_linear_interpolation",
             "reference_sample_count": reference_sample_count,
             "reference_branch_count": reference_branch_count,
             "minimum_cutoff_day": minimum_cutoff_day,
@@ -1556,7 +1407,8 @@ def aggregate_forecast_center_results(
         "goal_expected_mtd_at_cutoff": expected,
         "gap_vs_goal_pace": gap,
         "gap_vs_goal_pace_pct": gap_pct,
-        "projected_close": projected,
+        "projected_close": projected if eligible > 0 and projected_count == eligible else None,
+        "projected_close_covered_subtotal": projected,
         "projected_close_comparable_to_goal": projected_comparable,
         "goal_month_comparable_to_projection": comparable_goal,
         "real_mtd_comparable_to_projection": comparable_real_to_projection,
@@ -1826,6 +1678,7 @@ def _build_quality(
     summary = aggregate_forecast_center_results(
         results, eligible_branch_count=len(selected_branches)
     )
+    official_3m = getattr(resolved_version, "income_forecast_policy_version", None) == "remaining-median-3m-v1"
     known_goal = summary["goal_month"]
     goal_with_projection, _ = _sum_values(
         result.summary["goal_month"]
@@ -1985,32 +1838,34 @@ def _build_quality(
             "canonical_business_date": bundle.canonical_business_date,
         },
         "methodology": {
-            "projection_formula": "method_dependent_by_operational_age",
+            "projection_formula": "source_aligned_income",
+            "forecast_policy": getattr(resolved_version, "income_forecast_policy_version", None),
             "historical_projection_formula": (
-                "projected_close = real_mtd / historical_progress_pct"
+                "sum(source_actual + median(last_3_months_remaining))" if official_3m
+                else "projected_close = ultra_mtd / historical_progress_pct + aggregators_linear"
             ),
             "linear_projection_formula": (
-                "projected_close = real_mtd / cutoff_day * days_in_month"
+                "projected_close = ultra_linear + aggregators_linear"
             ),
-            "operational_age_threshold_months": 12,
+            "operational_age_threshold_months": 3 if official_3m else 12,
             "projection_method_resolution": {
                 "under_threshold": "linear_mtd_pace",
                 "at_or_above_threshold": (
                     "branch_historical_calendar_weights"
                 ),
-                "without_operational_date": "legacy_rules",
+                "without_operational_date": "verified_history_or_linear",
             },
             "calendar_method": "weekday_ordinal_aligned_historical_weights",
             "goal_basis": "total_mtd",
             "distribution_basis": "venta_total_base",
-            "aggregadoras_assumed_same_daily_shape": True,
+            "aggregadoras_assumed_same_daily_shape": False,
             "aggregate_method": "sum_branch_forecasts",
             "projection_method_priority": [
                 "branch_historical_calendar_weights",
-                "legacy_21_calendar_weights",
+                "linear_mtd_pace",
                 "unavailable",
             ],
-            "fallback_is_linear": False,
+            "fallback_is_linear": True,
         },
         "loader_invocations": bundle.loader_invocations,
     }

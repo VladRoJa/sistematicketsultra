@@ -1,6 +1,7 @@
 import { CommonModule } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
-import { Component, OnDestroy, OnInit } from '@angular/core';
+import { Component, OnDestroy, OnInit, TemplateRef } from '@angular/core';
+import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, ParamMap, Router } from '@angular/router';
 import { BarChart, LineChart } from 'echarts/charts';
@@ -66,6 +67,7 @@ const VIEW_LABELS: Record<TrackForecastCenterView, string> = {
   imports: [
     CommonModule,
     FormsModule,
+    MatDialogModule,
     TrackForecastCenterSummaryComponent,
     TrackForecastCenterPaceComponent,
     TrackForecastCenterBreakdownComponent,
@@ -101,7 +103,16 @@ export class TrackForecastCenterComponent implements OnInit, OnDestroy {
     private readonly trackService: TrackService,
     private readonly route: ActivatedRoute,
     private readonly router: Router,
+    private readonly dialog: MatDialog,
   ) {}
+
+  get usesRemainingMedian(): boolean {
+    return this.response?.quality?.methodology?.forecast_policy === 'remaining-median-3m-v1';
+  }
+
+  openForecastExplanation(template: TemplateRef<unknown>): void {
+    this.dialog.open(template, { width: '620px', maxWidth: 'calc(100vw - 32px)', autoFocus: 'first-tabbable', restoreFocus: true });
+  }
 
   ngOnInit(): void {
     this.loadCatalogs();

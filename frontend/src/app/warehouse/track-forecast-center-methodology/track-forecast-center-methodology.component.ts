@@ -60,20 +60,21 @@ export class TrackForecastCenterMethodologyComponent implements OnChanges {
       { label: 'Snapshot canónico', value: quality.cutoff.canonical_snapshot_id === null ? 'No disponible' : String(quality.cutoff.canonical_snapshot_id) },
     ];
     const ageThreshold = quality.methodology.operational_age_threshold_months;
+    const usesRemainingMedian = quality.methodology.forecast_policy === 'remaining-median-3m-v1';
 
     this.methodologyItems = [
       { label: 'Agregación', value: this.translate(quality.methodology.aggregate_method) },
       {
         label: 'Selección de método',
-        value: `Menos de ${ageThreshold} meses operando: Proyección lineal · ${ageThreshold} meses o más: Proyección histórica.`,
+        value: usesRemainingMedian ? 'Tres meses completos de historial por fuente; si faltan, respaldo lineal.' : `Menos de ${ageThreshold} meses operando: Proyección lineal · ${ageThreshold} meses o más: Proyección histórica.`,
       },
       {
         label: 'Fórmula histórica',
-        value: 'Ingreso real MTD ÷ avance histórico esperado al corte.',
+        value: usesRemainingMedian ? 'Ingreso acumulado más el restante t?pico de los últimos tres meses completos, por fuente.' : 'Ultra acumulado / avance histórico + agregadoras proyectadas a su propio corte.',
       },
       {
         label: 'Fórmula lineal',
-        value: 'Ingreso real MTD ÷ día de corte × días del mes.',
+        value: 'Por fuente: acumulado / día del reporte x días del mes.',
       },
       { label: 'Alineación calendario histórica', value: this.translate(quality.methodology.calendar_method) },
       { label: 'Base histórica', value: this.translate(quality.methodology.distribution_basis) },
@@ -96,11 +97,11 @@ export class TrackForecastCenterMethodologyComponent implements OnChanges {
         value: String(linearCount),
       });
       this.newBranchProjectionDescription =
-        `Las sucursales con menos de ${ageThreshold} meses de operación se proyectan con su ritmo real acumulado al corte.`;
+        'Las sucursales nuevas o sin histórico suficiente se proyectan con el ritmo observado por fuente.';
       this.newBranchProjectionNotes.push(
-        'La escala proviene únicamente del ingreso real MTD de cada sucursal.',
+        'Cada fuente conserva su fecha de corte; la trayectoria diaria es ilustrativa.',
         'No utiliza el histórico de otras sucursales para calcular el cierre.',
-        'La proyección lineal es un método principal por edad operativa; no es un fallback provisional.',
+        'La proyección lineal también es respaldo cuando el histórico propio no es suficiente.',
       );
     }
 
@@ -156,7 +157,7 @@ export class TrackForecastCenterMethodologyComponent implements OnChanges {
     return new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN', maximumFractionDigits: 0 }).format(value);
   }
 
-  private fallbackLinearityLabel(fallbackIsLinear: false): string {
+  private fallbackLinearityLabel(fallbackIsLinear: boolean): string {
     return fallbackIsLinear
       ? 'El fallback provisional utiliza un run rate lineal.'
       : 'El fallback provisional no utiliza un run rate lineal.';

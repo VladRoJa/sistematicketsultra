@@ -1615,6 +1615,7 @@ export class TrackIntelligenceBranchOperationalComponent
       'day_of_month / days_in_month': (
         'Día del mes ÷ días naturales del mes'
       ),
+      source_aligned_income: 'Ultra y agregadoras por fecha de corte',
       existing_stable_historical_pace: (
         'Ritmo histórico estable disponible'
       ),

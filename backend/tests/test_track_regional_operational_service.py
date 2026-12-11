@@ -2221,6 +2221,11 @@ def test_regional_income_projection_uses_linear_method_for_new_branch():
     mart.track_daily_version_id = 910
     mart.ingreso_real_total_mtd = Decimal("191790.12")
     mart.ingreso_real_mtd = Decimal("191790.12")
+    mart.sucursal_canon = "METEPEC"
+    mart.ingreso_real_base_mtd = Decimal("150000")
+    mart.ingreso_real_agregadora_mtd = Decimal("41790.12")
+    mart.source_business_date_ingresos = track_date
+    mart.source_business_date_agregadoras = track_date
     mart.meta_faycgo_mes = Decimal("1305100.29")
 
     branch = _branch(
@@ -2283,10 +2288,10 @@ def test_regional_income_projection_uses_linear_method_for_new_branch():
     )
 
     assert branch_projection["status"] == "available"
-    assert branch_projection["method"] == "linear_mtd_pace"
+    assert branch_projection["method"] == "source_aligned_income"
     assert (
         branch_projection["projection_label"]
-        == "Proyección lineal"
+        == "Ultra y agregadoras por fecha de corte"
     )
     assert Decimal(
         branch_projection["projected_close"]
