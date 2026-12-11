@@ -11,6 +11,7 @@ on:
       - 'backend/migrations/versions/ivcost121126_consumption_snapshots.py'
       - 'backend/migrations/versions/ivinv121126_inventory_snapshots.py'
       - 'backend/tests/**/test_marketing_iventas_*'
+      - 'backend/tests/marketing/test_marketing_permissions_p26_9_integral_inventory.py'
       - 'backend/scripts/ops/*iventas*'
       - 'frontend/src/app/marketing-iventas-consumption/**'
       - '.github/workflows/iventas-consumption-ci.yml'
@@ -44,6 +45,7 @@ jobs:
             tests/marketing/test_marketing_scheduler_worker.py \
             tests/warehouse/test_scheduler_priority_service.py \
             tests/warehouse/test_reports_scheduler_priority.py \
+            tests/marketing/test_marketing_permissions_p26_9_integral_inventory.py \
             tests/marketing/test_marketing_iventas_consumption_http.py \
             tests/test_marketing_iventas_consumption_core.py \
             tests/test_marketing_iventas_consumption_query.py \

@@ -1,6 +1,7 @@
 # Marketing P26.9 — Matriz integral de rutas y permisos (2026-10-26)
 
 ## Fuentes y estado
+- Actualizaci?n 2026-12-11, PR #1332: GET `/api/marketing/iventas-consumption` a?ade consulta de costos corporativos agregados, con JWT, gesti?n global y piloto restringido a ADMICORP. Sin escrituras, env?os ni llamadas al proveedor desde HTTP. Censo ejecutable vigente: **102 operaciones, 51 mutaciones** (Campaign V2: 91 operaciones, 50 mutaciones). Evidencia: inventario AST/JWT y pruebas HTTP de acceso denegado antes de consultas.
 - Actualización 2026-11-09, PR #1231: POST `dispatch/jobs/<int:job_id>/resolve-unattempted` permite únicamente cerrar un trabajo en revisión después de demostrar cero intentos con auditoría inmutable, JWT, guard global de dispatch y verificación de contraseña. No ejecuta HTTP de iVentas. Censo vigente **96 operaciones, 49 mutaciones**; las cifras P26.9 históricas de abajo son una referencia original.
 - Continuación 2026-11-09: GET/POST `dispatch/template-certifications/<int:template_id>` permite certificar por plantilla desde el catálogo, sin campaña comercial y con JWT/global/gestión/preflight/envío. Censo actualizado: **95 operaciones** y **48 mutaciones**. El recuento histórico P26.9 de abajo se conserva como línea base.
 - Adición 2026-11-09: GET/POST `dispatch/template-probes`, globales y sin envío en la preparación. El censo ejecutable vigente pasa a 93 operaciones y 47 mutaciones; las cifras siguientes describen la revisión histórica P26.9.

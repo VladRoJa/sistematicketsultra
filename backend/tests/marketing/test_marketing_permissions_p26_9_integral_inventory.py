@@ -16,7 +16,7 @@ from app.config import Config
 
 BLUEPRINTS = {
     "marketing": (7, 1),
-    "marketing_campaign_v2": (90, 50),
+    "marketing_campaign_v2": (91, 50),
     "marketing_sales_funnel": (4, 0),
 }
 HTTP = {"GET", "POST", "PUT", "PATCH", "DELETE"}
@@ -92,11 +92,12 @@ def test_p26_9_active_blueprints_have_exact_reviewed_route_counts():
     for blueprint, (expected_total, expected_mutations) in BLUEPRINTS.items():
         assert counts[blueprint] == expected_total, blueprint
         assert mutations[blueprint] == expected_mutations, blueprint
-    assert len(routes) == 101
+    assert len(routes) == 102
     assert sum(mutations.values()) == 51
     # Every new endpoint is explicitly accounted for in this reviewed census.
     route_methods = {(method, path) for _, method, path, _ in routes}
     assert {
+        ("GET", "/api/marketing/iventas-consumption"),
         ("GET", "/api/marketing/campaigns-v2/performance"),
         ("GET", "/api/marketing/campaigns-v2/commercial-tariffs"),
         ("GET", "/api/marketing/campaigns-v2/dispatch/template-certifications/<int:template_id>"),
@@ -168,3 +169,15 @@ def test_commercial_tariff_catalog_has_management_and_scope_gates():
     tree = _source_tree(matching[0])
     assert _has_jwt_decorator(tree)
     assert {"_resolve_campaign_v2_request", "_campaign_v2_allowed_sucursal_keys"} <= _calls(tree)
+
+
+
+def test_iventas_consumption_is_global_read_only():
+    matching = [(method, function) for _, method, path, function in _active_routes()
+                if path == "/api/marketing/iventas-consumption"]
+    assert len(matching) == 1
+    method, function = matching[0]
+    assert method == "GET"
+    tree = _source_tree(function)
+    assert _has_jwt_decorator(tree)
+    assert {"_resolve_campaign_v2_request", "_require_campaign_v2_global_management"} <= _calls(tree)
