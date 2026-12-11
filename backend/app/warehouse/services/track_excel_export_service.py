@@ -646,6 +646,21 @@ def _write_equivalencias_track(
             message += " | cobertura incompleta"
     else:
         message = "Agregadoras sin corte común disponible"
+    projected = report.get("mart_equivalentes") or {}
+    carried_dates = sorted({
+        row[key]
+        for row in projected.values()
+        for key, flag in (
+            ("equivalentes_total_corte", "equivalentes_total_arrastrado"),
+            ("equivalentes_ocupacion_corte", "equivalentes_ocupacion_arrastrada"),
+        )
+        if row.get(flag) and row.get(key)
+    })
+    if carried_dates:
+        message += " | Totales/ocupación: último corte válido " + (
+            carried_dates[0] if len(carried_dates) == 1
+            else f"{carried_dates[0]} a {carried_dates[-1]}"
+        )
     worksheet.merge_cells("BC1:BG1")
     worksheet["BC1"] = message
 
@@ -657,7 +672,20 @@ def _write_equivalencias_track(
         def raw_values(members):
             result = []
             for member in members:
-                values = per_branch.get(_normalize_branch_key(getattr(member, "sucursal_canon", "")), {})
+                branch = _normalize_branch_key(getattr(member, "sucursal_canon", ""))
+                projection = projected.get(branch)
+                if projection is not None:
+                    raw = projection["equivalentes_decimales"]
+                    result.append(tuple(
+                        _to_decimal(raw.get(key))
+                        for key in ("socios_wellhub_eq", "socios_totalpass_eq",
+                                    "socios_agregadoras_eq", "socios_totales_eq")
+                    ) + (
+                        _to_decimal(projection["equivalentes_ocupacion_numerador"]),
+                        _to_decimal(projection["equivalentes_ocupacion_m2"]),
+                    ))
+                    continue
+                values = per_branch.get(branch, {})
                 wh, tp = (values.get(key) for key in ("socios_wellhub_eq", "socios_totalpass_eq"))
                 wh = Decimal(str(wh)) if wh is not None else None
                 tp = Decimal(str(tp)) if tp is not None else None
@@ -666,7 +694,7 @@ def _write_equivalencias_track(
                 source = getattr(member, "source_business_date_desempeno", None)
                 total = Decimal(str(ultra)) + agg if ultra is not None and agg is not None and str(source) == cutoff else None
                 m2 = getattr(member, "m2_sin_circulaciones", None)
-                result.append((wh, tp, agg, total, Decimal(str(m2)) if m2 is not None else None))
+                result.append((wh, tp, agg, total, total, Decimal(str(m2)) if m2 is not None else None))
             return result
 
         def complete_sum(rows, index):
@@ -675,8 +703,8 @@ def _write_equivalencias_track(
         def write(idx, values):
             for col, value in zip(("BC", "BD", "BE", "BF"), values[:4]):
                 worksheet[f"{col}{idx}"] = presented(value)
-            total, m2 = values[3:]
-            worksheet[f"BG{idx}"] = float(total / m2) if total is not None and m2 is not None and m2 > 0 else None
+            numerator, m2 = values[4:]
+            worksheet[f"BG{idx}"] = float(numerator / m2) if numerator is not None and m2 is not None and m2 > 0 else None
 
         all_values = []
         for start, subtotal, members in ((base_start_row, base_totals_row, base_rows),
@@ -685,8 +713,17 @@ def _write_equivalencias_track(
             all_values.extend(values)
             for idx, value in enumerate(values, start=start):
                 write(idx, value)
-            write(subtotal, tuple(complete_sum(values, i) for i in range(5)))
-        write(general_totals_row, tuple(complete_sum(all_values, i) for i in range(5)))
+                branch = _normalize_branch_key(getattr(members[idx - start], "sucursal_canon", ""))
+                projection = projected.get(branch, {})
+                if projection.get("equivalentes_total_arrastrado") or projection.get("equivalentes_ocupacion_arrastrada"):
+                    from openpyxl.comments import Comment
+                    for col, key in (("BF", "equivalentes_total_corte"), ("BG", "equivalentes_ocupacion_corte")):
+                        if projection.get(key):
+                            worksheet[f"{col}{idx}"].comment = Comment(
+                                f"Fecha real del indicador: {projection[key]}", "Track"
+                            )
+            write(subtotal, tuple(complete_sum(values, i) for i in range(6)))
+        write(general_totals_row, tuple(complete_sum(all_values, i) for i in range(6)))
         return
 
     for start_row, members in ((base_start_row, base_rows), (new_start_row, new_rows)):
