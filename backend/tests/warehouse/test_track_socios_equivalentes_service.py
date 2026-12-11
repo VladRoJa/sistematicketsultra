@@ -142,3 +142,127 @@ def test_mes_sin_snapshots_no_muestra_cero(monkeypatch):
     assert rows[0]["socios_wellhub_eq"] is None
     assert rows[0]["socios_totalpass_eq"] is None
     assert rows[0]["socios_totales_eq"] is None
+
+
+def _temporal_report(cutoff, branches, *, wh="20.25", tp="10.25"):
+    return {
+        "fecha_corte": cutoff,
+        "por_sucursal": {
+            branch: {
+                "socios_wellhub_eq": Decimal(wh),
+                "socios_totalpass_eq": Decimal(tp),
+                "socios_agregadoras_eq": Decimal(wh) + Decimal(tp),
+            }
+            for branch in branches
+        },
+    }
+
+
+def _mart(branch, cutoff, ultra, m2):
+    return dict(sucursal_canon=branch, source_business_date_desempeno=cutoff,
+                usuarios_activos_actual=ultra, m2_sin_circulaciones=m2)
+
+
+def test_preview_carries_last_compatible_total_and_occupation_not_current_ultra(monkeypatch):
+    monkeypatch.setattr(svc, "enabled", lambda: True)
+    old_report = _temporal_report("2026-12-10", ["A"])
+    old = [_mart("A", "2026-12-10", 1100, 500)]
+    svc.add_equivalentes_to_mart_rows(old, old_report)
+
+    def previous(day, pending):
+        assert day == date(2026, 12, 11)
+        assert list(pending) == ["A"]
+        yield old
+        pytest.fail("Should stop after finding both indicators")
+
+    monkeypatch.setattr(svc, "_iter_previous_compatible_rows", previous)
+    rows = [_mart("A", "2026-12-11", 1200, 900)]
+    svc.add_equivalentes_to_mart_rows(rows, old_report, track_date=date(2026, 12, 11),
+                                    allow_last_valid=True)
+    row = rows[0]
+    assert row["usuarios_activos_actual"] == 1200
+    assert row["socios_agregadoras_eq"] == 30.5
+    assert row["socios_totales_eq"] == 1130.5
+    assert row["equivalentes_presentados"]["socios_totales_eq"] == 1130
+    assert row["equivalentes_decimales"]["socios_totales_eq"] == "1130.50"
+    assert row["ocupacion_total_eq"] == float(Decimal("1130.50") / 500)
+    assert row["equivalentes_ocupacion_m2"] == "500"
+    assert row["equivalentes_total_corte"] == row["equivalentes_ocupacion_corte"] == "2026-12-10"
+    assert row["equivalentes_total_arrastrado"] is True
+    assert row["equivalentes_ocupacion_arrastrada"] is True
+
+
+def test_fresh_cut_replaces_old_value_without_historical_lookup(monkeypatch):
+    monkeypatch.setattr(svc, "enabled", lambda: True)
+
+    def forbidden(*args):
+        pytest.fail("Complete current cut must not query history")
+
+    monkeypatch.setattr(svc, "_iter_previous_compatible_rows", forbidden)
+    rows = [_mart("A", "2026-12-11", 1200, 900)]
+    svc.add_equivalentes_to_mart_rows(
+        rows, _temporal_report("2026-12-11", ["A"], wh="22", tp="11"),
+        track_date=date(2026, 12, 11), allow_last_valid=True,
+    )
+    assert rows[0]["socios_totales_eq"] == 1233
+    assert rows[0]["equivalentes_total_corte"] == "2026-12-11"
+    assert rows[0]["equivalentes_total_arrastrado"] is False
+
+
+def test_official_mismatch_stays_null_and_legacy_flag_is_unchanged(monkeypatch):
+    monkeypatch.setattr(svc, "enabled", lambda: True)
+
+    def forbidden(*args):
+        pytest.fail("Official close must not query history")
+
+    monkeypatch.setattr(svc, "_iter_previous_compatible_rows", forbidden)
+    report = _temporal_report("2026-12-10", ["A"])
+    rows = [_mart("A", "2026-12-11", 1200, 900)]
+    svc.add_equivalentes_to_mart_rows(rows, report, track_date=date(2026, 12, 11))
+    assert rows[0]["socios_totales_eq"] is None
+    assert rows[0]["ocupacion_total_eq"] is None
+    monkeypatch.setattr(svc, "enabled", lambda: False)
+    svc.add_equivalentes_to_mart_rows(rows, report, track_date=date(2026, 12, 11),
+                                    allow_last_valid=True)
+    assert rows[0]["socios_totales_eq"] == 1230.5
+
+
+def test_preview_can_carry_across_month_but_never_invent_missing_values(monkeypatch):
+    monkeypatch.setattr(svc, "enabled", lambda: True)
+    old_report = _temporal_report("2026-11-30", ["A", "B"], wh="0", tp="0")
+    old = [_mart("A", "2026-11-30", 0, 500),
+           _mart("B", "2026-11-30", 200, None)]
+    svc.add_equivalentes_to_mart_rows(old, old_report)
+    monkeypatch.setattr(svc, "_iter_previous_compatible_rows", lambda *args: iter([old]))
+    rows = [_mart(branch, "2026-12-01", 500, 600) for branch in ("A", "B", "C")]
+    svc.add_equivalentes_to_mart_rows(
+        rows, {"fecha_corte": None, "por_sucursal": {}},
+        track_date=date(2026, 12, 1), allow_last_valid=True,
+    )
+    a, b, c = rows
+    assert a["socios_totales_eq"] == 0
+    assert a["ocupacion_total_eq"] == 0
+    assert a["equivalentes_total_corte"] == "2026-11-30"
+    assert b["socios_totales_eq"] == 200
+    assert b["ocupacion_total_eq"] is None
+    assert c["socios_totales_eq"] is None and c["ocupacion_total_eq"] is None
+    assert c["equivalentes_total_arrastrado"] is False
+
+
+def test_independent_occupation_recovery_does_not_replace_a_new_valid_total(monkeypatch):
+    monkeypatch.setattr(svc, "enabled", lambda: True)
+    old = [_mart("A", "2026-12-10", 100, 200)]
+    svc.add_equivalentes_to_mart_rows(old, _temporal_report("2026-12-10", ["A"]))
+    monkeypatch.setattr(svc, "_iter_previous_compatible_rows", lambda *args: iter([old]))
+    rows = [_mart("A", "2026-12-11", 150, None)]
+    svc.add_equivalentes_to_mart_rows(
+        rows, _temporal_report("2026-12-11", ["A"]),
+        track_date=date(2026, 12, 11), allow_last_valid=True,
+    )
+    row = rows[0]
+    assert row["socios_totales_eq"] == 180.5
+    assert row["equivalentes_total_corte"] == "2026-12-11"
+    assert row["equivalentes_total_arrastrado"] is False
+    assert row["ocupacion_total_eq"] == float(Decimal("130.5") / 200)
+    assert row["equivalentes_ocupacion_corte"] == "2026-12-10"
+    assert row["equivalentes_ocupacion_arrastrada"] is True
