@@ -237,6 +237,7 @@ def test_postgres_republish_all_month_versions_and_defer_running():
                 assert row.ingreso_real_total_mtd == old.ingreso_real_total_mtd
                 assert row.source_snapshot_id_ingresos == old.source_snapshot_id_ingresos
                 assert version.replaces_version_id == original_id
+                assert version.income_forecast_origin_version_id == original_id
                 if original_id == close_id:
                     assert version.base_version_id == base_id
 

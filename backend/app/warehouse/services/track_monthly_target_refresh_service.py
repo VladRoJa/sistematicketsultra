@@ -210,6 +210,11 @@ def _republish_date(*, track_date: date, target_month: date, targets: dict, job_
             raise TrackTargetsRefreshError(
                 f"Versión Track cambió durante republicación: {track_date}"
             )
+        # This is a copy of old_version, which can differ from current
+        # after a failed refresh. Keep the actual copied income's origin.
+        successor.income_forecast_origin_version_id = (
+            old_version.income_forecast_origin_version_id or old_version.id
+        )
         db.session.flush()
 
         copies = [

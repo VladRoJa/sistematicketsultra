@@ -32,6 +32,11 @@ def test_forecast_emission_migration_and_guard():
             """)
             with Operations.context(MigrationContext.configure(conn)):
                 migration.upgrade()
+            columns = {column["name"] for column in sa.inspect(conn).get_columns("track_daily_versions")}
+            assert "income_forecast_origin_version_id" in columns
+            conn.exec_driver_sql("UPDATE track_daily_versions SET income_forecast_origin_version_id=1 WHERE id=3")
+            with pytest.raises(DBAPIError), conn.begin_nested():
+                conn.exec_driver_sql("UPDATE track_daily_versions SET income_forecast_origin_version_id=99 WHERE id=3")
             def insert(version_id, day="2026-12-11"):
                 conn.execute(sa.text("""
                     INSERT INTO track_income_forecast_emissions
@@ -50,6 +55,7 @@ def test_forecast_emission_migration_and_guard():
             with Operations.context(MigrationContext.configure(conn)):
                 migration.downgrade()
             assert conn.exec_driver_sql("SELECT to_regclass('track_income_forecast_emissions')").scalar_one() is None
+            assert "income_forecast_origin_version_id" not in {c["name"] for c in sa.inspect(conn).get_columns("track_daily_versions")}
             conn.exec_driver_sql("DROP SCHEMA forecast_emission_qa CASCADE")
     finally:
         engine.dispose()

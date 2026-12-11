@@ -13,6 +13,12 @@ depends_on = None
 
 
 def upgrade():
+    op.add_column("track_daily_versions", sa.Column("income_forecast_origin_version_id", sa.BigInteger(), nullable=True))
+    op.create_foreign_key(
+        "fk_track_versions_income_forecast_origin",
+        "track_daily_versions", "track_daily_versions",
+        ["income_forecast_origin_version_id"], ["id"], ondelete="SET NULL",
+    )
     op.create_table(
         "track_income_forecast_emissions",
         sa.Column("version_id", sa.BigInteger(), sa.ForeignKey("track_daily_versions.id", ondelete="RESTRICT"), primary_key=True),
@@ -52,3 +58,5 @@ def downgrade():
     op.execute("DROP FUNCTION track_income_forecast_emission_guard()")
     op.drop_index("ix_track_income_forecast_emissions_date", table_name="track_income_forecast_emissions")
     op.drop_table("track_income_forecast_emissions")
+    op.drop_constraint("fk_track_versions_income_forecast_origin", "track_daily_versions", type_="foreignkey")
+    op.drop_column("track_daily_versions", "income_forecast_origin_version_id")

@@ -1769,6 +1769,14 @@ class TrackDailyVersionORM(db.Model):
         nullable=True,
     )
 
+    # Set only by target-only republication. Preserve the exact original
+    # income evidence even if replaced preview mart rows are retired.
+    income_forecast_origin_version_id = db.Column(
+        db.BigInteger,
+        db.ForeignKey("track_daily_versions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
     requested_by = db.Column(db.Text, nullable=True)
     trigger_source = db.Column(db.Text, nullable=False)
     retry_count = db.Column(

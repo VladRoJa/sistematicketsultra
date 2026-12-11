@@ -230,6 +230,17 @@ def test_versioned_projection_uses_captured_corrected_amount_not_candidate():
         assert result["projected_close"] == "812345.67"
         assert result["track_daily_version_id"] == 5793
         curve.assert_not_called()
+        mart.track_daily_version_id = 5794
+        with patch.object(service, "_get_recorded_income_emission",
+                          side_effect=lambda version_id: record if version_id == 5793 else None), \
+             patch.object(service, "_get_income_forecast_origin", return_value=5793):
+            copied = _source_aligned_summary(mart)
+            assert copied["projected_close"] == "812345.67"
+            assert copied["calculation_basis"] == "recorded_target_copy"
+            assert copied["track_daily_version_id"] == 5794
+            assert copied["income_forecast_origin_version_id"] == 5793
+            curve.assert_not_called()
+        mart.track_daily_version_id = 5793
         mart.source_snapshot_id_ingresos = 124
         result = _source_aligned_summary(mart)
         assert result["projected_close"] is None

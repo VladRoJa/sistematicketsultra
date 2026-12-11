@@ -165,3 +165,6 @@ fórmulas.
   una cifra divergente ante evidencia inconsistente.
 - Las versiones sin evidencia se recalculan y se identifican como tales.
   La existencia de una captura no demuestra que el gerente consultó ese corte.
+- Las republicaciones exclusivas de metas conservan el ID de la versión
+  de origen de los ingresos; si existe evidencia, consumen su mismo cierre
+  corregido sin generar una nueva emisión ni recalcular por cambios de meta.

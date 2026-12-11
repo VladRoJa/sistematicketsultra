@@ -2444,6 +2444,37 @@ def _get_recorded_income_emission(version_id: int):
     return cache[version_id]
 
 
+def _get_income_forecast_origin(version_id: int, cutoff: date) -> int:
+    """Resolve only explicit target-copy lineage, never infer from amounts."""
+    def lookup():
+        version = db.session.get(TrackDailyVersionORM, version_id)
+        origin_id = getattr(version, "income_forecast_origin_version_id", None)
+        if (
+            version is None or version.track_date != cutoff
+            or version.trigger_source != "monthly_targets_publication"
+            or type(origin_id) is not int or origin_id >= version_id or origin_id <= 0
+        ):
+            return version_id
+        origin = db.session.get(TrackDailyVersionORM, origin_id)
+        if (
+            origin is None or origin.track_date != cutoff
+            or origin.version_type != version.version_type
+            or origin.status not in {"success", "replaced"}
+        ):
+            return version_id
+        return origin_id
+
+    if not has_request_context():
+        return lookup()
+    cache = getattr(g, "_track_income_forecast_origins", None)
+    if cache is None:
+        cache = g._track_income_forecast_origins = {}
+    key = (version_id, cutoff)
+    if key not in cache:
+        cache[key] = lookup()
+    return cache[key]
+
+
 def _same_recorded_value(left: Any, right: Any) -> bool:
     if left is None or right is None:
         return left is None and right is None
@@ -2461,9 +2492,15 @@ def _recorded_income_projection(
     version_id = getattr(mart_row, "track_daily_version_id", None)
     if type(version_id) is not int or version_id <= 0 or not has_app_context():
         return None
+    origin_id = version_id
     emission = _get_recorded_income_emission(version_id)
     if emission is None:
-        return None
+        origin_id = _get_income_forecast_origin(version_id, cutoff)
+        if origin_id == version_id:
+            return None
+        emission = _get_recorded_income_emission(origin_id)
+        if emission is None:
+            return None
     payload = emission.payload
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -2475,7 +2512,7 @@ def _recorded_income_projection(
     projection = branch.get("corrected_reference")
     valid = (
         emission.track_date == cutoff
-        and payload.get("version_id") == version_id
+        and payload.get("version_id") == origin_id
         and payload.get("track_date") == cutoff.isoformat()
         and digest == emission.payload_sha256
         and _same_recorded_value(branch.get("base"), getattr(mart_row, "ingreso_real_base_mtd", None))
@@ -2500,8 +2537,9 @@ def _recorded_income_projection(
         }
     return {
         **deepcopy(projection),
-        "calculation_basis": "recorded_version",
+        "calculation_basis": "recorded_version" if origin_id == version_id else "recorded_target_copy",
         "track_daily_version_id": version_id,
+        "income_forecast_origin_version_id": origin_id,
     }
 
 
