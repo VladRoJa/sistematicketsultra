@@ -8,7 +8,7 @@ from __future__ import annotations
 from calendar import monthrange
 from collections import defaultdict
 from dataclasses import asdict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timezone, timedelta
 from decimal import Decimal
 import hashlib
 import json
@@ -31,7 +31,7 @@ from app.warehouse.services.track_forecast_service import (
     build_branch_income_projection_summary, load_first_store_income_dates_bulk,
 )
 from app.warehouse.services.track_income_forecast_policy import (
-    History, Observation, forecast_candidate, preceding_months, summarize,
+    History, Observation, forecast_candidate, preceding_months, summarize, OFFICIAL_POLICY_VERSION,
 )
 
 POLICY_VERSION = "remaining-median-3m-shadow-v1"
@@ -160,7 +160,7 @@ def _load_providers(rows, months, canons, captured):
             snapshot_model.id.in_(ids)).all()} if ids else {}
         historical = {}
         for s in snapshot_model.query.filter(
-            snapshot_model.business_date >= min(months),
+            snapshot_model.business_date >= min(months) - timedelta(days=1),
             snapshot_model.business_date <= _end(max(months)),
             snapshot_model.is_canonical.is_(True),
             snapshot_model.snapshot_kind == "daily",
@@ -204,25 +204,38 @@ def _provider_close(provider_data, canon, month, captured):
 
 def _provider_history(provider_data, canon, month, day, captured):
     _, historical, amounts = provider_data
-    # Full-month operational coverage is a conservative eligibility proxy,
-    # not proof of the provider contract or the gym's actual opening date.
+    # A cumulative report at the comparable day and at closing is sufficient
+    # for the remaining amount. Missing global report days are not zeroes.
+    # Require evidence of participation at the start (day 1 or prior close)
+    # and presence in each usable report that exists during the month.
+    # This is a conservative operational proxy, not contractual verification.
     days = _days(month)
+    start_dates = (month, month - timedelta(days=1))
+    start = next((historical[d] for d in start_dates
+                  if _usable_snapshot(historical.get(d), captured)
+                  and (historical[d].id, canon) in amounts), None)
+    if start is None:
+        return None
     points = {}
     for d in days:
         snapshot = historical.get(d)
         if not _usable_snapshot(snapshot, captured):
-            return None
+            continue
         amount = amounts.get((snapshot.id, canon))
         if amount is None:
             return None
         points[d] = (amount, snapshot)
     h = month.replace(day=min(day, _end(month).day))
+    if h not in points or _end(month) not in points:
+        return None
     amount, snapshot = points[h]
     close, closing_snapshot = points[_end(month)]
     return History(month, h, amount, close), {
+        "start_evidence": _snapshot_evidence(start),
         "comparable": _snapshot_evidence(snapshot),
         "close": _snapshot_evidence(closing_snapshot),
-        "coverage_snapshot_ids": [points[d][1].id for d in sorted(days)],
+        "coverage_snapshot_ids": [points[d][1].id for d in sorted(points)],
+        "days_without_usable_report": sorted(days - points.keys()),
     }
 
 
@@ -258,13 +271,14 @@ def _now_utc():
     return datetime.now(timezone.utc)
 
 
-def capture_income_forecast_emission(*, version_id, track_date, generation_mode, rows, roster):
+def capture_income_forecast_emission(*, version_id, track_date, generation_mode, rows, roster, official=False):
     """Stage evidence once in caller's savepoint, before the mart commit.
 
     Publication is not yet known; later evaluation must join the successful
     version and never claim that a manager actually consulted this emission.
     """
     captured = _now_utc()
+    policy_version = OFFICIAL_POLICY_VERSION if official else POLICY_VERSION
     if not roster or not roster.get("sealed"):
         raise ValueError("Missing sealed roster")
     canons = tuple(sorted(r["sucursal_canon"] for r in rows))
@@ -321,7 +335,7 @@ def capture_income_forecast_emission(*, version_id, track_date, generation_mode,
         if "ultra" in observations:
             for month in months:
                 entry = base_history.get((canon, month))
-                if entry is None:
+                if entry is None or first_dates.get(canon) is None or first_dates[canon] > month:
                     continue
                 daily, evidence, close_id = entry
                 h = month.replace(day=min(base_date.day, _end(month).day))
@@ -335,6 +349,8 @@ def capture_income_forecast_emission(*, version_id, track_date, generation_mode,
         if split_verified:
             for month in months:
                 closing = closes.get((canon, month))
+                if first_dates.get(canon) is None or first_dates[canon] > month:
+                    continue
                 if closing is None or closing[1].source_business_date_agregadoras != _end(month):
                     continue
                 # Verify the grouped historical close once. Daily coverage
@@ -367,7 +383,7 @@ def capture_income_forecast_emission(*, version_id, track_date, generation_mode,
             sucursal_canon=canon, target_month=track_date.replace(day=1), cutoff_day=track_date.day,
             current_income_mtd=total, first_store_income_date=first_dates.get(canon),
             historical_curve=_preloaded_base_curve(series[canon], track_date.day))
-        mart = SimpleNamespace(**{**row, "track_date": track_date,
+        mart = SimpleNamespace(**{**row, "track_daily_version_id": None, "track_date": track_date,
                                  "source_business_date_ingresos": base_date,
                                  "source_business_date_agregadoras": agg_date})
         corrected = build_branch_income_projection_summary(
@@ -388,7 +404,7 @@ def capture_income_forecast_emission(*, version_id, track_date, generation_mode,
             "candidate": candidate,
         })
     payload, digest = _json_payload({
-        "policy_version": POLICY_VERSION, "version_id": version_id, "track_date": track_date,
+        "policy_version": policy_version, "version_id": version_id, "track_date": track_date,
         "generation_mode": generation_mode, "captured_at_utc": captured,
         "capture_local_date": captured.astimezone(ZoneInfo("America/Tijuana")).date(),
         "origin_kind": (
@@ -403,7 +419,7 @@ def capture_income_forecast_emission(*, version_id, track_date, generation_mode,
     })
     db.session.add(TrackIncomeForecastEmissionORM(
         version_id=version_id, track_date=track_date, captured_at_utc=captured,
-        policy_version=POLICY_VERSION, payload_sha256=digest, payload=payload,
+        policy_version=policy_version, payload_sha256=digest, payload=payload,
     ))
     db.session.flush()
     return {"status": "captured", "branch_count": len(output), "sha256": digest}

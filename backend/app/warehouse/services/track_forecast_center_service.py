@@ -1108,11 +1108,11 @@ def calculate_compact_branch_forecast(
         historical_curve=_preloaded_base_curve(historical_series, base_day),
     )
     projected_close = _decimal(income.get("projected_close"))
-    base_component = income.get("components", {}).get("ultra", {})
     if projected_close is None:
         projection_method = "unavailable"
         projection_method_reason = (income.get("quality_issue") or {}).get("code", "projection_unavailable")
-    elif base_component.get("method") == "historical_base_pace":
+    elif any(component.get("method") in {"historical_base_pace", "remaining_median_3m"}
+             for component in income.get("components", {}).values()):
         projection_method = "branch_historical_calendar_weights"
         projection_method_reason = "sufficient_branch_history"
     else:
@@ -1678,6 +1678,7 @@ def _build_quality(
     summary = aggregate_forecast_center_results(
         results, eligible_branch_count=len(selected_branches)
     )
+    official_3m = getattr(resolved_version, "income_forecast_policy_version", None) == "remaining-median-3m-v1"
     known_goal = summary["goal_month"]
     goal_with_projection, _ = _sum_values(
         result.summary["goal_month"]
@@ -1838,13 +1839,15 @@ def _build_quality(
         },
         "methodology": {
             "projection_formula": "source_aligned_income",
+            "forecast_policy": getattr(resolved_version, "income_forecast_policy_version", None),
             "historical_projection_formula": (
-                "projected_close = ultra_mtd / historical_progress_pct + aggregators_linear"
+                "sum(source_actual + median(last_3_months_remaining))" if official_3m
+                else "projected_close = ultra_mtd / historical_progress_pct + aggregators_linear"
             ),
             "linear_projection_formula": (
                 "projected_close = ultra_linear + aggregators_linear"
             ),
-            "operational_age_threshold_months": 12,
+            "operational_age_threshold_months": 3 if official_3m else 12,
             "projection_method_resolution": {
                 "under_threshold": "linear_mtd_pace",
                 "at_or_above_threshold": (

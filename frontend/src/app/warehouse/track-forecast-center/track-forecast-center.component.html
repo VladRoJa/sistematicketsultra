@@ -5,8 +5,55 @@
       <h1>Centro de Forecast</h1>
       <p>Seguimiento nacional, regional y por sucursal frente a meta y proyección.</p>
     </div>
-    <span *ngIf="accessLabel" class="forecast-center__access">{{ accessLabel }}</span>
+    <div class="forecast-center__header-actions">
+      <button type="button" class="forecast-center__explanation-button" (click)="openForecastExplanation(forecastExplanation)">
+        ¿Cómo se calcula el Forecast?
+      </button>
+      <span *ngIf="accessLabel" class="forecast-center__access">{{ accessLabel }}</span>
+    </div>
   </header>
+
+  <ng-template #forecastExplanation>
+    <h2 mat-dialog-title>¿Cómo se calcula el Forecast?</h2>
+    <mat-dialog-content class="forecast-explanation">
+      <p>Es una estimación de cuánto ingreso podríamos alcanzar al finalizar el mes. No es una meta ni una garantía de cierre.</p>
+      <ng-container *ngIf="usesRemainingMedian; else previousForecast">
+        <h3>1. Partimos de lo que ya ingresó</h3>
+        <p>Calculamos Ultra, Wellhub y TotalPass por separado, con la fecha real de cada reporte.</p>
+        <h3>2. Estimamos lo que falta por ingresar</h3>
+        <p>Revisamos cuánto ingresó después del mismo día en los tres meses completos anteriores. Ordenamos esos tres importes y elegimos el de en medio, para que un mes excepcional no distorsione la estimación.</p>
+        <h3>3. Sumamos el ingreso actual y el esperado</h3>
+        <p>El Forecast de la sucursal es lo que ya ingresó más lo que normalmente ingresa durante los días restantes. Sumamos los resultados de todas las sucursales para obtener la región o el nacional.</p>
+        <h3>Ejemplo sencillo</h3>
+        <p>Si Ultra lleva $100,000 y en los tres meses anteriores ingresó $140,000, $150,000 y $180,000 después del mismo día, usamos $150,000. Su cierre estimado es $250,000. Si Wellhub y TotalPass proyectan $60,000 en conjunto, el Forecast es <strong>$310,000</strong>.</p>
+        <h3>¿Y si una sucursal es nueva?</h3>
+        <p>Cuando una fuente no tiene tres meses completos de historial comprobable, usamos su promedio diario del mes actual. Si sólo podemos comprobar el total de agregadoras, proyectamos ese total una sola vez.</p>
+        <h3>¿Y si las agregadoras se atrasan?</h3>
+        <p>Hasta dos días de retraso utilizamos su propia fecha de reporte. Con un retraso mayor, indicamos que falta información para el cierre completo.</p>
+      </ng-container>
+      <ng-template #previousForecast>
+        <p><strong>Cálculo de una versión anterior del Track.</strong></p>
+        <h3>1. Partimos de lo que ya ingresó</h3>
+        <p>Separamos los ingresos de Ultra de los ingresos de Wellhub y TotalPass. Cada grupo utiliza la fecha de su propio reporte.</p>
+        <h3>2. Estimamos el cierre de Ultra</h3>
+        <p>Si hay suficiente historial, revisamos qué parte del ingreso de ese mismo mes de años anteriores se había recibido al mismo día de corte. Con esa referencia estimamos el cierre. Si el historial no es suficiente, usamos el promedio diario observado.</p>
+        <h3>3. Estimamos las agregadoras</h3>
+        <p>Usamos su promedio diario y su última fecha de reporte del mes. Si tienen un retraso de hasta dos días, se conserva su fecha real de corte; si el retraso es mayor, no se presenta una proyección completa.</p>
+        <h3>4. Sumamos las estimaciones</h3>
+        <p>El cierre de cada sucursal es la suma de Ultra y agregadoras. El resultado regional y nacional es la suma de las sucursales, sin volver a proyectar el total.</p>
+        <h3>Ejemplo sencillo</h3>
+        <p>En un mes de 30 días, si Ultra lleva $100,000 al día 10 y su historial indica que a esa fecha normalmente recibe el 40% del mes, el cierre estimado de Ultra es $250,000. Si las agregadoras llevan $20,000 al día 10, su cierre estimado es $60,000. Al sumarlos, el Forecast es <strong>$310,000</strong>.</p>
+      </ng-template>
+      <h3>¿Qué pasa si faltan datos?</h3>
+      <p>Si no podemos comprobar los importes o fechas necesarios, mostramos que la información no está disponible. Cuando sólo algunas sucursales tienen proyección, mostramos el subtotal disponible, no un cierre total.</p>
+      <h3>¿La meta cambia el Forecast?</h3>
+      <p>No. La meta sirve para comparar el cierre estimado y medir la diferencia. Cambiarla no modifica los ingresos ni la forma de estimar el cierre.</p>
+      <p class="forecast-explanation__note">Al contar con el ingreso completo del último día del mes, se utiliza ese importe. La proyección puede cambiar con nuevos ingresos y reportes; el historial no garantiza que un patrón se repita.</p>
+    </mat-dialog-content>
+    <mat-dialog-actions align="end">
+      <button type="button" class="forecast-center__explanation-button" mat-dialog-close>Cerrar</button>
+    </mat-dialog-actions>
+  </ng-template>
 
   <div *ngIf="loadingCatalogs" class="forecast-center__state">Cargando catálogos…</div>
 

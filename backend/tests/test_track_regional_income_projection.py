@@ -262,3 +262,45 @@ def test_breakdowns_sum_only_complete_published_branch_forecasts():
     assert cohorts["items"][0]["projected_close"] == 300.03
     assert cohorts["items"][1]["projected_close"] is None
     assert cohorts["items"][1]["projected_close_experimental"] is None
+
+
+def test_official_3m_reads_frozen_candidate_and_never_legacy_on_missing_evidence():
+    from types import SimpleNamespace
+    from app.warehouse.services.track_income_forecast_shadow_service import _json_payload
+    from app.warehouse.services.track_income_forecast_policy import OFFICIAL_POLICY_VERSION
+    mart = _source_aligned_mart(track_daily_version_id=5793, source_snapshot_id_ingresos=123)
+    candidate = {"status":"available", "projected_close":"825000.01", "covered_subtotal":"825000.01",
+                 "components":{"ultra":{"method":"remaining_median_3m","actual":"345966","amount":"790000.01",
+                                        "business_date":"2026-12-11","remaining":"444034.01"},
+                               "aggregators":{"method":"linear_mtd_pace","actual":"10219.73","amount":"35000",
+                                              "business_date":"2026-12-10","remaining":"24780.27"}}}
+    payload, digest = _json_payload({"policy_version":OFFICIAL_POLICY_VERSION,
+        "version_id":5793,"track_date":mart.track_date,
+        "branches":[{"sucursal_canon":"INDEPENDENCIA","base":mart.ingreso_real_base_mtd,
+        "aggregators":mart.ingreso_real_agregadora_mtd,"total":Decimal("356185.73"),
+        "base_date":mart.source_business_date_ingresos,"aggregators_date":mart.source_business_date_agregadoras,
+        "base_snapshot_id":123,"candidate":candidate,
+        "corrected_reference":{"method":"source_aligned_income","projected_close":"999999"}}]})
+    record=SimpleNamespace(track_date=mart.track_date,payload=payload,payload_sha256=digest,
+                           policy_version=OFFICIAL_POLICY_VERSION)
+    with patch.object(service,"has_app_context",return_value=True), \
+         patch.object(service,"_version_uses_3m",return_value=True), \
+         patch.object(service,"_get_recorded_income_emission",return_value=record), \
+         patch.object(service,"_build_historical_curve") as curve:
+        result=_source_aligned_summary(mart)
+        assert result["projected_close"]=="825000.01"
+        assert result["forecast_policy"]==OFFICIAL_POLICY_VERSION
+        assert result["components"]["ultra"]["actual_mtd"]=="345966"
+        assert result["components"]["ultra"]["source_business_date"]=="2026-12-11"
+        with patch.object(service,"_get_recorded_income_emission",return_value=None), \
+             patch.object(service,"_get_income_forecast_origin",return_value=5793):
+            missing=_source_aligned_summary(mart)
+            assert missing["projected_close"] is None
+            assert missing["calculation_basis"]=="missing_version_evidence"
+        mart.track_daily_version_id=5794
+        with patch.object(service,"_get_recorded_income_emission",side_effect=lambda v:record if v==5793 else None), \
+             patch.object(service,"_get_income_forecast_origin",return_value=5793):
+            copied=_source_aligned_summary(mart)
+            assert copied["projected_close"]=="825000.01"
+            assert copied["calculation_basis"]=="recorded_target_copy"
+        curve.assert_not_called()

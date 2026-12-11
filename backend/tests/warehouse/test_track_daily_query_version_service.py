@@ -38,6 +38,8 @@ def isolated_app():
                     replaces_version_id INTEGER NULL,
                     base_version_id INTEGER NULL,
                     income_forecast_origin_version_id INTEGER NULL,
+                    income_forecast_policy_version TEXT NULL,
+                    income_forecast_published_at_utc DATETIME NULL,
                     requested_by TEXT NULL,
                     trigger_source TEXT NOT NULL,
                     retry_count INTEGER NOT NULL DEFAULT 0,

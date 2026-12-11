@@ -60,16 +60,17 @@ export class TrackForecastCenterMethodologyComponent implements OnChanges {
       { label: 'Snapshot canónico', value: quality.cutoff.canonical_snapshot_id === null ? 'No disponible' : String(quality.cutoff.canonical_snapshot_id) },
     ];
     const ageThreshold = quality.methodology.operational_age_threshold_months;
+    const usesRemainingMedian = quality.methodology.forecast_policy === 'remaining-median-3m-v1';
 
     this.methodologyItems = [
       { label: 'Agregación', value: this.translate(quality.methodology.aggregate_method) },
       {
         label: 'Selección de método',
-        value: `Menos de ${ageThreshold} meses operando: Proyección lineal · ${ageThreshold} meses o más: Proyección histórica.`,
+        value: usesRemainingMedian ? 'Tres meses completos de historial por fuente; si faltan, respaldo lineal.' : `Menos de ${ageThreshold} meses operando: Proyección lineal · ${ageThreshold} meses o más: Proyección histórica.`,
       },
       {
         label: 'Fórmula histórica',
-        value: 'Ultra acumulado / avance histórico + agregadoras proyectadas a su propio corte.',
+        value: usesRemainingMedian ? 'Ingreso acumulado más el restante t?pico de los últimos tres meses completos, por fuente.' : 'Ultra acumulado / avance histórico + agregadoras proyectadas a su propio corte.',
       },
       {
         label: 'Fórmula lineal',

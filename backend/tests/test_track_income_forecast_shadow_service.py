@@ -43,7 +43,7 @@ def test_future_or_rejected_provider_snapshot_not_verified():
         assert observed is None
 
 
-def test_provider_history_requires_full_daily_coverage():
+def test_provider_history_requires_exact_dates_and_start_evidence():
     month=date(2026,11,1)
     snapshots={month.replace(day=d):snap(d,month.replace(day=d)) for d in range(1,31)}
     amounts={(d,"A"):D(d*10) for d in range(1,31)}
@@ -51,7 +51,13 @@ def test_provider_history_requires_full_daily_coverage():
     assert entry[0].amount==D("100")
     assert entry[0].close==D("300")
     assert len(entry[1]["coverage_snapshot_ids"])==30
-    del amounts[(4,"A")]
+    # Missing global report on an unrelated day does not invalidate cumulative evidence.
+    del snapshots[month.replace(day=4)]
+    assert s._provider_history(({},snapshots,amounts),"A",month,10,CAPTURED) is not None
+    del amounts[(10,"A")]
+    assert s._provider_history(({},snapshots,amounts),"A",month,10,CAPTURED) is None
+    amounts[(10,"A")]=D("100")
+    del amounts[(1,"A")]
     assert s._provider_history(({},snapshots,amounts),"A",month,10,CAPTURED) is None
 
 
@@ -110,7 +116,7 @@ def test_capture_three_source_candidate_and_persisted_comparators(monkeypatch, m
                         lambda **kwargs:{"projected_close":"444","status":"available"})
     result=s.capture_income_forecast_emission(version_id=99,track_date=CUT,
         generation_mode="manual_preview",rows=rows,
-        roster={"sealed":True,"expected_branch_count":1,"roster_sha256":"a"*64})
+        roster={"sealed":True,"expected_branch_count":1,"roster_sha256":"a"*64}, official=True)
     assert result["status"]=="captured"
     record=session.add.call_args.args[0]
     branch=record.payload["branches"][0]
@@ -121,6 +127,8 @@ def test_capture_three_source_candidate_and_persisted_comparators(monkeypatch, m
     assert D(branch["candidate"]["projected_close"]) == (D("391") if missing_totalpass_day else D("390"))
     assert components["ultra"]["method"] == components["wellhub"]["method"] == "remaining_median_3m"
     assert components["totalpass"]["method"] == ("linear_mtd_pace" if missing_totalpass_day else "remaining_median_3m")
+    assert record.policy_version == s.OFFICIAL_POLICY_VERSION
+    assert record.payload["policy_version"] == s.OFFICIAL_POLICY_VERSION
     assert record.payload["financial_close_verified"] is False
     assert record.payload["reference_kind"]=="calculated_at_mart_build_not_archived_publication"
     assert s._json_payload(record.payload)[1]==record.payload_sha256

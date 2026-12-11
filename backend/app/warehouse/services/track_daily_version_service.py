@@ -716,6 +716,9 @@ def promote_track_canonical_close(
 
     request_version.is_current = True
     request_version.status = "success"
+    if (request_version.income_forecast_policy_version
+            and request_version.income_forecast_published_at_utc is None):
+        request_version.income_forecast_published_at_utc = now_utc
     request_version.generated_at_utc = (
         _ensure_optional_datetime_utc(
             generated_at_utc,
@@ -776,6 +779,9 @@ def mark_track_daily_version_success(
     now_utc = _now_utc()
 
     version.status = "success"
+    if (version.income_forecast_policy_version
+            and version.income_forecast_published_at_utc is None):
+        version.income_forecast_published_at_utc = now_utc
     version.generated_at_utc = (
         _ensure_optional_datetime_utc(
             generated_at_utc,

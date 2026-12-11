@@ -69,6 +69,7 @@ jobs:
         run: |
           python -m pytest -q --tb=short -o addopts= \
             tests/test_track_income_forecast_policy.py \
+            tests/test_track_income_forecast_evaluation_service.py \
             tests/test_track_income_forecast_shadow_service.py \
             tests/test_track_income_forecast_migration.py \
             tests/test_track_regional_income_projection.py \

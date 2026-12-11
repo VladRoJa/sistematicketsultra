@@ -135,3 +135,60 @@
     grid-template-columns: 1fr;
   }
 }
+
+.forecast-center__header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.forecast-center__explanation-button {
+  border: 1px solid #a94a0c;
+  background: #fff;
+  color: #98420c;
+  border-radius: 4px;
+  padding: 8px 12px;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.forecast-center__explanation-button:hover {
+  background: #fff3e8;
+}
+
+.forecast-center__explanation-button:focus-visible {
+  outline: 2px solid #a94a0c;
+  outline-offset: 2px;
+}
+
+.forecast-explanation {
+  color: #172033;
+  line-height: 1.5;
+}
+
+.forecast-explanation h3 {
+  margin: 14px 0 4px;
+  font-size: 0.98rem;
+  font-weight: 700;
+}
+
+.forecast-explanation p {
+  margin: 0 0 10px;
+  font-size: 0.9rem;
+}
+
+.forecast-explanation__note {
+  border-top: 1px solid #d8dde7;
+  padding-top: 12px;
+  color: #5d6678;
+}
+
+@media (max-width: 700px) {
+  .forecast-center__header-actions {
+    justify-content: flex-start;
+  }
+}

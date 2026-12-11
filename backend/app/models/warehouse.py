@@ -1769,6 +1769,11 @@ class TrackDailyVersionORM(db.Model):
         nullable=True,
     )
 
+    # A version records the approved calculation policy before its capture.
+    income_forecast_policy_version = db.Column(db.String(64), nullable=True)
+    # Timestamp of the successful publication transition, not a consultation.
+    income_forecast_published_at_utc = db.Column(db.DateTime(timezone=True), nullable=True)
+
     # Set only by target-only republication. Preserve the exact original
     # income evidence even if replaced preview mart rows are retired.
     income_forecast_origin_version_id = db.Column(

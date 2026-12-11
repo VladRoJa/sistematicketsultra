@@ -13,6 +13,7 @@ from typing import Mapping
 ZERO = Decimal("0")
 CENT = Decimal("0.01")
 MAX_PROVIDER_LAG = 2
+OFFICIAL_POLICY_VERSION = "remaining-median-3m-v1"
 SOURCES = ("ultra", "wellhub", "totalpass")
 
 

@@ -2654,7 +2654,9 @@ def _build_info_sheet(
         [
             "Ingresos",
             "Por sucursal",
-            "<12 meses: lineal MTD; >=12 meses: avance histórico propio",
+            ("Ingreso acumulado + restante típico de los últimos 3 meses por fuente; respaldo lineal"
+             if getattr(resolved_version, "income_forecast_policy_version", None) == "remaining-median-3m-v1"
+             else "<12 meses: lineal MTD; >=12 meses: avance histórico propio"),
             "Tabla de ingresos por sucursal",
         ],
         [
@@ -2766,7 +2768,7 @@ def _build_info_sheet(
             _serialize_cell_value(
                 item.get("first_store_income_date")
             ),
-            income_projection.get("method"),
+            income_projection.get("forecast_policy") or income_projection.get("method"),
             income_projection.get("status"),
             _to_number(_to_decimal(income_metric.get("actual_mtd"))),
             _to_number(progress_ratio),

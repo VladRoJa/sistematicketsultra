@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from calendar import monthrange
+import os
+import json
 import logging
 from typing import Any
 
@@ -85,6 +88,25 @@ def _reconcile_contact_center_purchases_best_effort(
             "after Track canonical close snapshot_id=%s",
             snapshot_id,
         )
+
+
+def _evaluate_month_end_forecast_best_effort(*, track_date, version_id):
+    if (track_date.day != monthrange(track_date.year, track_date.month)[1]
+            or os.getenv("TRACK_INCOME_FORECAST_3M_ENABLED", "").strip().lower()
+               not in {"1", "true", "yes", "on"}):
+        return None
+    try:
+        from app.warehouse.services.track_income_forecast_evaluation_service import (
+            evaluate_monthly_income_forecast,
+        )
+        report = evaluate_monthly_income_forecast(close_version_id=version_id)
+        logger.info("Track monthly income forecast evaluation: %s",
+                    json.dumps(report, ensure_ascii=False, sort_keys=True))
+        return report
+    except Exception:
+        db.session.rollback()
+        logger.exception("Track monthly income forecast evaluation failed after close version=%s", version_id)
+        return {"status": "failed", "close_version_id": version_id}
 
 
 def _ensure_date(value: Any, *, field_name: str) -> date:
@@ -725,6 +747,9 @@ def run_requested_track_canonical_close(
         _reconcile_contact_center_purchases_best_effort(
             snapshot_id=venta_total_snapshot_id,
         )
+        forecast_evaluation = _evaluate_month_end_forecast_best_effort(
+            track_date=track_date, version_id=promoted_version.id,
+        )
 
         return {
             "status": "completed",
@@ -739,6 +764,7 @@ def run_requested_track_canonical_close(
             },
             "requested_by": requested_by_value,
             "trigger_source": trigger_source_value,
+            "income_forecast_evaluation": forecast_evaluation,
             "venta_total_job_result": venta_total_job_result,
             "venta_total_snapshot_id": venta_total_snapshot_id,
             "venta_total_warehouse_upload_id": (
@@ -880,7 +906,12 @@ def run_track_agregadoras_integration_for_date(
             auto_commit=True,
         )
 
+        forecast_evaluation = _evaluate_month_end_forecast_best_effort(
+            track_date=track_date, version_id=cierre_version.id,
+        )
+
         return {
+            "income_forecast_evaluation": forecast_evaluation,
             "status": "completed",
             "track_date": track_date.isoformat(),
             "generation_mode": "official_closed_day",

@@ -33,7 +33,18 @@ def test_forecast_emission_migration_and_guard():
             with Operations.context(MigrationContext.configure(conn)):
                 migration.upgrade()
             columns = {column["name"] for column in sa.inspect(conn).get_columns("track_daily_versions")}
-            assert "income_forecast_origin_version_id" in columns
+            assert {"income_forecast_origin_version_id", "income_forecast_policy_version",
+                    "income_forecast_published_at_utc"} <= columns
+            conn.exec_driver_sql("UPDATE track_daily_versions SET income_forecast_policy_version='remaining-median-3m-v1' WHERE id=1")
+            with pytest.raises(DBAPIError), conn.begin_nested():
+                conn.exec_driver_sql("UPDATE track_daily_versions SET income_forecast_published_at_utc=now() WHERE id=1")
+            conn.exec_driver_sql("UPDATE track_daily_versions SET status='success',income_forecast_published_at_utc=now() WHERE id=1")
+            for assignment in ("income_forecast_policy_version=NULL", "income_forecast_published_at_utc=NULL"):
+                with pytest.raises(DBAPIError), conn.begin_nested():
+                    conn.exec_driver_sql("UPDATE track_daily_versions SET "+assignment+" WHERE id=1")
+            # Use an independent running version for the emission guard below.
+            conn.exec_driver_sql("INSERT INTO track_daily_versions(id,track_date,status) VALUES (4,'2026-12-11','running')")
+            conn.exec_driver_sql("INSERT INTO track_version_roster_snapshots VALUES (4,now())")
             conn.exec_driver_sql("UPDATE track_daily_versions SET income_forecast_origin_version_id=1 WHERE id=3")
             with pytest.raises(DBAPIError), conn.begin_nested():
                 conn.exec_driver_sql("UPDATE track_daily_versions SET income_forecast_origin_version_id=99 WHERE id=3")
@@ -42,10 +53,10 @@ def test_forecast_emission_migration_and_guard():
                     INSERT INTO track_income_forecast_emissions
                     VALUES (:id,CAST(:day AS date),now(),'test',repeat('a',64),'{}')
                 """), {"id":version_id,"day":day})
-            insert(1)
+            insert(4)
             for action in (
-                lambda:insert(2), lambda:insert(3), lambda:insert(1),
-                lambda:insert(1,"2026-12-12"),
+                lambda:insert(2), lambda:insert(3), lambda:insert(4),
+                lambda:insert(4,"2026-12-12"),
                 lambda:conn.exec_driver_sql("UPDATE track_income_forecast_emissions SET policy_version='changed'"),
                 lambda:conn.exec_driver_sql("DELETE FROM track_income_forecast_emissions"),
             ):

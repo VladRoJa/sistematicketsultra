@@ -19,7 +19,9 @@ from app.models.warehouse import (
     TrackSourceDomiciliadosEfectivosDailyORM,
     TrackSourceTiendaDailyORM,
     TrackDailyMartORM,
+    TrackDailyVersionORM,
 )
+from app.warehouse.services.track_income_forecast_policy import OFFICIAL_POLICY_VERSION
 from app.warehouse.services.track_version_roster_capture_service import (
     capture_roster_for_version,
 )
@@ -505,9 +507,16 @@ def refresh_track_daily_mart_for_date(
                 mart_rows=rows,
                 generation_mode=normalized_generation_mode,
             )
-            # Disabled by default. Failure of experimental evidence must not
-            # prevent publication of the operational mart or invalidate its roster.
-            if os.getenv("TRACK_INCOME_FORECAST_SHADOW_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}:
+            # Explicit rollout control; only new version builds adopt 3M.
+            enabled = {"1", "true", "yes", "on"}
+            official = os.getenv("TRACK_INCOME_FORECAST_3M_ENABLED", "").strip().lower() in enabled
+            if official:
+                version = db.session.get(TrackDailyVersionORM, track_daily_version_id)
+                version.income_forecast_policy_version = OFFICIAL_POLICY_VERSION
+                db.session.flush()
+            # Capture both references even when 3M becomes the published policy.
+            # A failed capture leaves the forecast unavailable, not a silent fallback.
+            if official or os.getenv("TRACK_INCOME_FORECAST_SHADOW_ENABLED", "").strip().lower() in enabled:
                 try:
                     from app.warehouse.services.track_income_forecast_shadow_service import capture_income_forecast_emission
                     with db.session.begin_nested():
@@ -517,9 +526,10 @@ def refresh_track_daily_mart_for_date(
                             generation_mode=normalized_generation_mode,
                             rows=rows,
                             roster=roster_capture,
+                            official=official,
                         )
                 except Exception:
-                    logger.exception("Track income shadow capture failed for version %s", track_daily_version_id)
+                    logger.exception("Track income forecast capture failed for version %s", track_daily_version_id)
                     forecast_capture = {"status": "failed"}
 
         db.session.commit()
