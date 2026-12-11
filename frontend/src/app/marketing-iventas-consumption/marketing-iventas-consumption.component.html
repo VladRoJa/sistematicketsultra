@@ -1,0 +1,68 @@
+<section class="consumption">
+  <header class="page-heading">
+    <div><h1>Consumo y gastos iVentas</h1><p>WhatsApp | Costos reportados por cuenta y envios de Suite Ultra</p></div>
+    <div class="filters">
+      <label>Desde<input type="date" [(ngModel)]="from" min="2026-09-01" [max]="today"></label>
+      <label>Hasta<input type="date" [(ngModel)]="to" min="2026-09-01" [max]="today"></label>
+      <button type="button" class="secondary" (click)="previousMonth()">Mes anterior</button>
+      <button type="button" (click)="load()">Consultar</button>
+    </div>
+  </header>
+  <p class="note">Periodos en hora CDMX. Los costos del proveedor no equivalen a la atribucion de costos por campana.</p>
+  <p *ngIf="busy" role="status">Cargando consumo...</p>
+  <p *ngIf="error" class="warning" role="alert">{{error}}</p>
+  <ng-container *ngIf="report as r">
+    <h2>Consumo general | iVentas</h2>
+    <p class="warning" *ngIf="!r.provider">No hay una captura de costos para este periodo. No equivale a gasto cero.</p>
+    <ng-container *ngIf="r.provider as p">
+      <p class="warning" *ngIf="!p.complete">Respuesta parcial o con mensajes sin precio. Los importes mostrados no son un total definitivo.</p>
+      <p class="note">Captura: {{p.data_as_of | date:'dd/MM/yyyy HH:mm':'UTC'}} UTC <span *ngIf="p.period.includesToday"> | Dia abierto</span></p>
+      <div class="kpis">
+        <div><span>Total reportado con IVA</span><strong>{{p.reported_consumption.total_usd | currency:'USD':'symbol':'1.2-2'}} USD</strong></div>
+        <div><span>Subtotal</span><strong>{{p.reported_consumption.subtotal_usd | currency:'USD':'symbol':'1.2-2'}}</strong></div>
+        <div><span>IVA</span><strong>{{p.reported_consumption.iva_usd | currency:'USD':'symbol':'1.2-2'}}</strong></div>
+        <div><span>Mensajes cobrados</span><strong>{{p.reported_consumption.billable_quantity | number}}</strong></div>
+        <div><span>Mensajes gratuitos</span><strong>{{p.reported_consumption.free_quantity | number}}</strong></div>
+      </div>
+      <div class="table-wrap"><table>
+        <caption>Consumo por categoria (USD antes de IVA)</caption>
+        <thead><tr><th>Categoria</th><th>Cobrados</th><th>Gratuitos</th><th>Costo USD</th></tr></thead>
+        <tbody><tr *ngFor="let c of p.reported_consumption.categories"><th scope="row">{{categoryName(c.category)}}</th><td>{{c.billable_quantity | number}}</td><td>{{c.free_quantity | number}}</td><td>{{c.cost_usd | currency:'USD':'symbol':'1.2-2'}}</td></tr></tbody>
+      </table></div>
+      <details><summary>Desglose por cuenta emisora ({{p.branches.length}})</summary>
+        <div class="table-wrap"><table><thead><tr><th>Cuenta</th><th>Estado</th><th>Cobrados</th><th>Total USD con IVA</th></tr></thead>
+        <tbody><tr *ngFor="let b of p.branches"><th scope="row">{{b.label}}</th><td>{{b.status}}</td><td>{{b.consumption ? (b.consumption.billable_quantity | number) : '?'}}</td><td>{{b.consumption ? (b.consumption.total_usd | currency:'USD':'symbol':'1.2-2') : '?'}}</td></tr></tbody></table></div>
+      </details>
+    </ng-container>
+    <h2>Envios desde Suite Ultra</h2>
+    <p class="note">Cohorte por fecha de envio; ultimo estado disponible por lote. No mide fecha de cobro.</p>
+    <div class="kpis">
+      <div><span>Destinatarios</span><strong>{{r.suite.totals.recipients | number}}</strong></div>
+      <div><span>Recibidos</span><strong>{{r.suite.totals.received | number}}</strong></div>
+      <div><span>Vistos</span><strong>{{r.suite.totals.viewed | number}}</strong></div>
+      <div><span>Fallidos</span><strong>{{r.suite.totals.failed | number}}</strong></div>
+      <div><span>Enviados pendientes</span><strong>{{r.suite.totals.sent_pending | number}}</strong></div>
+      <div><span>Sin estado</span><strong>{{r.suite.totals.without_status | number}}</strong></div>
+    </div>
+    <p class="warning" *ngIf="!r.suite.totals.complete">Cobertura de estadisticas: {{r.suite.totals.lots_with_stats | number}} de {{r.suite.totals.lots | number}} lotes; {{r.suite.totals.without_status | number}} destinatarios sin estado.</p>
+    <p class="warning" *ngIf="r.suite.totals.lots === 0">No hay lotes Campaign V2 registrados para este periodo. No equivale a ausencia de envios historicos.</p>
+    <p class="note">Costo de referencia: escenario en USD antes de IVA, suponiendo destino Mexico y todos los recibidos estimados cobrables, segun categoria solicitada con aprobacion previa. Marketing y Marketing Lite se muestran como rango. No es un costo facturado ni cubre los mensajes sin evidencia.</p>
+    <p class="note" *ngIf="r.suite.inventory as i">Inventario observado: {{i.observed_at | date:'dd/MM/yyyy HH:mm':'UTC'}} UTC | {{i.branch_count}} sucursales | {{i.template_pairs | number}} registros. La referencia actual usa la categoria de hoy de plantillas aprobadas creadas antes del envio; no confirma la categoria historica ni el cobro.</p>
+    <p class="note" *ngIf="r.suite.inventory">Diferencias entre categoria solicitada y observada actualmente: {{r.suite.totals.category_disagreement_received | number}} recibidos.</p>
+    <div class="switches" role="group" aria-label="Desglose de envios"><button type="button" *ngFor="let d of dimensions" [class.active]="dimension === d.key" [attr.aria-pressed]="dimension === d.key" (click)="dimension = d.key">{{d.label}}</button></div>
+    <div class="table-wrap"><table>
+      <caption>Envios por dimension seleccionada</caption>
+      <thead><tr><th>Concepto</th><th>Destinatarios</th><th>Recibidos</th><th>Vistos</th><th>Pendientes</th><th>Fallidos</th><th>Sin estado</th><th>Recibidos estimados</th><th>Sin estimar</th><th>Referencia previa USD</th><th>Recibidos estimados (actual)</th><th>Referencia actual USD</th></tr></thead>
+      <tbody><tr *ngFor="let row of rows"><th scope="row">{{rowName(row.key)}}</th><td>{{row.recipients | number}}</td><td>{{row.received | number}}</td><td>{{row.viewed | number}}</td><td>{{row.sent_pending | number}}</td><td>{{row.failed | number}}</td><td>{{row.without_status | number}}</td><td>{{row.cost_scenario?.estimated_received ?? 0 | number}}</td><td>{{row.cost_scenario?.unestimated_received ?? row.received | number}}</td><td *ngIf="row.cost_scenario?.low_usd != null; else noEstimate">{{row.cost_scenario?.low_usd | currency:'USD':'symbol':'1.2-2'}}<span *ngIf="row.cost_scenario?.low_usd !== row.cost_scenario?.high_usd"> - {{row.cost_scenario?.high_usd | currency:'USD':'symbol':'1.2-2'}}</span></td><ng-template #noEstimate><td>Pendiente</td></ng-template><td>{{row.observed_cost_scenario?.estimated_received ?? 0 | number}}</td><td *ngIf="row.observed_cost_scenario?.low_usd != null; else noCurrentEstimate">{{row.observed_cost_scenario?.low_usd | currency:'USD':'symbol':'1.2-2'}}<span *ngIf="row.observed_cost_scenario?.low_usd !== row.observed_cost_scenario?.high_usd"> - {{row.observed_cost_scenario?.high_usd | currency:'USD':'symbol':'1.2-2'}}</span></td><ng-template #noCurrentEstimate><td>Pendiente</td></ng-template></tr></tbody>
+    </table></div>
+    <ng-container *ngIf="r.comparison as c">
+      <h2>Comparacion de volumen</h2>
+      <div class="kpis">
+        <div><span>Plantillas cobradas por iVentas</span><strong>{{c.provider_billable_templates | number}}</strong></div>
+        <div><span>Recibidos de Suite Ultra</span><strong>{{c.suite_received | number}}</strong></div>
+        <div><span>Diferencia observada</span><strong>{{c.difference === null ? 'No disponible' : (c.difference | number)}}</strong></div>
+      </div>
+      <p class="note">No es una atribucion de gasto: los periodos de envio y cobro pueden diferir, y el proveedor incluye otros envios. La categoria efectiva por plantilla sigue pendiente.</p>
+    </ng-container>
+  </ng-container>
+</section>

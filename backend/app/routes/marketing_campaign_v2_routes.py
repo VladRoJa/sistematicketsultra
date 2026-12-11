@@ -1019,6 +1019,43 @@ def get_campaign_v2_performance_endpoint():
         return _error("No fue posible calcular el desempeño de campañas.", 500)
 
 
+@marketing_campaign_v2_bp.get("/iventas-consumption")
+@jwt_required()
+def get_iventas_consumption_endpoint():
+    from datetime import date
+    from app.integrations.iventas.costs_client import validate_period
+    from app.services.marketing_iventas_consumption_query import read_dispatch_cohort
+    from app.services.marketing_iventas_consumption_snapshot import read_latest_observation
+    from app.services.marketing_iventas_inventory_snapshot import read_latest_inventory
+    from app.services.marketing_iventas_consumption_service import compare_dispatch_cohort, attach_cost_estimates
+    try:
+        user, access = _resolve_campaign_v2_request()
+        _require_campaign_v2_global_management(access)
+        if str(user.username or "").strip().upper() != "ADMICORP":
+            raise MarketingAuthorizationError("Consumo iVentas: acceso piloto restringido.")
+        _validate_query_args({"from", "to"})
+        if any(len(request.args.getlist(key)) != 1 for key in ("from", "to")):
+            return _error("Se requieren dos fechas.", 400)
+        start = date.fromisoformat(request.args["from"])
+        end = date.fromisoformat(request.args["to"])
+        validate_period(start, end)
+    except MarketingAuthorizationError as exc:
+        return _error(str(exc), 403)
+    except (ValueError, MarketingCampaignV2RouteValidationError):
+        return _error("Periodo de consumo invalido.", 400)
+    try:
+        provider = read_latest_observation(db.session, start, end)
+        inventory = read_latest_inventory(db.session)
+        cohort = attach_cost_estimates(read_dispatch_cohort(db.session, start, end, inventory=inventory), provider)
+        if cohort["stats_as_of"] is not None:
+            cohort["stats_as_of"] = cohort["stats_as_of"].isoformat()
+        comparison = compare_dispatch_cohort(provider, cohort["totals"]) if provider else None
+        return jsonify({"provider": provider, "suite": cohort, "comparison": comparison}), 200
+    except Exception:
+        current_app.logger.exception("iVentas consumption report failed")
+        return _error("No fue posible consultar consumo iVentas.", 500)
+
+
 @marketing_campaign_v2_bp.get("/campaigns-v2/reporting")
 @jwt_required()
 def get_campaign_v2_reporting_endpoint():
