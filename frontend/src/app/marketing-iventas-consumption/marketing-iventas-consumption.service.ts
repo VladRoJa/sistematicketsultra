@@ -29,7 +29,13 @@ export interface CohortTotals {
   recipients_without_stats: number; count_conflict_lots: number; complete: boolean;
 }
 export interface CohortRow extends CohortTotals { key: string; }
+export interface FixReference {
+  source: 'Banxico'; series: 'SF43718'; method: 'FIX_PERIOD_MEAN' | 'FIX_LAST_AVAILABLE';
+  rate: string; quote_count: number; first_quote: string; last_quote: string;
+  from: string; to: string; observed_at: string;
+}
 export interface MonthlyConsumption {
+  fx?: FixReference | null;
   from: string; to: string; data_as_of: string; complete: boolean; closed: boolean; includes_today: boolean;
   total_usd: string; subtotal_usd: string; iva_usd: string; billable_quantity: number; free_quantity: number;
 }
@@ -38,6 +44,7 @@ export interface ConsumptionHistory {
   previous_period: { from: string; to: string } | null; comparable: boolean; selected: MonthlyConsumption | null;
 }
 export interface ConsumptionReport {
+  fx?: FixReference | null;
   history?: ConsumptionHistory;
   provider: ProviderConsumption | null;
   suite: { inventory?: { observed_at: string; branch_count: number; template_pairs: number } | null; totals: CohortTotals; stats_as_of: string | null; dimensions: Record<string, CohortRow[]> };

@@ -2,6 +2,7 @@
   <header class="page-heading">
     <div><p class="eyebrow">MARKETING · INTELIGENCIA DE NEGOCIO</p><h1>Consumo y gastos iVentas</h1><p class="note">WhatsApp · Control de gasto y automatizaciones</p></div>
     <div class="filters">
+      <div class="switches currency-switch" role="group" aria-label="Moneda"><button type="button" [class.active]="currency === 'MXN'" [attr.aria-pressed]="currency === 'MXN'" (click)="setCurrency('MXN')">MXN</button><button type="button" [class.active]="currency === 'USD'" [attr.aria-pressed]="currency === 'USD'" (click)="setCurrency('USD')">USD</button></div>
       <div class="switches"><button type="button" class="secondary" (click)="currentMonth()">Mes actual</button><button type="button" class="secondary" (click)="previousMonth()">Mes anterior</button></div>
       <label>Desde<input type="date" [(ngModel)]="from" min="2026-09-01" [max]="today"></label>
       <label>Hasta<input type="date" [(ngModel)]="to" min="2026-09-01" [max]="today"></label>
@@ -13,12 +14,14 @@
   <ng-container *ngIf="report as r">
     <div class="status-line"><span>Periodo consultado: <strong>{{selectedFrom}} — {{selectedTo}}</strong> · CDMX</span>
       <span *ngIf="r.provider as p">Captura {{p.data_as_of | date:'dd/MM/yyyy HH:mm':'UTC'}} UTC · {{p.complete ? (p.period.includesToday ? 'Día abierto' : 'Captura disponible') : 'Respuesta incompleta'}}</span></div>
+    <p class="note fx-note" *ngIf="currency === 'MXN' && r.fx as f">Referencia MXN: 1 USD = {{f.rate | number:'1.4-8'}} MXN (Banxico FIX {{f.method === 'FIX_PERIOD_MEAN' ? 'promedio del periodo' : 'ultimo disponible'}}; {{f.quote_count}} cotizaciones, {{f.first_quote}} a {{f.last_quote}}). No es tipo de cambio de factura.</p>
+    <p class="warning" *ngIf="currency === 'MXN' && !r.fx">FIX del periodo pendiente. Importes en MXN no disponibles; cambia a USD para consultar los valores originales.</p>
     <p class="warning" *ngIf="!r.provider">No hay captura para este rango exacto; no equivale a gasto cero. <button *ngIf="latestCurrent as p" type="button" class="secondary" (click)="selectPeriod(p)">Ver Último corte disponible · {{p.to}}</button></p>
     <ng-container *ngIf="r.provider as p">
       <p class="warning" *ngIf="!p.complete">Respuesta parcial o mensajes sin precio: los importes no son definitivos.</p>
       <div class="kpis executive">
-        <div class="primary"><span>Consumo iVentas · con IVA</span><strong>{{p.reported_consumption.total_usd | currency:'USD':'symbol':'1.2-2'}} <small>USD</small></strong><span *ngIf="change as c" [class.up]="c.absolute > 0" [class.down]="c.absolute < 0">{{c.absolute > 0 ? '+' : ''}}{{c.absolute | currency:'USD'}} <ng-container *ngIf="c.percent !== null">({{c.percent | number:'1.1-1'}}%)</ng-container> vs periodo comparable</span><span *ngIf="!change">Sin comparativo equivalente disponible</span></div>
-        <div><span>Subtotal</span><strong>{{p.reported_consumption.subtotal_usd | currency:'USD'}}</strong><small>IVA {{p.reported_consumption.iva_usd | currency:'USD'}}</small></div>
+        <div class="primary"><span>Consumo iVentas · con IVA</span><strong>{{money(p.reported_consumption.total_usd)}} <small>{{currency}}</small></strong><span *ngIf="change as c" [class.up]="c.absolute > 0" [class.down]="c.absolute < 0">{{c.absolute > 0 ? '+' : ''}}{{formatConverted(c.absolute)}} <ng-container *ngIf="c.percent !== null">({{c.percent | number:'1.1-1'}}%)</ng-container> vs periodo comparable</span><span *ngIf="!change">Sin comparativo equivalente disponible</span></div>
+        <div><span>Subtotal</span><strong>{{money(p.reported_consumption.subtotal_usd)}}</strong><small>IVA {{money(p.reported_consumption.iva_usd)}}</small></div>
         <div><span>Mensajes cobrados</span><strong>{{p.reported_consumption.billable_quantity | number}}</strong><small>Facturación del proveedor</small></div>
         <div><span>Mensajes gratuitos</span><strong>{{p.reported_consumption.free_quantity | number}}</strong><small>Sin cobro del proveedor</small></div>
         <div><span>Recibidos Suite Ultra</span><strong>{{r.suite.totals.received | number}}</strong><small>Cobertura estimable: {{coverage === null ? 'N/D' : (coverage | number:'1.1-1') + '%'}}</small></div>
@@ -32,13 +35,14 @@
         <div *ngIf="trendPeriods.length; else noHistory" echarts [options]="trendOption" (chartClick)="onTrendClick($event)" class="trend-chart" aria-label="Evolución de consumo"></div>
         <ng-template #noHistory><p class="empty">No hay cortes mensuales disponibles.</p></ng-template>
         <div class="month-strip"><button class="month" type="button" *ngFor="let period of trendPeriods" [class.selected]="selectedFrom === period.from && selectedTo === period.to" (click)="selectPeriod(period)"><strong>{{monthName(period)}}</strong><span>{{periodState(period)}}</span></button></div>
+        <p *ngIf="missingTrendRates && (metric === 'total_usd' || metric === 'subtotal_usd')" class="note">Los meses sin FIX no muestran barra monetaria; no equivalen a cero.</p>
         <p class="note legend"><i class="closed-dot"></i> Cerrado <i class="partial-dot"></i> Parcial o incompleto · selecciona un mes para consultar su corte.</p>
       </article>
       <article class="panel category-panel">
         <div class="panel-heading"><div><h2>Distribución del gasto</h2><p class="note">Costo por categoría · antes de IVA</p></div></div>
         <ng-container *ngIf="r.provider; else noCategories">
-          <div echarts [options]="categoryOption" class="category-chart"></div>
-          <div class="category-list"><div *ngFor="let c of categoryRows; let i = index"><span class="dot" [style.background]="categories[i % categories.length]"></span><span>{{categoryName(c.category)}}</span><strong>{{c.cost_usd | currency:'USD'}}</strong><span class="share">{{categoryShare(c.cost_usd) | number:'1.1-1'}}%</span></div></div>
+          <div *ngIf="hasCurrencyRate" echarts [options]="categoryOption" class="category-chart"></div>
+          <div class="category-list"><div *ngFor="let c of categoryRows; let i = index"><span class="dot" [style.background]="categories[i % categories.length]"></span><span>{{categoryName(c.category)}}</span><strong>{{money(c.cost_usd)}}</strong><span class="share">{{categoryShare(c.cost_usd) | number:'1.1-1'}}%</span></div></div>
         </ng-container>
         <ng-template #noCategories><p class="empty">Sin captura del proveedor.</p></ng-template>
       </article>
@@ -55,7 +59,8 @@
         <div class="panel-heading"><div><h2>Ranking · Top 10</h2><p class="note">{{rankDescription}}</p></div></div>
         <div class="switches" role="group" aria-label="Dimensión del ranking"><button *ngFor="let d of dimensions" type="button" [class.active]="dimension === d.key" [attr.aria-pressed]="dimension === d.key" (click)="selectDimension(d.key)">{{d.label}}</button></div>
         <div class="rank-filters"><div class="switches"><button type="button" [class.active]="rankMetric === 'cost'" (click)="setRankMetric('cost')">Costo</button><button type="button" [class.active]="rankMetric === 'received'" (click)="setRankMetric('received')">{{dimension === 'accounts' ? 'Cobrados' : 'Recibidos'}}</button></div><input type="search" aria-label="Buscar en ranking" placeholder="Buscar..." [ngModel]="search" (ngModelChange)="onSearch($event)"></div>
-        <div echarts *ngIf="totalRankRows > 0" [options]="rankOption" class="rank-chart"></div>
+        <div echarts *ngIf="totalRankRows > 0 && (rankMetric === 'received' || hasCurrencyRate)" [options]="rankOption" class="rank-chart"></div>
+        <p *ngIf="rankMetric === 'cost' && !hasCurrencyRate" class="note">Costos pendientes de FIX.</p>
         <p *ngIf="totalRankRows === 0" class="empty">Sin registros para esta selección.</p>
       </article>
       <article class="panel compare-panel">
@@ -69,8 +74,8 @@
     </div>
     <article class="panel details-panel">
       <div class="panel-heading"><div><h2>Detalle del ranking</h2><p class="note">{{totalRankRows | number}} registros · {{dimension === 'accounts' ? 'cuentas del proveedor' : 'envíos Suite Ultra'}}</p></div><button *ngIf="totalRankRows > 10" type="button" class="secondary" (click)="showAll = !showAll">{{showAll ? 'Ver top 10' : 'Ver todos'}}</button></div>
-      <div class="table-wrap" *ngIf="dimension === 'accounts'; else suiteDetail"><table><thead><tr><th>Cuenta</th><th>Estado</th><th>Cobrados</th><th>Gratuitos</th><th>USD con IVA</th></tr></thead><tbody><tr *ngFor="let b of visibleAccounts"><th scope="row">{{b.label}}</th><td>{{b.status}}</td><td>{{b.consumption ? (b.consumption.billable_quantity | number) : 'N/D'}}</td><td>{{b.consumption ? (b.consumption.free_quantity | number) : 'N/D'}}</td><td>{{b.consumption ? (b.consumption.total_usd | currency:'USD') : 'N/D'}}</td></tr></tbody></table></div>
-      <ng-template #suiteDetail><div class="table-wrap"><table><thead><tr><th>Concepto</th><th>Destinatarios</th><th>Recibidos</th><th>Vistos</th><th>Fallidos</th><th>Estimables</th><th>Sin estimar</th><th>Referencia USD sin IVA</th></tr></thead><tbody><tr *ngFor="let row of visibleRows"><th scope="row">{{rowName(row.key)}}</th><td>{{row.recipients | number}}</td><td>{{row.received | number}}</td><td>{{row.viewed | number}}</td><td>{{row.failed | number}}</td><td>{{scenario(row)?.estimated_received ?? 0 | number}}</td><td>{{scenario(row)?.unestimated_received ?? row.received | number}}</td><td>{{costText(scenario(row))}}</td></tr></tbody></table></div></ng-template>
+      <div class="table-wrap" *ngIf="dimension === 'accounts'; else suiteDetail"><table><thead><tr><th>Cuenta</th><th>Estado</th><th>Cobrados</th><th>Gratuitos</th><th>{{currency}} con IVA</th></tr></thead><tbody><tr *ngFor="let b of visibleAccounts"><th scope="row">{{b.label}}</th><td>{{b.status}}</td><td>{{b.consumption ? (b.consumption.billable_quantity | number) : 'N/D'}}</td><td>{{b.consumption ? (b.consumption.free_quantity | number) : 'N/D'}}</td><td>{{b.consumption ? money(b.consumption.total_usd) : 'N/D'}}</td></tr></tbody></table></div>
+      <ng-template #suiteDetail><div class="table-wrap"><table><thead><tr><th>Concepto</th><th>Destinatarios</th><th>Recibidos</th><th>Vistos</th><th>Fallidos</th><th>Estimables</th><th>Sin estimar</th><th>Referencia {{currency}} sin IVA</th></tr></thead><tbody><tr *ngFor="let row of visibleRows"><th scope="row">{{rowName(row.key)}}</th><td>{{row.recipients | number}}</td><td>{{row.received | number}}</td><td>{{row.viewed | number}}</td><td>{{row.failed | number}}</td><td>{{scenario(row)?.estimated_received ?? 0 | number}}</td><td>{{scenario(row)?.unestimated_received ?? row.received | number}}</td><td>{{costText(scenario(row))}}</td></tr></tbody></table></div></ng-template>
     </article>
     <details class="panel audit"><summary>Información de auditoría y cobertura</summary>
       <p class="note">Cohorte por fecha de envío; Último estado disponible por lote. No mide fecha de cobro.</p>
@@ -79,7 +84,7 @@
       <p *ngIf="r.suite.totals.lots === 0" class="warning">No hay lotes Campaign V2 registrados para este periodo. No equivale a ausencia de envíos históricos.</p>
       <p *ngIf="r.suite.inventory as i">Inventario observado: {{i.observed_at | date:'dd/MM/yyyy HH:mm':'UTC'}} UTC · {{i.branch_count}} sucursales · {{i.template_pairs | number}} registros. Diferencias de categoría: {{r.suite.totals.category_disagreement_received | number}} recibidos.</p>
       <p>La categoría observada actualmente no confirma la clasificación hist?rica ni la modalidad Marketing Lite. Aprobación previa corresponde a la categoría solicitada con aprobación anterior al envío. Los escenarios no se suman ni equivalen a una factura.</p>
-      <div class="table-wrap" *ngIf="r.provider as p"><table><caption>Categorías del proveedor · USD antes de IVA</caption><thead><tr><th>Categoría</th><th>Cobrados</th><th>Gratuitos</th><th>Costo</th></tr></thead><tbody><tr *ngFor="let c of categoryRows"><th scope="row">{{categoryName(c.category)}}</th><td>{{c.billable_quantity | number}}</td><td>{{c.free_quantity | number}}</td><td>{{c.cost_usd | currency:'USD'}}</td></tr></tbody></table></div>
+      <div class="table-wrap" *ngIf="r.provider as p"><table><caption>Categorías del proveedor · {{currency}} antes de IVA</caption><thead><tr><th>Categoría</th><th>Cobrados</th><th>Gratuitos</th><th>Costo</th></tr></thead><tbody><tr *ngFor="let c of categoryRows"><th scope="row">{{categoryName(c.category)}}</th><td>{{c.billable_quantity | number}}</td><td>{{c.free_quantity | number}}</td><td>{{money(c.cost_usd)}}</td></tr></tbody></table></div>
     </details>
   </ng-container>
 </section>

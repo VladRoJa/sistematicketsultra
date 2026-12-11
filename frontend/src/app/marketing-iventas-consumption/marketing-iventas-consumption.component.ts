@@ -8,7 +8,7 @@ import * as echarts from 'echarts/core';
 import { EChartsOption } from 'echarts';
 import { CanvasRenderer } from 'echarts/renderers';
 import { NgxEchartsDirective, provideEchartsCore } from 'ngx-echarts';
-import { CohortRow, ConsumptionReport, CostScenario, MonthlyConsumption, MarketingIVentasConsumptionService } from './marketing-iventas-consumption.service';
+import { CohortRow, ConsumptionReport, CostScenario, FixReference, MonthlyConsumption, MarketingIVentasConsumptionService } from './marketing-iventas-consumption.service';
 
 echarts.use([BarChart, PieChart, AriaComponent, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer]);
 
@@ -32,6 +32,7 @@ export class MarketingIVentasConsumptionComponent implements OnInit, OnDestroy {
   report: ConsumptionReport | null = null;
   busy = false;
   error = '';
+  currency: 'MXN' | 'USD' = 'MXN';
   dimension = 'accounts';
   metric: Metric = 'total_usd';
   trendWindow = 'all';
@@ -126,7 +127,9 @@ export class MarketingIVentasConsumptionComponent implements OnInit, OnDestroy {
   get change(): { absolute: number; percent: number | null } | null {
     const h = this.report?.history;
     if (!h?.comparable || !h.previous || !h.selected) return null;
-    const current = Number(h.selected.total_usd), previous = Number(h.previous.total_usd);
+    const current = this.convertMoney(h.selected.total_usd, h.selected.fx ?? null);
+    const previous = this.convertMoney(h.previous.total_usd, h.previous.fx ?? null);
+    if (current === null || previous === null) return null;
     return { absolute: current - previous, percent: previous > 0 ? (current - previous) / previous * 100 : null };
   }
   get coverage(): number | null {
@@ -138,8 +141,31 @@ export class MarketingIVentasConsumptionComponent implements OnInit, OnDestroy {
   }
   costText(s: CostScenario | undefined): string {
     if (!s || s.low_usd === null || s.high_usd === null) return 'Sin estimación';
-    const fmt = (v: string) => Number(v).toLocaleString('en-US', {style: 'currency', currency: 'USD'});
+    if (this.currency === 'MXN' && !this.report?.fx) return 'FIX pendiente';
+    const fmt = (v: string) => this.money(v);
     return s.low_usd === s.high_usd ? fmt(s.low_usd) : fmt(s.low_usd) + ' – ' + fmt(s.high_usd);
+  }
+  setCurrency(currency: 'MXN' | 'USD'): void {
+    this.currency = currency;
+    this.refreshCharts();
+  }
+  get hasCurrencyRate(): boolean { return this.currency === 'USD' || !!this.report?.fx; }
+  get missingTrendRates(): boolean {
+    return this.currency === 'MXN' && this.trendPeriods.some(p => !p.fx);
+  }
+  convertMoney(value: string | number | null | undefined, fx: FixReference | null = this.report?.fx ?? null): number | null {
+    if (value == null) return null;
+    const rate = this.currency === 'USD' ? 1 : Number(fx?.rate ?? NaN);
+    const amount = Number(value);
+    return Number.isFinite(rate) && rate > 0 && Number.isFinite(amount) ? amount * rate : null;
+  }
+  formatConverted(value: number | null): string {
+    if (value === null || !Number.isFinite(value)) return 'N/D';
+    return value.toLocaleString('es-MX', {style:'currency',currency:this.currency,currencyDisplay:'narrowSymbol',
+      minimumFractionDigits:2,maximumFractionDigits:2});
+  }
+  money(value: string | number | null | undefined): string {
+    return this.formatConverted(this.convertMoney(value));
   }
   get automations(): CohortRow[] {
     return (this.report?.suite.dimensions['automation_job'] ?? []).filter(row => row.key !== 'UNATTRIBUTED');
@@ -194,29 +220,29 @@ export class MarketingIVentasConsumptionComponent implements OnInit, OnDestroy {
     const periods = this.trendPeriods;
     this.trendOption = {
       aria: {enabled: true}, grid: {left: 12, right: 18, top: 22, bottom: 12, containLabel: true},
-      tooltip: {trigger: 'axis', valueFormatter: v => Number(v).toLocaleString('en-US', money ? {style:'currency',currency:'USD'} : {})},
+      tooltip: {trigger: 'axis', valueFormatter: v => v == null || v === '-' ? 'N/D' : money ? this.formatConverted(Number(v)) + ' ' + this.currency : Number(v).toLocaleString('es-MX')},
       xAxis: {type: 'category', data: periods.map(p => this.monthName(p)), axisLabel: {interval: 0, rotate: periods.length > 7 ? 30 : 0}},
-      yAxis: {type: 'value', splitLine: {lineStyle: {color: '#e7ebef'}}},
+      yAxis: {type: 'value', name: money ? this.currency : 'Mensajes', splitLine: {lineStyle: {color: '#e7ebef'}}},
       series: [{type:'bar', name: this.metrics.find(m=>m.key===this.metric)?.label, barMaxWidth: 52,
-        data: periods.map(p => ({value: Number(p[this.metric]), itemStyle: {color: p.closed && p.complete ? '#db6d27' : '#a8b3c2', borderRadius:[4,4,0,0]}}))}]
+        data: periods.map(p => ({value: money ? this.convertMoney(p[this.metric], p.fx ?? null) : Number(p[this.metric]), itemStyle: {color: p.closed && p.complete ? '#db6d27' : '#a8b3c2', borderRadius:[4,4,0,0]}}))}]
     };
   }
   private refreshCategory(): void {
     this.categoryOption = {
       aria: {enabled:true}, color: this.categories,
-      tooltip: {trigger:'item', valueFormatter: v => Number(v).toLocaleString('en-US',{style:'currency',currency:'USD'})},
+      tooltip: {trigger:'item', valueFormatter: v => this.formatConverted(v == null ? null : Number(v)) + ' ' + this.currency},
       series: [{type:'pie', radius:['55%','79%'], center:['50%','50%'], label:{show:false}, stillShowZeroSum:false,
-        data:this.categoryRows.map(c=>({name:this.categoryName(c.category),value:Number(c.cost_usd)}))}]
+        data:this.categoryRows.map(c=>({name:this.categoryName(c.category),value:this.convertMoney(c.cost_usd)}))}]
     };
   }
   private refreshRank(): void {
     const list = this.dimension === 'accounts'
-      ? this.accountRows.slice(0,10).map(b=>({name:b.label,value:this.rankMetric==='cost'? (b.consumption ? Number(b.consumption.total_usd) : null) : b.consumption?.billable_quantity ?? null}))
-      : this.rows.slice(0,10).map(r=>({name:this.rowName(r.key),value:this.rankMetric==='cost' ? (this.scenario(r)?.high_usd == null ? null : Number(this.scenario(r)?.high_usd)) : r.received}));
+      ? this.accountRows.slice(0,10).map(b=>({name:b.label,value:this.rankMetric==='cost'? (b.consumption ? this.convertMoney(b.consumption.total_usd) : null) : b.consumption?.billable_quantity ?? null}))
+      : this.rows.slice(0,10).map(r=>({name:this.rowName(r.key),value:this.rankMetric==='cost' ? (this.scenario(r)?.high_usd == null ? null : this.convertMoney(this.scenario(r)?.high_usd)) : r.received}));
     const items = list.reverse();
     this.rankOption = {
       aria:{enabled:true}, grid:{left:12,right:18,top:10,bottom:12,containLabel:true},
-      tooltip:{trigger:'axis', valueFormatter: v => v == null ? 'N/D' : Number(v).toLocaleString('en-US', this.rankMetric === 'cost' ? {style:'currency',currency:'USD'} : {})}, xAxis:{type:'value',splitLine:{lineStyle:{color:'#e7ebef'}}},
+      tooltip:{trigger:'axis', valueFormatter: v => v == null || v === '-' ? 'N/D' : this.rankMetric === 'cost' ? this.formatConverted(Number(v)) + ' ' + this.currency : Number(v).toLocaleString('es-MX')}, xAxis:{type:'value',name:this.rankMetric === 'cost' ? this.currency : '',splitLine:{lineStyle:{color:'#e7ebef'}}},
       yAxis:{type:'category',data:items.map(r=>r.name),axisLabel:{width:160,overflow:'truncate'}},
       series:[{type:'bar',data:items.map(r=>r.value),itemStyle:{color:'#218a78',borderRadius:[0,4,4,0]},barMaxWidth:18}]
     };

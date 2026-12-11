@@ -277,6 +277,7 @@ services:
     profiles:
       - scheduler
 
+  # Optional read-only FIX capture: BANXICO_API_TOKEN and IVENTAS_FX_AUTO_CAPTURE_ENABLED in .env.docker (OFF by default).
   marketing-scheduler:
     build:
       context: ./backend

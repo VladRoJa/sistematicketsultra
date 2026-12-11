@@ -3169,3 +3169,20 @@ class MarketingIVentasInventorySnapshotORM(db.Model):
     raw_jsonl = db.Column(db.Text, nullable=False)
     sha256 = db.Column(db.String(64), nullable=False, unique=True)
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, server_default=db.func.now())
+
+
+
+class MarketingIVentasFixSnapshotORM(db.Model):
+    __tablename__ = "marketing_iventas_fix_snapshots"
+    id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
+    month_start = db.Column(db.Date, nullable=False)
+    through_date = db.Column(db.Date, nullable=False)
+    observed_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    raw_json = db.Column(db.Text, nullable=False)
+    sha256 = db.Column(db.String(64), nullable=False)
+    __table_args__ = (
+        db.UniqueConstraint("month_start","through_date","sha256",name="uq_iventas_fix_capture"),
+        db.CheckConstraint("through_date >= month_start AND through_date - month_start <= 30",
+                           name="ck_iventas_fix_period"),
+        db.Index("ix_iventas_fix_period","month_start","through_date","observed_at","id"),
+    )
