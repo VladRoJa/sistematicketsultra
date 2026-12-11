@@ -266,3 +266,76 @@ def test_independent_occupation_recovery_does_not_replace_a_new_valid_total(monk
     assert row["ocupacion_total_eq"] == float(Decimal("130.5") / 200)
     assert row["equivalentes_ocupacion_corte"] == "2026-12-10"
     assert row["equivalentes_ocupacion_arrastrada"] is True
+
+
+def test_previous_lookup_uses_effective_versions_and_never_future_or_candidate_rows(monkeypatch):
+    from sqlalchemy import Column, Date, Integer, String, create_engine
+    from sqlalchemy.orm import declarative_base, sessionmaker
+    from app.models import warehouse
+    from app.warehouse.services import track_daily_query_version_service as versions
+
+    base = declarative_base()
+
+    class Mart(base):
+        __tablename__ = "synthetic_mart"
+        id = Column(Integer, primary_key=True)
+        track_daily_version_id = Column(Integer, nullable=False)
+        track_date = Column(Date, nullable=False)
+        sucursal_canon = Column(String, nullable=False)
+        usuarios_activos_actual = Column(Integer)
+        m2_sin_circulaciones = Column(Integer)
+        source_business_date_desempeno = Column(Date)
+
+    engine = create_engine("sqlite://")
+    base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    try:
+        d8, d9, d10, d11, d12 = (date(2026, 12, n) for n in (8, 9, 10, 11, 12))
+        session.add_all([
+            Mart(track_daily_version_id=999, track_date=d10, sucursal_canon="A",
+                 usuarios_activos_actual=9999, m2_sin_circulaciones=100,
+                 source_business_date_desempeno=d10),
+            Mart(track_daily_version_id=10, track_date=d10, sucursal_canon="A",
+                 usuarios_activos_actual=1000, m2_sin_circulaciones=500,
+                 source_business_date_desempeno=d8),
+            Mart(track_daily_version_id=9, track_date=d9, sucursal_canon="A",
+                 usuarios_activos_actual=900, m2_sin_circulaciones=400,
+                 source_business_date_desempeno=d9),
+            Mart(track_daily_version_id=12, track_date=d12, sucursal_canon="A",
+                 usuarios_activos_actual=12000, m2_sin_circulaciones=100,
+                 source_business_date_desempeno=d12),
+        ])
+        session.commit()
+        Mart.query = session.query(Mart)
+        monkeypatch.setattr(warehouse, "TrackDailyMartORM", Mart)
+        monkeypatch.setattr(svc, "enabled", lambda: True)
+        monkeypatch.setattr(svc, "load_config", lambda: dict(version=1))
+        monkeypatch.setattr(svc, "resolve_factor", lambda *args: dict(divisor=Decimal(10), estimated=False))
+
+        loaded = []
+        def bundle(start, end, *, all_cutoffs):
+            loaded.append((start, end, all_cutoffs))
+            return {
+                provider: dict(snapshots={d9: _snap(9), d10: _snap(10)},
+                               visits={9: {"A": Decimal(100)}, 10: {"A": Decimal(200)}})
+                for provider in ("wellhub", "totalpass")
+            }
+
+        monkeypatch.setattr(svc, "load_equivalent_sources", bundle)
+        resolved = []
+        def resolve(*, track_date):
+            resolved.append(track_date)
+            return SimpleNamespace(id=track_date.day)
+
+        monkeypatch.setattr(versions, "resolve_preferred_track_daily_version", resolve)
+        rows = [_mart("A", "2026-12-11", 1100, 600)]
+        svc.add_equivalentes_to_mart_rows(rows, _temporal_report("2026-12-10", ["A"]),
+                                        track_date=d11, allow_last_valid=True)
+        assert resolved == [d10, d9]
+        assert loaded == [(date(2026, 12, 1), d10, True)]
+        assert rows[0]["socios_totales_eq"] == 920
+        assert rows[0]["equivalentes_total_corte"] == "2026-12-09"
+        assert rows[0]["ocupacion_total_eq"] == 2.3
+    finally:
+        session.close()
+        engine.dispose()
