@@ -736,7 +736,13 @@ def get_track_daily_mart_endpoint():
             "por_sucursal": {},
         }
         serialized_rows = [_serialize_track_daily_mart_row(row) for row in rows]
-        add_equivalentes_to_mart_rows(serialized_rows, report)
+        add_equivalentes_to_mart_rows(
+            serialized_rows, report, track_date=track_date,
+            allow_last_valid=bool(
+                generation_mode == "manual_preview" and resolved_version
+                and resolved_version.version_type == "preview_operativo"
+            ),
+        )
         if report["estado"] == "completo" and any(
             row["socios_agregadoras_eq"] is None for row in serialized_rows
         ):
@@ -865,6 +871,21 @@ def export_track_daily_mart_xlsx_endpoint():
 
         # Mismo cálculo de lectura que el dashboard; sin mutar el mart.
         equivalencias = socios_equivalentes_por_fecha(track_date)
+        serialized_rows = [_serialize_track_daily_mart_row(row) for row in rows]
+        add_equivalentes_to_mart_rows(
+            serialized_rows, equivalencias, track_date=track_date,
+            allow_last_valid=(
+                generation_mode == "manual_preview"
+                and resolved_version.version_type == "preview_operativo"
+            ),
+        )
+        equivalencias["mart_equivalentes"] = {
+            row["sucursal_canon"]: row for row in serialized_rows
+        }
+        if equivalencias["estado"] == "completo" and any(
+            row["socios_agregadoras_eq"] is None for row in serialized_rows
+        ):
+            equivalencias["estado"] = "incompleto"
         excel_bytes = build_track_daily_mart_excel(
             track_date=track_date,
             generation_mode=generation_mode,

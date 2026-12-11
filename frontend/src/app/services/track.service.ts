@@ -645,6 +645,12 @@ export interface TrackDailyMartRow {
   ocupacion_total_eq?: number | null;
   equivalentes_presentados?: Record<string, number | null>;
   equivalentes_decimales?: Record<string, string | null>;
+  equivalentes_total_corte?: string | null;
+  equivalentes_ocupacion_corte?: string | null;
+  equivalentes_total_arrastrado?: boolean;
+  equivalentes_ocupacion_arrastrada?: boolean;
+  equivalentes_ocupacion_numerador?: string | null;
+  equivalentes_ocupacion_m2?: string | null;
   reactivaciones_real_mtd: number | null;
   bajas_reales_mtd: number | null;
   ingreso_real_base_mtd: number | null;

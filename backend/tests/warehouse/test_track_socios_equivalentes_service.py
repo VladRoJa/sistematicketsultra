@@ -142,3 +142,200 @@ def test_mes_sin_snapshots_no_muestra_cero(monkeypatch):
     assert rows[0]["socios_wellhub_eq"] is None
     assert rows[0]["socios_totalpass_eq"] is None
     assert rows[0]["socios_totales_eq"] is None
+
+
+def _temporal_report(cutoff, branches, *, wh="20.25", tp="10.25"):
+    return {
+        "fecha_corte": cutoff,
+        "por_sucursal": {
+            branch: {
+                "socios_wellhub_eq": Decimal(wh),
+                "socios_totalpass_eq": Decimal(tp),
+                "socios_agregadoras_eq": Decimal(wh) + Decimal(tp),
+            }
+            for branch in branches
+        },
+    }
+
+
+def _mart(branch, cutoff, ultra, m2):
+    return dict(sucursal_canon=branch, source_business_date_desempeno=cutoff,
+                usuarios_activos_actual=ultra, m2_sin_circulaciones=m2)
+
+
+def test_preview_carries_last_compatible_total_and_occupation_not_current_ultra(monkeypatch):
+    monkeypatch.setattr(svc, "enabled", lambda: True)
+    old_report = _temporal_report("2026-12-10", ["A"])
+    old = [_mart("A", "2026-12-10", 1100, 500)]
+    svc.add_equivalentes_to_mart_rows(old, old_report)
+
+    def previous(day, pending):
+        assert day == date(2026, 12, 11)
+        assert list(pending) == ["A"]
+        yield old
+        pytest.fail("Should stop after finding both indicators")
+
+    monkeypatch.setattr(svc, "_iter_previous_compatible_rows", previous)
+    rows = [_mart("A", "2026-12-11", 1200, 900)]
+    svc.add_equivalentes_to_mart_rows(rows, old_report, track_date=date(2026, 12, 11),
+                                    allow_last_valid=True)
+    row = rows[0]
+    assert row["usuarios_activos_actual"] == 1200
+    assert row["socios_agregadoras_eq"] == 30.5
+    assert row["socios_totales_eq"] == 1130.5
+    assert row["equivalentes_presentados"]["socios_totales_eq"] == 1130
+    assert row["equivalentes_decimales"]["socios_totales_eq"] == "1130.50"
+    assert row["ocupacion_total_eq"] == float(Decimal("1130.50") / 500)
+    assert row["equivalentes_ocupacion_m2"] == "500"
+    assert row["equivalentes_total_corte"] == row["equivalentes_ocupacion_corte"] == "2026-12-10"
+    assert row["equivalentes_total_arrastrado"] is True
+    assert row["equivalentes_ocupacion_arrastrada"] is True
+
+
+def test_fresh_cut_replaces_old_value_without_historical_lookup(monkeypatch):
+    monkeypatch.setattr(svc, "enabled", lambda: True)
+
+    def forbidden(*args):
+        pytest.fail("Complete current cut must not query history")
+
+    monkeypatch.setattr(svc, "_iter_previous_compatible_rows", forbidden)
+    rows = [_mart("A", "2026-12-11", 1200, 900)]
+    svc.add_equivalentes_to_mart_rows(
+        rows, _temporal_report("2026-12-11", ["A"], wh="22", tp="11"),
+        track_date=date(2026, 12, 11), allow_last_valid=True,
+    )
+    assert rows[0]["socios_totales_eq"] == 1233
+    assert rows[0]["equivalentes_total_corte"] == "2026-12-11"
+    assert rows[0]["equivalentes_total_arrastrado"] is False
+
+
+def test_official_mismatch_stays_null_and_legacy_flag_is_unchanged(monkeypatch):
+    monkeypatch.setattr(svc, "enabled", lambda: True)
+
+    def forbidden(*args):
+        pytest.fail("Official close must not query history")
+
+    monkeypatch.setattr(svc, "_iter_previous_compatible_rows", forbidden)
+    report = _temporal_report("2026-12-10", ["A"])
+    rows = [_mart("A", "2026-12-11", 1200, 900)]
+    svc.add_equivalentes_to_mart_rows(rows, report, track_date=date(2026, 12, 11))
+    assert rows[0]["socios_totales_eq"] is None
+    assert rows[0]["ocupacion_total_eq"] is None
+    monkeypatch.setattr(svc, "enabled", lambda: False)
+    svc.add_equivalentes_to_mart_rows(rows, report, track_date=date(2026, 12, 11),
+                                    allow_last_valid=True)
+    assert rows[0]["socios_totales_eq"] == 1230.5
+
+
+def test_preview_can_carry_across_month_but_never_invent_missing_values(monkeypatch):
+    monkeypatch.setattr(svc, "enabled", lambda: True)
+    old_report = _temporal_report("2026-11-30", ["A", "B"], wh="0", tp="0")
+    old = [_mart("A", "2026-11-30", 0, 500),
+           _mart("B", "2026-11-30", 200, None)]
+    svc.add_equivalentes_to_mart_rows(old, old_report)
+    monkeypatch.setattr(svc, "_iter_previous_compatible_rows", lambda *args: iter([old]))
+    rows = [_mart(branch, "2026-12-01", 500, 600) for branch in ("A", "B", "C")]
+    svc.add_equivalentes_to_mart_rows(
+        rows, {"fecha_corte": None, "por_sucursal": {}},
+        track_date=date(2026, 12, 1), allow_last_valid=True,
+    )
+    a, b, c = rows
+    assert a["socios_totales_eq"] == 0
+    assert a["ocupacion_total_eq"] == 0
+    assert a["equivalentes_total_corte"] == "2026-11-30"
+    assert b["socios_totales_eq"] == 200
+    assert b["ocupacion_total_eq"] is None
+    assert c["socios_totales_eq"] is None and c["ocupacion_total_eq"] is None
+    assert c["equivalentes_total_arrastrado"] is False
+
+
+def test_independent_occupation_recovery_does_not_replace_a_new_valid_total(monkeypatch):
+    monkeypatch.setattr(svc, "enabled", lambda: True)
+    old = [_mart("A", "2026-12-10", 100, 200)]
+    svc.add_equivalentes_to_mart_rows(old, _temporal_report("2026-12-10", ["A"]))
+    monkeypatch.setattr(svc, "_iter_previous_compatible_rows", lambda *args: iter([old]))
+    rows = [_mart("A", "2026-12-11", 150, None)]
+    svc.add_equivalentes_to_mart_rows(
+        rows, _temporal_report("2026-12-11", ["A"]),
+        track_date=date(2026, 12, 11), allow_last_valid=True,
+    )
+    row = rows[0]
+    assert row["socios_totales_eq"] == 180.5
+    assert row["equivalentes_total_corte"] == "2026-12-11"
+    assert row["equivalentes_total_arrastrado"] is False
+    assert row["ocupacion_total_eq"] == float(Decimal("130.5") / 200)
+    assert row["equivalentes_ocupacion_corte"] == "2026-12-10"
+    assert row["equivalentes_ocupacion_arrastrada"] is True
+
+
+def test_previous_lookup_uses_effective_versions_and_never_future_or_candidate_rows(monkeypatch):
+    from sqlalchemy import Column, Date, Integer, String, create_engine
+    from sqlalchemy.orm import declarative_base, sessionmaker
+    from app.models import warehouse
+    from app.warehouse.services import track_daily_query_version_service as versions
+
+    base = declarative_base()
+
+    class Mart(base):
+        __tablename__ = "synthetic_mart"
+        id = Column(Integer, primary_key=True)
+        track_daily_version_id = Column(Integer, nullable=False)
+        track_date = Column(Date, nullable=False)
+        sucursal_canon = Column(String, nullable=False)
+        usuarios_activos_actual = Column(Integer)
+        m2_sin_circulaciones = Column(Integer)
+        source_business_date_desempeno = Column(Date)
+
+    engine = create_engine("sqlite://")
+    base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    try:
+        d8, d9, d10, d11, d12 = (date(2026, 12, n) for n in (8, 9, 10, 11, 12))
+        session.add_all([
+            Mart(track_daily_version_id=999, track_date=d10, sucursal_canon="A",
+                 usuarios_activos_actual=9999, m2_sin_circulaciones=100,
+                 source_business_date_desempeno=d10),
+            Mart(track_daily_version_id=10, track_date=d10, sucursal_canon="A",
+                 usuarios_activos_actual=1000, m2_sin_circulaciones=500,
+                 source_business_date_desempeno=d8),
+            Mart(track_daily_version_id=9, track_date=d9, sucursal_canon="A",
+                 usuarios_activos_actual=900, m2_sin_circulaciones=400,
+                 source_business_date_desempeno=d9),
+            Mart(track_daily_version_id=12, track_date=d12, sucursal_canon="A",
+                 usuarios_activos_actual=12000, m2_sin_circulaciones=100,
+                 source_business_date_desempeno=d12),
+        ])
+        session.commit()
+        Mart.query = session.query(Mart)
+        monkeypatch.setattr(warehouse, "TrackDailyMartORM", Mart)
+        monkeypatch.setattr(svc, "enabled", lambda: True)
+        monkeypatch.setattr(svc, "load_config", lambda: dict(version=1))
+        monkeypatch.setattr(svc, "resolve_factor", lambda *args: dict(divisor=Decimal(10), estimated=False))
+
+        loaded = []
+        def bundle(start, end, *, all_cutoffs):
+            loaded.append((start, end, all_cutoffs))
+            return {
+                provider: dict(snapshots={d9: _snap(9), d10: _snap(10)},
+                               visits={9: {"A": Decimal(100)}, 10: {"A": Decimal(200)}})
+                for provider in ("wellhub", "totalpass")
+            }
+
+        monkeypatch.setattr(svc, "load_equivalent_sources", bundle)
+        resolved = []
+        def resolve(*, track_date):
+            resolved.append(track_date)
+            return SimpleNamespace(id=track_date.day)
+
+        monkeypatch.setattr(versions, "resolve_preferred_track_daily_version", resolve)
+        rows = [_mart("A", "2026-12-11", 1100, 600)]
+        svc.add_equivalentes_to_mart_rows(rows, _temporal_report("2026-12-10", ["A"]),
+                                        track_date=d11, allow_last_valid=True)
+        assert resolved == [d10, d9]
+        assert loaded == [(date(2026, 12, 1), d10, True)]
+        assert rows[0]["socios_totales_eq"] == 920
+        assert rows[0]["equivalentes_total_corte"] == "2026-12-09"
+        assert rows[0]["ocupacion_total_eq"] == 2.3
+    finally:
+        session.close()
+        engine.dispose()

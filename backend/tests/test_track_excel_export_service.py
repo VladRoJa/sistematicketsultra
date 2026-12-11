@@ -699,3 +699,40 @@ def test_forecast_cohort_subtotals_follow_track_membership(monkeypatch):
             assert sheet[f"{col}38"].value == f"=SUM({col}33:{col}37)"
         for i in (40, 41, 42):
             assert sheet[f"AX{i}"].value == f"=IFERROR(AW{i}/M{i},0)"
+
+
+def test_metas_op_uses_carried_totals_and_original_occupation_not_current_ultra():
+    from openpyxl import Workbook
+
+    sheet = Workbook().active
+    base = [SimpleNamespace(sucursal_canon="A", usuarios_activos_actual=1200,
+                            m2_sin_circulaciones=900)]
+    new = [SimpleNamespace(sucursal_canon="B", usuarios_activos_actual=500,
+                           m2_sin_circulaciones=400)]
+    projected = {
+        "A": dict(equivalentes_decimales=dict(
+            socios_wellhub_eq="20.25", socios_totalpass_eq="10.25",
+            socios_agregadoras_eq="30.50", socios_totales_eq="1130.50"),
+            equivalentes_total_corte="2026-12-10", equivalentes_ocupacion_corte="2026-12-10",
+            equivalentes_total_arrastrado=True, equivalentes_ocupacion_arrastrada=True,
+            equivalentes_ocupacion_numerador="1130.50", equivalentes_ocupacion_m2="500"),
+        "B": dict(equivalentes_decimales=dict(
+            socios_wellhub_eq="4.5", socios_totalpass_eq="5.5",
+            socios_agregadoras_eq="10", socios_totales_eq="510"),
+            equivalentes_total_corte="2026-12-10", equivalentes_ocupacion_corte="2026-12-10",
+            equivalentes_total_arrastrado=False, equivalentes_ocupacion_arrastrada=False,
+            equivalentes_ocupacion_numerador="510", equivalentes_ocupacion_m2="400"),
+    }
+    service._write_equivalencias_track(
+        worksheet=sheet, base_rows=base, new_rows=new,
+        base_start_row=4, new_start_row=5,
+        base_totals_row=6, new_totals_row=7, general_totals_row=8,
+        equivalencias=dict(estado="completo", fecha_corte="2026-12-10",
+                           config_version=1, mart_equivalentes=projected),
+    )
+    assert sheet["BF4"].value == 1130
+    assert sheet["BG4"].value == float(Decimal("1130.50") / 500)
+    assert sheet["BF8"].value == 1640
+    assert sheet["BG8"].value == float(Decimal("1640.50") / 900)
+    assert "2026-12-10" in sheet["BF4"].comment.text
+    assert "último corte válido" in sheet["BC1"].value

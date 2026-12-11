@@ -781,7 +781,7 @@
               <td class="cell-right">{{ row.m2SinCirculaciones }}</td>
               <td class="cell-right">{{ row.usuariosActivos }}</td>
               <td class="cell-right">{{ row.sociosAgregadorasEq }}</td>
-              <td class="cell-right">{{ row.sociosTotalesEq }}</td>
+              <td class="cell-right" [attr.title]="row.sociosTotalesEqTitle">{{ row.sociosTotalesEq }}</td>
               <td class="cell-right">{{ row.ocupacionActual }}</td>
 
               <td class="cell-right">
@@ -1377,9 +1377,9 @@
               <td class="cell-right">{{ row.sociosWellhubEq }}</td>
               <td class="cell-right">{{ row.sociosTotalpassEq }}</td>
               <td class="cell-right">{{ row.sociosAgregadorasEq }}</td>
-              <td class="cell-right">{{ row.sociosTotalesEq }}</td>
+              <td class="cell-right" [attr.title]="row.sociosTotalesEqTitle">{{ row.sociosTotalesEq }}</td>
               <td class="cell-right">{{ row.ocupacionActual }}</td>
-              <td class="cell-right">{{ row.ocupacionTotalEq }}</td>
+              <td class="cell-right" [attr.title]="row.ocupacionTotalEqTitle">{{ row.ocupacionTotalEq }}</td>
               <td class="cell-right"><span [class]="getProgressBadgeClass(row.diferenciaOcupacionInicioTone)">{{ row.diferenciaOcupacionInicioLabel }}</span></td>
               <td class="cell-right"><span [class]="getProgressBadgeClass(row.avanceOcupacionTone)">{{ row.avanceOcupacionLabel }}</span></td>
             </ng-container>
