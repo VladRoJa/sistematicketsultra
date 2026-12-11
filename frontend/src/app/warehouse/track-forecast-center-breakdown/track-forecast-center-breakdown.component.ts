@@ -90,7 +90,7 @@ export class TrackForecastCenterBreakdownComponent implements OnChanges {
       real: this.currency(summary.real_mtd),
       expected: this.currency(summary.goal_expected_mtd_at_cutoff),
       gap: this.currency(summary.gap_vs_goal_pace),
-      projection: this.currency(summary.projected_close_comparable_to_goal),
+      projection: this.currency(summary.projected_close),
       attainment: this.percent(summary.projected_goal_attainment_pct),
       coverage: `${coverage.included_branch_count} de ${coverage.eligible_branch_count}`,
       status: this.status(item.quality_status),

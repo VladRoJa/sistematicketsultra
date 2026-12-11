@@ -135,3 +135,119 @@ def test_income_projection_without_operating_date_keeps_legacy_history_gate():
 
     assert result["status"] == "insufficient_history"
     assert result["projected_close"] is None
+
+
+def _source_aligned_mart(**overrides):
+    from types import SimpleNamespace
+    values = dict(
+        sucursal_canon="INDEPENDENCIA",
+        track_date=date(2026, 12, 11),
+        ingreso_real_base_mtd=Decimal("345966"),
+        ingreso_real_agregadora_mtd=Decimal("10219.73"),
+        source_business_date_ingresos=date(2026, 12, 11),
+        source_business_date_agregadoras=date(2026, 12, 10),
+    )
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def _source_aligned_summary(mart, total=Decimal("356185.73"), first_date=date(2024, 1, 1)):
+    return service.build_branch_income_projection_summary(
+        sucursal_canon="INDEPENDENCIA", target_month=date(2026, 12, 1),
+        cutoff_day=11, current_income_mtd=total,
+        first_store_income_date=first_date, mart_row=mart,
+    )
+
+
+def test_source_aligned_curve_uses_base_and_aggregators_own_day():
+    curve = dict(historical_months=3, historical_mtd_total=600000,
+                 historical_progress_pct=0.4, confidence="alta")
+    with patch.object(service, "_build_historical_curve", return_value=curve) as get_curve:
+        result = _source_aligned_summary(_source_aligned_mart())
+    assert result["method"] == "source_aligned_income"
+    assert result["status"] == "available"
+    assert Decimal(result["projected_close"]) == Decimal("896596.16")
+    assert result["components"]["ultra"]["method"] == "historical_base_pace"
+    assert result["components"]["aggregators"]["source_business_date"] == "2026-12-10"
+    assert get_curve.call_args.kwargs["cutoff_day"] == 11
+
+
+def test_source_aligned_insufficient_history_explicit_linear():
+    curve = dict(historical_months=0, historical_mtd_total=0,
+                 historical_progress_pct=None, confidence="sin_historia")
+    with patch.object(service, "_build_historical_curve", return_value=curve):
+        result = _source_aligned_summary(_source_aligned_mart())
+    assert result["status"] == "available"
+    assert result["components"]["ultra"]["reason"] == "insufficient_verified_history"
+    expected = (Decimal("345966") * 31 / 11 + Decimal("10219.73") * 31 / 10)
+    assert Decimal(result["projected_close"]) == expected.quantize(Decimal(".01"))
+
+
+def test_source_aligned_disagreement_is_not_projected():
+    with patch.object(service, "_build_historical_curve") as get_curve:
+        result = _source_aligned_summary(_source_aligned_mart(), Decimal("999"))
+    assert result["projected_close"] is None
+    assert result["quality_issue"]["code"] == "unverified_income_components"
+    get_curve.assert_not_called()
+
+
+def test_source_aligned_stale_aggregators_do_not_publish_full_total():
+    with patch.object(service, "_build_historical_curve", return_value={
+        "historical_months": 3, "historical_mtd_total": 600000,
+        "historical_progress_pct": 0.4, "confidence": "alta",
+    }):
+        result = _source_aligned_summary(_source_aligned_mart(
+            source_business_date_agregadoras=date(2026, 12, 8),
+        ))
+    assert result["projected_close"] is None
+    assert result["covered_subtotal"] == "864915.00"
+    assert result["quality_issue"]["code"] == "incomplete_income_sources"
+
+
+def test_versioned_projection_uses_captured_corrected_amount_not_candidate():
+    from types import SimpleNamespace
+    from app.warehouse.services.track_income_forecast_shadow_service import _json_payload
+    mart = _source_aligned_mart(track_daily_version_id=5793, source_snapshot_id_ingresos=123)
+    projection = {"method":"source_aligned_income", "status":"available",
+                  "projected_close":"812345.67", "components": {}}
+    payload, digest = _json_payload({
+        "version_id":5793, "track_date":mart.track_date,
+        "branches":[{
+            "sucursal_canon":"INDEPENDENCIA", "base":mart.ingreso_real_base_mtd,
+            "aggregators":mart.ingreso_real_agregadora_mtd, "total":Decimal("356185.73"),
+            "base_date":mart.source_business_date_ingresos,
+            "aggregators_date":mart.source_business_date_agregadoras,
+            "base_snapshot_id":123, "corrected_reference":projection,
+            "candidate":{"projected_close":"999999.99"},
+        }],
+    })
+    record = SimpleNamespace(track_date=mart.track_date, payload=payload, payload_sha256=digest)
+    with patch.object(service, "has_app_context", return_value=True), \
+         patch.object(service, "_get_recorded_income_emission", return_value=record), \
+         patch.object(service, "_build_historical_curve") as curve:
+        result = _source_aligned_summary(mart)
+        assert result["calculation_basis"] == "recorded_version"
+        assert result["projected_close"] == "812345.67"
+        assert result["track_daily_version_id"] == 5793
+        curve.assert_not_called()
+        mart.source_snapshot_id_ingresos = 124
+        result = _source_aligned_summary(mart)
+        assert result["projected_close"] is None
+        assert result["calculation_basis"] == "recorded_version_mismatch"
+        curve.assert_not_called()
+
+
+def test_breakdowns_sum_only_complete_published_branch_forecasts():
+    forecasts = {
+        "A":{"projected_close":"100.01"},
+        "B":{"projected_close":"200.02"},
+        "C":{"projected_close":None},
+    }
+    drivers = {"items":[{"sucursal_canon":key, "projected_close":999} for key in forecasts]}
+    cohorts = {"items":[{"branches":["A","B"], "projected_close":999},
+                        {"branches":["A","B","C"], "projected_close":999}]}
+    service._apply_income_forecasts_to_breakdowns(drivers, cohorts, forecasts)
+    assert [r["projected_close"] for r in drivers["items"]] == [100.01, 200.02, None]
+    assert cohorts["items"][0]["projected_close"] == 300.03
+    assert cohorts["items"][1]["projected_close"] is None
+    assert cohorts["items"][1]["projected_close_experimental"] is None

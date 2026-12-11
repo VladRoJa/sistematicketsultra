@@ -1429,6 +1429,7 @@ def _build_sensitized_forecast_inputs(
             cutoff_day=track_date.day,
             current_income_mtd=current_income,
             first_store_income_date=first_store_income_date,
+            mart_row=mart_row,
         )
         history_bundle = histories.get(
             sucursal_canon,
@@ -2463,6 +2464,7 @@ def _build_raw_sheet(
             first_store_income_date=(
                 first_store_income_dates.get(sucursal_canon)
             ),
+            mart_row=row,
         )
 
         projected_close = projection.get("projected_close")
@@ -2787,26 +2789,17 @@ def _build_info_sheet(
                 wrap_text=True,
             )
 
-        method = str(income_projection.get("method") or "")
-        status = str(income_projection.get("status") or "")
-        if status != "available":
-            forecast_formula = "=NA()"
-        elif method == "existing_stable_historical_pace":
-            forecast_formula = (
-                f"=IFERROR(L{row_offset}/M{row_offset},NA())"
-            )
-        elif method == "linear_mtd_pace":
-            forecast_formula = (
-                f"=IFERROR((L{row_offset}/{track_date.day})"
-                f"*{monthrange(track_date.year, track_date.month)[1]},NA())"
-            )
-        else:
-            forecast_formula = "=NA()"
-
+        # The backend is the single source of the forecast. Excel must not
+        # extrapolate a combined total from a base-only historical ratio.
+        projected_close = _to_decimal(income_projection.get("projected_close"))
         worksheet.cell(
             row=row_offset,
             column=16,
-        ).value = forecast_formula
+        ).value = (
+            _to_number(projected_close)
+            if income_projection.get("status") == "available" and projected_close is not None
+            else "=NA()"
+        )
         worksheet.cell(
             row=row_offset,
             column=18,

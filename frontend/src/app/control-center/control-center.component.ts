@@ -521,11 +521,13 @@ export class ControlCenterComponent implements OnInit, OnDestroy {
         key: 'forecast',
         title: 'Forecast de cierre',
         value: this.formatCurrency(
-          forecast?.projected_close_comparable_to_goal ?? null,
+          forecast?.projected_close ?? null,
         ),
-        supportingText: forecastGap === null
-          ? 'Sin proyección comparable disponible'
-          : `Brecha ${this.formatSignedCurrency(forecastGap)} vs meta comparable`,
+        supportingText: forecast?.projected_close == null
+          ? 'Sin proyección completa disponible'
+          : forecastGap === null
+            ? 'Sin meta comparable disponible'
+            : `Brecha ${this.formatSignedCurrency(forecastGap)} vs meta comparable`,
         tone: forecastTone,
       },
       {
@@ -1529,6 +1531,8 @@ export class ControlCenterComponent implements OnInit, OnDestroy {
     const method = methods[0] || metric.method;
 
     switch (method) {
+      case 'source_aligned_income':
+        return 'Ultra y agregadoras por fecha de corte';
       case 'linear_mtd_pace':
         return 'Proyección lineal MTD';
       case 'existing_stable_historical_pace':

@@ -174,7 +174,7 @@ export interface TrackVentaTotalForecastExplanationComponents {
 }
 
 export interface TrackVentaTotalForecastExplanation {
-  formula_key: 'real_mtd_divided_by_historical_progress_pct';
+  formula_key: 'real_mtd_divided_by_historical_progress_pct' | 'source_aligned_income';
   formula: string;
   plain_text: string;
   components: TrackVentaTotalForecastExplanationComponents;
@@ -203,11 +203,11 @@ export interface TrackVentaTotalForecastBranchHistoryWarningThresholds {
 }
 
 export interface TrackVentaTotalForecastBranchHistoryWarning {
-  code: 'insufficient_branch_history';
+  code: 'insufficient_branch_history' | 'incomplete_income_sources';
   severity: 'warning';
   message: string;
   reasons: string[];
-  thresholds: TrackVentaTotalForecastBranchHistoryWarningThresholds;
+  thresholds?: TrackVentaTotalForecastBranchHistoryWarningThresholds;
 }
 
 export type TrackVentaTotalForecastWarning =
@@ -236,11 +236,11 @@ export interface TrackVentaTotalForecastCutoff {
 }
 
 export interface TrackVentaTotalForecastBranchDriverQualityIssue {
-  code: 'insufficient_branch_history';
+  code: 'insufficient_branch_history' | 'incomplete_income_sources';
   severity: 'warning';
   message: string;
   reasons: string[];
-  thresholds: TrackVentaTotalForecastBranchHistoryWarningThresholds;
+  thresholds?: TrackVentaTotalForecastBranchHistoryWarningThresholds;
 }
 
 export interface TrackVentaTotalForecastBranchDriverItem {
@@ -326,7 +326,7 @@ export interface TrackVentaTotalForecastCohortQualityIssue {
 }
 
 export interface TrackVentaTotalForecastCohortTotalQualityIssue {
-  code: 'partial_cohort_history';
+  code: 'partial_cohort_history' | 'incomplete_income_sources';
   severity: 'warning';
   message: string;
   reasons: string[];
@@ -372,7 +372,7 @@ export interface TrackVentaTotalForecastCohortTotalItem {
   gap_vs_expected_mtd: number | null;
   gap_vs_expected_mtd_pct: number | null;
   projected_close: number | null;
-  projected_close_experimental: number;
+  projected_close_experimental: number | null;
   confidence: 'mixta';
   projection_quality_issue: TrackVentaTotalForecastCohortTotalQualityIssue | null;
   history_months: [];
@@ -1371,7 +1371,7 @@ export interface TrackBranchOperationalBusinessRules {
   bajas_rule: 'monthly_limit_consumption';
   domiciliados_pacing: 'calendar_linear';
   domiciliados_formula: 'day_of_month / days_in_month';
-  projection_method: 'existing_stable_historical_pace';
+  projection_method: 'existing_stable_historical_pace' | 'source_aligned_income';
   operational_projection_method: 'recent_valid_daily_average_7_calendar_days';
   operational_projection_window_calendar_days: number;
   operational_projection_min_valid_deltas: number;
@@ -1432,7 +1432,7 @@ export interface TrackBranchForecastDetailMetadata {
 export interface TrackBranchForecastDetailTotalProjectionBasis {
   metric_basis: 'total_mtd';
   includes_agregadoras: true;
-  source: 'existing_stable_forecast';
+  source: 'existing_stable_forecast' | 'source_aligned_income';
 }
 
 export interface TrackBranchForecastDetailSummary
@@ -1651,8 +1651,8 @@ export type TrackBranchForecastDetailComparableProjectionStatus =
 
 export interface TrackBranchForecastDetailComparableBaseProjection {
   status: TrackBranchForecastDetailComparableProjectionStatus;
-  method: 'stable_historical_pace_base';
-  formula: 'base_projected_close = real_base_mtd / historical_progress_pct';
+  method: 'stable_historical_pace_base' | 'source_aligned_base';
+  formula: 'base_projected_close = real_base_mtd / historical_progress_pct' | 'base_projected_close = shared_ultra_forecast';
   metric_basis: 'base_mtd';
   projected_close: number | null;
   confidence: string;
@@ -1760,6 +1760,9 @@ export type TrackForecastCenterProjectionMethod =
   | 'unavailable';
 export type TrackForecastCenterProjectionMethodStatus = 'available' | 'unavailable';
 export type TrackForecastCenterProjectionMethodReason =
+  | 'source_aligned_linear'
+  | 'unverified_income_components'
+  | 'incomplete_income_sources'
   | 'sufficient_branch_history'
   | 'under_twelve_operating_months'
   | 'insufficient_comparable_branch_history'
@@ -1898,6 +1901,7 @@ export interface TrackForecastCenterSummaryValues {
   gap_vs_goal_pace: number | null;
   gap_vs_goal_pace_pct: number | null;
   projected_close: number | null;
+  projected_close_covered_subtotal?: number | null;
   projected_close_comparable_to_goal: number | null;
   goal_month_comparable_to_projection: number | null;
   real_mtd_comparable_to_projection: number | null;
@@ -1910,7 +1914,7 @@ export interface TrackForecastCenterSummaryValues {
 
 export type TrackForecastCenterMetricKey = keyof TrackForecastCenterSummaryValues;
 export type TrackForecastCenterMetricCoverageMap = Record<
-  Exclude<TrackForecastCenterMetricKey, 'remaining_days'>,
+  Exclude<TrackForecastCenterMetricKey, 'remaining_days' | 'projected_close_covered_subtotal'>,
   TrackForecastCenterMetricCoverage
 >;
 
@@ -2051,24 +2055,24 @@ export interface TrackForecastCenterCutoff {
 }
 
 export interface TrackForecastCenterMethodology {
-  projection_formula: 'method_dependent_by_operational_age';
+  projection_formula: 'source_aligned_income' | 'method_dependent_by_operational_age';
   historical_projection_formula:
-    'projected_close = real_mtd / historical_progress_pct';
+    'projected_close = ultra_mtd / historical_progress_pct + aggregators_linear' | 'projected_close = real_mtd / historical_progress_pct';
   linear_projection_formula:
-    'projected_close = real_mtd / cutoff_day * days_in_month';
+    'projected_close = ultra_linear + aggregators_linear' | 'projected_close = real_mtd / cutoff_day * days_in_month';
   operational_age_threshold_months: 12;
   projection_method_resolution: {
     under_threshold: 'linear_mtd_pace';
     at_or_above_threshold: 'branch_historical_calendar_weights';
-    without_operational_date: 'legacy_rules';
+    without_operational_date: 'verified_history_or_linear' | 'legacy_rules';
   };
   calendar_method: TrackForecastCenterCalendarMethod;
   goal_basis: 'total_mtd';
   distribution_basis: 'venta_total_base';
-  aggregadoras_assumed_same_daily_shape: true;
+  aggregadoras_assumed_same_daily_shape: boolean;
   aggregate_method: 'sum_branch_forecasts';
   projection_method_priority: TrackForecastCenterProjectionMethod[];
-  fallback_is_linear: false;
+  fallback_is_linear: boolean;
 }
 
 export interface TrackForecastCenterLoaderInvocations {

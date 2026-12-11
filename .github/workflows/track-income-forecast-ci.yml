@@ -1,0 +1,107 @@
+name: Track Income Forecast CI
+on:
+  pull_request:
+    paths:
+      - 'backend/app/models/warehouse.py'
+      - 'backend/app/warehouse/services/track_*forecast*.py'
+      - 'backend/app/warehouse/services/track_daily_mart_service.py'
+      - 'backend/app/warehouse/services/track_excel_export_service.py'
+      - 'backend/app/track_alerts/services/track_*operational*.py'
+      - 'backend/tests/test_track_*forecast*.py'
+      - 'backend/tests/test_track_regional_income_projection.py'
+      - 'backend/migrations/versions/trkfcst121126_income_forecast_emissions.py'
+      - 'frontend/src/app/warehouse/track-forecast*/**'
+      - 'frontend/src/app/warehouse/track-intelligence-branch-operational/**'
+      - 'frontend/src/app/control-center/**'
+      - 'frontend/src/app/services/track.service.ts'
+      - 'frontend/tests/track-forecast-income-browser-e2e.cjs'
+      - '.github/workflows/track-income-forecast-ci.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: forecast_ci
+          POSTGRES_PASSWORD: synthetic-password
+          POSTGRES_DB: forecast_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U forecast_ci -d forecast_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      PYTHONPATH: .
+      PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+      SECRET_KEY: synthetic-forecast-ci
+      JWT_SECRET_KEY: synthetic-forecast-jwt-ci
+      SQLALCHEMY_DATABASE_URI: 'sqlite:///:memory:'
+      DATABASE_URL: 'sqlite:///:memory:'
+      TRACK_TARGETS_REFRESH_TEST_POSTGRES_URL: 'postgresql+psycopg2://forecast_ci:synthetic-password@127.0.0.1:5432/forecast_ci'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: python -m pip install -r requirements.txt pytest==8.3.5
+      - name: Check migration graph
+        run: |
+          python - <<'PY'
+          from alembic.script import ScriptDirectory
+          script = ScriptDirectory('migrations')
+          heads = script.get_heads()
+          assert len(heads) == 1, heads
+          assert 'trkfcst121126' in {r.revision for r in script.walk_revisions(base='base', head=heads[0])}
+          PY
+      - name: Forecast regression and PostgreSQL evidence
+        run: |
+          python -m pytest -q --tb=short -o addopts= \
+            tests/test_track_income_forecast_policy.py \
+            tests/test_track_income_forecast_shadow_service.py \
+            tests/test_track_income_forecast_migration.py \
+            tests/test_track_regional_income_projection.py \
+            tests/test_track_excel_export_service.py \
+            tests/test_track_regional_operational_service.py \
+            tests/test_track_branch_operational_detail_service.py \
+            tests/test_track_forecast_service.py \
+            tests/test_track_forecast_routes.py \
+            tests/test_track_forecast_center_service.py \
+            tests/test_track_forecast_center_routes.py \
+            tests/warehouse/test_track_daily_mart_ingresos_lineage.py \
+            tests/automation_control/test_track_roster_capture_stage2.py \
+            tests/warehouse/test_track_requested_canonical_close.py \
+            tests/warehouse/test_track_monthly_target_refresh.py
+  angular:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --legacy-peer-deps --ignore-scripts --no-audit --no-fund
+      - run: node node_modules/typescript/bin/tsc --noEmit --project tsconfig.app.json
+      - run: npm run build -- --configuration production
+      - name: Install isolated browser tooling
+        run: |
+          npm install --prefix "$RUNNER_TEMP/forecast-browser" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright@1.54.0
+          "$RUNNER_TEMP/forecast-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Forecast browser regression
+        run: PLAYWRIGHT_MODULE="$RUNNER_TEMP/forecast-browser/node_modules/playwright" node tests/track-forecast-income-browser-e2e.cjs

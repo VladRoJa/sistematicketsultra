@@ -37,6 +37,20 @@ Por sucursal:
 - menos de 12 meses operando: `linear_mtd_pace`;
 - 12 meses o más: ritmo histórico estable, sujeto a controles de calidad.
 
+Corrección de ingresos (en desarrollo): la curva histórica anterior corresponde
+sólo a Venta Total (Ultra). Se aplica exclusivamente al acumulado base, con su
+propia fecha; si no supera los controles de calidad, se identifica el respaldo
+lineal. Las agregadoras se estiman por su propio corte, usando el total agrupado
+si no existe procedencia individual verificada. No se publica un cierre completo
+si faltan componentes o no concilian. El cálculo histórico original se conserva
+como referencia, no debe volver a aplicarse al total combinado.
+
+Candidato experimental (M2, no activado): por cada fuente, acumulado más mediana
+del ingreso restante de los tres meses calendario anteriores completos; respaldo
+lineal explícito cuando falte histórico verificado. No se presume cero ante
+ausencia. La promoción requiere evidencia prospectiva y aprobaci?n de Finanzas.
+No implica cambios a los otros cuatro indicadores.
+
 Los agregados se construyen sumando forecasts de sucursal. No se vuelve a
 proyectar el total agregado.
 
@@ -121,3 +135,33 @@ Este contrato backend no modifica todavía:
 
 El siguiente paso es conectar los consumidores al mismo contrato sin duplicar
 fórmulas.
+
+
+### Evidencia prospectiva de ingresos (M4)
+
+- El registro experimental se prepara en la misma transacción del mart,
+  después de sellar su padrón. No requiere otro scheduler.
+- La bandera `TRACK_INCOME_FORECAST_SHADOW_ENABLED` está desactivada por defecto.
+  Si falla la captura experimental, se registra el fallo y se conserva el mart.
+- Cada versión registra un lote inmutable con SHA-256, acumulados, fechas e IDs
+  del puente de ingresos, comparables y resultados de los modelos. La evidencia
+  permanece aunque se elimine el mart de una vista preliminar reemplazada.
+- Los comparadores reproducidos al construir el mart no son un Excel archivado
+  ni prueba de consulta por un gerente. La evaluación debe incluir sólo versiones
+  publicadas exitosamente y cortes contemporáneos, diferenciados de reconstrucciones.
+- Los cierres usados por el candidato experimental son operativos de Track,
+  no cierres financieros aprobados. La cobertura diaria es una condición
+  conservadora, no prueba de antigüedad ni afiliación contractual.
+- El desglose se verifica con los snapshots identificados en el puente del mart;
+  la ausencia de fila no acredita cero. Si no se puede verificar una fuente,
+  no se inventa el componente. Los respaldos no duplican el total agrupado.
+- En el Centro de Forecast el cierre usa el contrato compartido; la trayectoria
+  diaria es ilustrativa, y la meta sólo se utiliza para calcular brechas.
+- No se promociona el candidato ni se cambian los horarios de ejecución en M4.
+
+- Cuando existe evidencia para la versión exacta, el contrato compartido
+  utiliza el sensibilizado corregido conservado en ella (no el candidato).
+  Verifica hash, identidad, fechas e importes de origen; no reconstruye
+  una cifra divergente ante evidencia inconsistente.
+- Las versiones sin evidencia se recalculan y se identifican como tales.
+  La existencia de una captura no demuestra que el gerente consultó ese corte.

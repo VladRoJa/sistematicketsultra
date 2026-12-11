@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+import logging
+import os
 from typing import Any
 
 from app.extensions import db
@@ -22,6 +24,8 @@ from app.warehouse.services.track_version_roster_capture_service import (
     capture_roster_for_version,
 )
 
+
+logger = logging.getLogger(__name__)
 
 SUPPORTED_GENERATION_MODES = frozenset(
     {
@@ -285,6 +289,19 @@ def build_track_daily_mart_for_date(
                 "ingreso_real_total_mtd": ingreso_real_total_mtd,
                 "ingreso_real_mtd": ingreso_real_mtd,
 
+                # Freeze exact bridge lineage for the shadow forecast before
+                # that mutable bridge is refreshed again. Not a mart schema change.
+                "forecast_provider_lineage": {
+                    "wellhub": {
+                        "snapshot_id": getattr(ingresos_row, "source_snapshot_id_wellhub", None),
+                        "amount": getattr(ingresos_row, "ingreso_wellhub_mtd", None),
+                    },
+                    "totalpass": {
+                        "snapshot_id": getattr(ingresos_row, "source_snapshot_id_totalpass", None),
+                        "amount": getattr(ingresos_row, "ingreso_totalpass_mtd", None),
+                    },
+                },
+
                 # F5
                 "clientes_nuevos_real_mtd": (
                     nuevos_row.clientes_nuevos_real_mtd if nuevos_row else None
@@ -477,6 +494,7 @@ def refresh_track_daily_mart_for_date(
             )
 
         roster_capture = None
+        forecast_capture = None
         if track_daily_version_id is not None:
             # Same SQLAlchemy transaction as these exact mart rows. DB triggers
             # require a fresh running version and forbid retrospective editing.
@@ -487,6 +505,22 @@ def refresh_track_daily_mart_for_date(
                 mart_rows=rows,
                 generation_mode=normalized_generation_mode,
             )
+            # Disabled by default. Failure of experimental evidence must not
+            # prevent publication of the operational mart or invalidate its roster.
+            if os.getenv("TRACK_INCOME_FORECAST_SHADOW_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}:
+                try:
+                    from app.warehouse.services.track_income_forecast_shadow_service import capture_income_forecast_emission
+                    with db.session.begin_nested():
+                        forecast_capture = capture_income_forecast_emission(
+                            version_id=track_daily_version_id,
+                            track_date=track_date,
+                            generation_mode=normalized_generation_mode,
+                            rows=rows,
+                            roster=roster_capture,
+                        )
+                except Exception:
+                    logger.exception("Track income shadow capture failed for version %s", track_daily_version_id)
+                    forecast_capture = {"status": "failed"}
 
         db.session.commit()
 
@@ -500,6 +534,7 @@ def refresh_track_daily_mart_for_date(
         "generation_mode": normalized_generation_mode,
         "rows_inserted": len(rows),
         "roster_capture": roster_capture,
+        "forecast_capture": forecast_capture,
     }
     
     

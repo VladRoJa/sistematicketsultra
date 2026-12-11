@@ -204,6 +204,7 @@ def _build_branch_item(
             cutoff_day=track_date.day,
             current_income_mtd=income_value,
             first_store_income_date=first_store_income_date,
+            mart_row=mart_row,
         )
     )
 
