@@ -21,7 +21,7 @@ from app.models.warehouse import (
     TrackDailyMartORM,
     TrackDailyVersionORM,
 )
-from app.warehouse.services.track_income_forecast_policy import OFFICIAL_POLICY_VERSION
+from app.warehouse.services.track_income_forecast_policy import official_policy_for_date
 from app.warehouse.services.track_version_roster_capture_service import (
     capture_roster_for_version,
 )
@@ -512,7 +512,10 @@ def refresh_track_daily_mart_for_date(
             official = os.getenv("TRACK_INCOME_FORECAST_3M_ENABLED", "").strip().lower() in enabled
             if official:
                 version = db.session.get(TrackDailyVersionORM, track_daily_version_id)
-                version.income_forecast_policy_version = OFFICIAL_POLICY_VERSION
+                policy = official_policy_for_date(
+                    track_date, december_enabled=os.getenv("TRACK_INCOME_FORECAST_DECEMBER_ENABLED", "").strip().lower() in enabled,
+                )
+                version.income_forecast_policy_version = policy
                 db.session.flush()
             # Capture both references even when 3M becomes the published policy.
             # A failed capture leaves the forecast unavailable, not a silent fallback.
@@ -526,7 +529,7 @@ def refresh_track_daily_mart_for_date(
                             generation_mode=normalized_generation_mode,
                             rows=rows,
                             roster=roster_capture,
-                            official=official,
+                            official=official, policy_version=policy if official else None,
                         )
                 except Exception:
                     logger.exception("Track income forecast capture failed for version %s", track_daily_version_id)

@@ -68,7 +68,8 @@ def test_linear_reference_uses_source_dates():
 
 
 @pytest.mark.parametrize("missing_totalpass_day", [False, True])
-def test_capture_three_source_candidate_and_persisted_comparators(monkeypatch, missing_totalpass_day):
+@pytest.mark.parametrize("december", [False, True])
+def test_capture_three_source_candidate_and_persisted_comparators(monkeypatch, missing_totalpass_day, december):
     monkeypatch.setattr(s, "_now_utc", lambda: CAPTURED)
     current_base=snap(100,CUT)
     rows=[dict(sucursal_canon="A",track_date=CUT.isoformat(),
@@ -114,9 +115,11 @@ def test_capture_three_source_candidate_and_persisted_comparators(monkeypatch, m
     monkeypatch.setattr(s,"load_first_store_income_dates_bulk",lambda _:{"A":date(2026,1,1)})
     monkeypatch.setattr(s,"build_branch_income_projection_summary",
                         lambda **kwargs:{"projected_close":"444","status":"available"})
+    monkeypatch.setattr(s,"_load_december_profile",lambda *_:{"ratios":{"11":D("0.5")}, "cohort":["A"]})
+    policy = s.DECEMBER_POLICY_VERSION if december else s.OFFICIAL_POLICY_VERSION
     result=s.capture_income_forecast_emission(version_id=99,track_date=CUT,
         generation_mode="manual_preview",rows=rows,
-        roster={"sealed":True,"expected_branch_count":1,"roster_sha256":"a"*64}, official=True)
+        roster={"sealed":True,"expected_branch_count":1,"roster_sha256":"a"*64}, official=True, policy_version=policy)
     assert result["status"]=="captured"
     record=session.add.call_args.args[0]
     branch=record.payload["branches"][0]
@@ -127,8 +130,16 @@ def test_capture_three_source_candidate_and_persisted_comparators(monkeypatch, m
     assert D(branch["candidate"]["projected_close"]) == (D("391") if missing_totalpass_day else D("390"))
     assert components["ultra"]["method"] == components["wellhub"]["method"] == "remaining_median_3m"
     assert components["totalpass"]["method"] == ("linear_mtd_pace" if missing_totalpass_day else "remaining_median_3m")
-    assert record.policy_version == s.OFFICIAL_POLICY_VERSION
-    assert record.payload["policy_version"] == s.OFFICIAL_POLICY_VERSION
+    assert record.policy_version == policy
+    assert record.payload["policy_version"] == policy
+    if december:
+        projection = branch["december_projection"]
+        assert D(projection["projected_close"]) == (D("311") if missing_totalpass_day else D("310"))
+        assert projection["components"]["ultra"]["method"] == "december_national_pace"
+        assert projection["components"]["wellhub"] == components["wellhub"]
+        assert projection["components"]["totalpass"] == components["totalpass"]
+    else:
+        assert "december_projection" not in branch
     assert record.payload["financial_close_verified"] is False
     assert record.payload["reference_kind"]=="calculated_at_mart_build_not_archived_publication"
     assert s._json_payload(record.payload)[1]==record.payload_sha256
@@ -145,3 +156,18 @@ def test_capture_refuses_duplicate_or_inconsistent_roster(monkeypatch):
             generation_mode="manual_preview",rows=[{"sucursal_canon":"A"}],
             roster={"sealed":True,"expected_branch_count":1})
     session.add.assert_not_called()
+
+
+def test_december_profile_common_complete_cohort_and_digest():
+    daily = {}
+    for month in s._december_months(CUT):
+        for canon in ("A","B"):
+            daily[canon,month] = {d:D("10") for d in s._days(month)}
+    # B joined during the first comparison year; exclude it from both years.
+    del daily["B",date(2024,9,1)]
+    profile = s._build_december_profile(CUT,("A","B"),daily)
+    assert profile["cohort"] == ["A"]
+    assert profile["ratios"]["11"] == D(11)/D(31)
+    payload,digest=s._json_payload(profile)
+    assert s._json_payload(payload)[1]==digest
+    assert s._build_december_profile(CUT,("A","B","C"),daily)["ratios"] == {}

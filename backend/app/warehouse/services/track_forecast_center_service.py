@@ -1111,7 +1111,7 @@ def calculate_compact_branch_forecast(
     if projected_close is None:
         projection_method = "unavailable"
         projection_method_reason = (income.get("quality_issue") or {}).get("code", "projection_unavailable")
-    elif any(component.get("method") in {"historical_base_pace", "remaining_median_3m"}
+    elif any(component.get("method") in {"historical_base_pace", "remaining_median_3m", "december_national_pace"}
              for component in income.get("components", {}).values()):
         projection_method = "branch_historical_calendar_weights"
         projection_method_reason = "sufficient_branch_history"
@@ -1678,7 +1678,9 @@ def _build_quality(
     summary = aggregate_forecast_center_results(
         results, eligible_branch_count=len(selected_branches)
     )
-    official_3m = getattr(resolved_version, "income_forecast_policy_version", None) == "remaining-median-3m-v1"
+    policy = getattr(resolved_version, "income_forecast_policy_version", None)
+    official_december = policy == "december-national-pace-v1"
+    official_3m = policy == "remaining-median-3m-v1" or official_december
     known_goal = summary["goal_month"]
     goal_with_projection, _ = _sum_values(
         result.summary["goal_month"]
@@ -1841,7 +1843,8 @@ def _build_quality(
             "projection_formula": "source_aligned_income",
             "forecast_policy": getattr(resolved_version, "income_forecast_policy_version", None),
             "historical_projection_formula": (
-                "sum(source_actual + median(last_3_months_remaining))" if official_3m
+                "ultra_mtd / december_national_progress + providers_3m" if official_december
+                else "sum(source_actual + median(last_3_months_remaining))" if official_3m
                 else "projected_close = ultra_mtd / historical_progress_pct + aggregators_linear"
             ),
             "linear_projection_formula": (

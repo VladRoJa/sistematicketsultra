@@ -241,3 +241,46 @@ M4 conecta los consumidores al mismo contrato sin duplicar fórmulas.
   comparadores se reconstruyen en la captura, no son necesariamente los
   importes archivados de la interfaz previa. La evaluación es repetible
   indicando ID del cierre; no cambia el modelo ni las metas por sí misma.
+
+
+### Regla exclusiva de diciembre (2026-12-11)
+
+- La política de los meses de enero a noviembre permanece sin cambios. Cuando
+  ambas banderas `TRACK_INCOME_FORECAST_3M_ENABLED` y
+  `TRACK_INCOME_FORECAST_DECEMBER_ENABLED` están activas, sólo nuevas versiones
+  con fecha comercial en diciembre usan `december-national-pace-v1`.
+  La segunda bandera queda apagada por defecto; su desactivación afecta
+  nuevas versiones, no las emisiones congeladas.
+- Ultra usa el promedio aritmético de dos porcentajes nacionales: acumulado al
+  mismo día de diciembre dividido por el cierre de cada uno de los dos
+  diciembres anteriores. Cada sucursal divide su acumulado real de Ultra
+  entre ese porcentaje común, sin usar su meta ni el pronóstico de Finanzas.
+  Se usa su propia fecha comercial de Venta Total. Al cierre de mes prevalece
+  el ingreso real completo. Wellhub y TotalPass conservan el 3M y sus
+  controles de calidad y fechas de corte.
+- El perfil se construye sobre snapshots diarios canónicos de Venta Total
+  de septiembre a diciembre de los dos años precedentes, disponibles al
+  capturar la emisión; se exige trayectoria completa y cierre positivo en
+  los ocho meses de cada sucursal. Se usa el mismo conjunto en ambos
+  años. Es un proxy de operación madura, no una certificación financiera.
+  Para no denominar nacional a un fragmento, se requiere al menos la mitad
+  de las sucursales actuales en el conjunto histórico. Si no hay dos
+  diciembres utilizables o el porcentaje del corte no es válido, Ultra
+  utiliza respaldo lineal explícito; no se alteran las agregadoras.
+- Se congela el perfil, sus snapshots, los dos porcentajes y el resultado
+  de diciembre en la misma emisión, además del candidato 3M sin modificar.
+  La evaluación mensual compara el resultado de diciembre contra el 3M y
+  los demás comparadores en los mismos casos. No se modifica automáticamente
+  la metodología. No se necesita una nueva migración.
+- Comparación retrospectiva de Astra en diciembre 2025: 21 sucursales,
+  siete cortes, WAPE 5.04% nacional, 6.10% regional, 8.80% combinado,
+  11.41% lineal, 14.00% 3M. Sólo un diciembre anterior utilizable en
+  ese backtest; materialización posterior a la fecha simulada, no prueba
+  prospectiva. La metodología original de Finanzas no está confirmada.
+- Reproducción aritmética local del corte 5794 con los datos extraídos
+  y las funciones puras reales: 21 sucursales elegibles en 2024 y 2025,
+  avance al día 11 de 39.42133749% y 40.56199295%; promedio 39.99166522%.
+  Las 26 referencias 3M coinciden al centavo con el replay anterior.
+  Nuevo total: 19,472,563.28 MXN frente a 23,936,571.04 MXN de 3M.
+  Esta prueba no sustituye la integración con PostgreSQL. Docker Desktop
+  no estaba disponible al realizarla.

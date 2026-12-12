@@ -89,3 +89,28 @@ class IncomePolicyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_december_policy_selected_only_for_december_and_explicit_rollout():
+    from app.warehouse.services.track_income_forecast_policy import (
+        official_policy_for_date, DECEMBER_POLICY_VERSION, OFFICIAL_POLICY_VERSION,
+    )
+    from datetime import date
+    for month in range(1,13):
+        cut=date(2026,month,11)
+        assert official_policy_for_date(cut)==OFFICIAL_POLICY_VERSION
+        assert official_policy_for_date(cut,december_enabled=True)==(
+            DECEMBER_POLICY_VERSION if month==12 else OFFICIAL_POLICY_VERSION)
+
+
+def test_december_base_projection_and_fallback():
+    from app.warehouse.services.track_income_forecast_policy import forecast_december_base, Observation
+    from datetime import date
+    from decimal import Decimal
+    d=date(2026,12,11)
+    obs=Observation(d,Decimal("100000"))
+    assert forecast_december_base(d,obs,Decimal(".4")).amount==Decimal("250000")
+    assert forecast_december_base(d,obs,None).method=="linear_mtd_pace"
+    assert forecast_december_base(d,None,Decimal(".4")).amount is None
+    end=date(2026,12,31)
+    assert forecast_december_base(end,Observation(end,Decimal("12")),None).amount==Decimal("12")

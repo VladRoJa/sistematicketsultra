@@ -41,3 +41,13 @@ def test_roster_mismatch_not_scored():
     assert report["status"] == "insufficient_evidence"
     assert report["national_complete_cuts"] == 0
     assert report["coverage"]["missing_or_invalid_emissions"] == 1
+
+
+def test_december_metrics_preserve_3m_comparator():
+    entry=branch("120","130","140","150")
+    entry["december_projection"]={"projected_close":"105"}
+    report=summarize_monthly_emissions(close_amounts={"A":D(100)},close_roster={"A"},
+        emissions=[{"track_date":date(2026,12,11),"local_hour":9,"roster":{"A"},
+                    "branches":{"A":entry}}],include_december=True)
+    assert report["national_complete"]["forecast_december"]["wape_pct"]==5
+    assert report["national_complete"]["forecast_3m"]["wape_pct"]==20

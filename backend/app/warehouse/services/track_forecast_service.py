@@ -36,7 +36,7 @@ from app.warehouse.services.track_branch_cohort_service import (
 
 from app.warehouse.services.track_income_forecast_policy import (
     Observation,
-    OFFICIAL_POLICY_VERSION,
+    OFFICIAL_POLICY_VERSION, DECEMBER_POLICY_VERSION, OFFICIAL_POLICIES,
     forecast_legacy_components,
     summarize,
 )
@@ -2476,10 +2476,10 @@ def _get_income_forecast_origin(version_id: int, cutoff: date) -> int:
     return cache[key]
 
 
-def _version_uses_3m(version_id: int) -> bool:
+def _version_income_policy(version_id: int) -> str | None:
     def lookup():
         version = db.session.get(TrackDailyVersionORM, version_id)
-        return getattr(version, "income_forecast_policy_version", None) == OFFICIAL_POLICY_VERSION
+        return getattr(version, "income_forecast_policy_version", None)
     if not has_request_context():
         return lookup()
     cache = getattr(g, "_track_income_forecast_policy", None)
@@ -2490,11 +2490,13 @@ def _version_uses_3m(version_id: int) -> bool:
     return cache[version_id]
 
 
-def _unavailable_recorded_income(version_id, basis, *, official=False):
+def _unavailable_recorded_income(version_id, basis, *, policy=None):
     return {
         "status": "insufficient_history", "method": "source_aligned_income",
-        "projection_label": "Mediana de ingresos restantes" if official else "Ultra y agregadoras por fecha de corte",
-        "forecast_policy": OFFICIAL_POLICY_VERSION if official else "corrected_reference",
+        "projection_label": ("Avance nacional de diciembre" if policy == DECEMBER_POLICY_VERSION
+                             else "Mediana de ingresos restantes" if policy == OFFICIAL_POLICY_VERSION
+                             else "Ultra y agregadoras por fecha de corte"),
+        "forecast_policy": policy or "corrected_reference",
         "projected_close": None, "covered_subtotal": None, "components": {},
         "historical_progress_pct_at_cutoff": None, "historical_months": 0,
         "confidence": None, "calculation_basis": basis,
@@ -2504,7 +2506,7 @@ def _unavailable_recorded_income(version_id, basis, *, official=False):
     }
 
 
-def _candidate_projection_for_read(candidate):
+def _candidate_projection_for_read(candidate, policy=OFFICIAL_POLICY_VERSION):
     # Stable API shape for all existing consumers; raw evidence stays immutable.
     if not isinstance(candidate, dict) or candidate.get("status") not in {"available", "partial", "unavailable"}:
         return None
@@ -2519,12 +2521,13 @@ def _candidate_projection_for_read(candidate):
     return {
         "status": "available" if complete else "insufficient_history",
         "method": "source_aligned_income",
-        "forecast_policy": OFFICIAL_POLICY_VERSION,
-        "projection_label": "Mediana de ingresos restantes",
+        "forecast_policy": policy,
+        "projection_label": "Avance nacional de diciembre" if policy == DECEMBER_POLICY_VERSION else "Mediana de ingresos restantes",
         "projected_close": candidate.get("projected_close"),
         "covered_subtotal": candidate.get("covered_subtotal"),
         "historical_progress_pct_at_cutoff": None,
-        "historical_months": 3 if any(v.get("method") == "remaining_median_3m" for v in components.values()) else 0,
+        "historical_months": (2 if components.get("ultra", {}).get("method") == "december_national_pace"
+                              else 3 if any(v.get("method") == "remaining_median_3m" for v in components.values()) else 0),
         "confidence": None,
         "quality_issue": None if complete else {"code": "incomplete_income_sources", "message": "Falta un ingreso o un reporte utilizable."},
         "components": {k: {"actual_mtd": v.get("actual"), "projected_close": v.get("amount"),
@@ -2546,7 +2549,7 @@ def _recorded_income_projection(
     """Use frozen operational result for an exact emitted version.
 
     Historical versions with no artifact are recalculated, not certified as
-    a prior publication. Only versions explicitly designated 3M use the candidate.
+    a prior publication. Only versions explicitly designated an official policy use its frozen projection.
     """
     version_id = getattr(mart_row, "track_daily_version_id", None)
     if type(version_id) is not int or version_id <= 0 or not has_app_context():
@@ -2558,8 +2561,9 @@ def _recorded_income_projection(
         if origin_id != version_id:
             emission = _get_recorded_income_emission(origin_id)
         if emission is None:
-            if _version_uses_3m(version_id):
-                return _unavailable_recorded_income(version_id, "missing_version_evidence", official=True)
+            policy = _version_income_policy(version_id)
+            if policy in OFFICIAL_POLICIES:
+                return _unavailable_recorded_income(version_id, "missing_version_evidence", policy=policy)
             return None
     payload = emission.payload
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
@@ -2569,16 +2573,19 @@ def _recorded_income_projection(
     branch = entries[0] if len(entries) == 1 else {}
     base_date = getattr(mart_row, "source_business_date_ingresos", None)
     agg_date = getattr(mart_row, "source_business_date_agregadoras", None)
-    official = getattr(emission, "policy_version", None) == OFFICIAL_POLICY_VERSION
-    projection = (_candidate_projection_for_read(branch.get("candidate")) if official
+    policy = getattr(emission, "policy_version", None)
+    official = policy in OFFICIAL_POLICIES
+    projection_key = "december_projection" if policy == DECEMBER_POLICY_VERSION else "candidate"
+    projection = (_candidate_projection_for_read(branch.get(projection_key), policy) if official
                   else branch.get("corrected_reference"))
     valid = (
         emission.track_date == cutoff
         and payload.get("version_id") == origin_id
         and payload.get("track_date") == cutoff.isoformat()
         and digest == emission.payload_sha256
-        and (not official or (payload.get("policy_version") == OFFICIAL_POLICY_VERSION and _version_uses_3m(version_id)))
-        and (official or getattr(emission, "policy_version", None) != "remaining-median-3m-shadow-v1" or not _version_uses_3m(version_id))
+        and (not official or (payload.get("policy_version") == policy and _version_income_policy(version_id) == policy))
+        and (policy != DECEMBER_POLICY_VERSION or cutoff.month == 12)
+        and (official or policy != "remaining-median-3m-shadow-v1" or _version_income_policy(version_id) not in OFFICIAL_POLICIES)
         and _same_recorded_value(branch.get("base"), getattr(mart_row, "ingreso_real_base_mtd", None))
         and _same_recorded_value(branch.get("aggregators"), getattr(mart_row, "ingreso_real_agregadora_mtd", None))
         and _same_recorded_value(branch.get("total"), current_income_mtd)
@@ -2589,7 +2596,7 @@ def _recorded_income_projection(
         and projection.get("method") == "source_aligned_income"
     )
     if not valid:
-        return _unavailable_recorded_income(version_id, "recorded_version_mismatch", official=official)
+        return _unavailable_recorded_income(version_id, "recorded_version_mismatch", policy=policy if official else None)
     return {
         **deepcopy(projection),
         "calculation_basis": "recorded_version" if origin_id == version_id else "recorded_target_copy",
@@ -4226,7 +4233,10 @@ def build_venta_total_forecast(
         "formula_key": "source_aligned_income",
         "formula": "projected_close = sum(branch_ultra_forecast + branch_aggregators_forecast)",
         "plain_text": (
-            ("Por fuente, sumamos el ingreso acumulado y el ingreso restante tipico de los ultimos tres meses completos; "
+            ("En diciembre, Ultra se proyecta con el avance nacional promedio de los dos diciembres anteriores; "
+             "las agregadoras conservan los tres meses recientes. Sumamos los cierres por sucursal."
+             if any(f.get("forecast_policy") == DECEMBER_POLICY_VERSION for f in income_forecasts.values()) else
+             "Por fuente, sumamos el ingreso acumulado y el ingreso restante tipico de los ultimos tres meses completos; "
              "si falta historial, usamos el ritmo diario. Sumamos los cierres de las sucursales."
              if any(f.get("forecast_policy") == OFFICIAL_POLICY_VERSION for f in income_forecasts.values())
              else "El cierre suma las proyecciones por sucursal: Ultra segun su avance historico o ritmo lineal, y agregadoras segun su propio corte.")

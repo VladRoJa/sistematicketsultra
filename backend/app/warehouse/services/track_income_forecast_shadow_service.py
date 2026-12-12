@@ -32,6 +32,7 @@ from app.warehouse.services.track_forecast_service import (
 )
 from app.warehouse.services.track_income_forecast_policy import (
     History, Observation, forecast_candidate, preceding_months, summarize, OFFICIAL_POLICY_VERSION,
+    DECEMBER_POLICY_VERSION, OFFICIAL_POLICIES, forecast_december_base,
 )
 
 POLICY_VERSION = "remaining-median-3m-shadow-v1"
@@ -271,14 +272,99 @@ def _now_utc():
     return datetime.now(timezone.utc)
 
 
-def capture_income_forecast_emission(*, version_id, track_date, generation_mode, rows, roster, official=False):
+def _december_months(cutoff):
+    return tuple(date(year, month, 1) for year in (cutoff.year - 2, cutoff.year - 1)
+                 for month in (9, 10, 11, 12))
+
+
+def _build_december_profile(cutoff, canons, daily):
+    """Same mature historical cohort in both years; no current income or goal."""
+    months = _december_months(cutoff)
+    cohort = sorted(c for c in canons if all(
+        set(daily.get((c, m), {})) == _days(m)
+        and sum(daily[(c, m)].values(), ZERO) > ZERO
+        for m in months
+    ))
+    result = {"cohort": cohort, "eligible_branch_count": len(cohort),
+              "current_branch_count": len(canons), "years": [], "ratios": {}}
+    # A single club or sparse regional fragment is not a national profile.
+    if not cohort or len(cohort) * 2 < len(canons):
+        result["reason"] = "insufficient_common_historical_cohort"
+        return result
+    shares = []
+    for year in (cutoff.year - 2, cutoff.year - 1):
+        month = date(year, 12, 1)
+        totals = {d: sum((daily[(c, month)][month.replace(day=d)] for c in cohort), ZERO)
+                  for d in range(1, 32)}
+        close = sum(totals.values(), ZERO)
+        cumulative = ZERO
+        ratios = {}
+        for d in range(1, 32):
+            cumulative += totals[d]
+            ratios[str(d)] = cumulative / close
+        shares.append(ratios)
+        result["years"].append({"year": year, "close": close, "ratios": ratios})
+    result["ratios"] = {d: (shares[0][d] + shares[1][d]) / Decimal(2)
+                        for d in shares[0]}
+    return result
+
+
+def _load_december_profile(cutoff, canons, captured):
+    # Raw canonical Venta Total supplies the older years even when no Track
+    # mart existed. Require complete daily rows, positive month close, and
+    # three preceding complete months as the operational maturity proxy.
+    months = _december_months(cutoff)
+    snaps = {}
+    for snap in VentaTotalSnapshotORM.query.filter(
+        VentaTotalSnapshotORM.business_date.in_([_end(m) for m in months]),
+        VentaTotalSnapshotORM.report_type_key == "venta_total",
+        VentaTotalSnapshotORM.snapshot_kind == "daily",
+        VentaTotalSnapshotORM.is_canonical.is_(True),
+        VentaTotalSnapshotORM.captured_at <= captured,
+        VentaTotalSnapshotORM.created_at <= captured,
+        VentaTotalSnapshotORM.updated_at <= captured,
+    ).order_by(VentaTotalSnapshotORM.business_date, VentaTotalSnapshotORM.captured_at.desc(),
+               VentaTotalSnapshotORM.id.desc()).all():
+        if snap.business_date not in snaps:
+            snaps[snap.business_date] = snap
+    selected = {s.id: s.business_date.replace(day=1) for s in snaps.values()
+                if _usable_snapshot(s, captured)}
+    daily = defaultdict(dict)
+    if selected:
+        query = text("""
+            SELECT snapshot_id, sucursal_canon, sale_date, business_month, total
+            FROM track_venta_total_daily_branch_agg
+            WHERE snapshot_id IN :ids AND sucursal_canon IN :canons
+              AND created_at <= :captured AND updated_at <= :captured
+        """).bindparams(bindparam("ids", expanding=True), bindparam("canons", expanding=True))
+        for row in db.session.execute(query, {"ids": tuple(selected), "canons": canons,
+                                              "captured": captured}).mappings():
+            month = selected[row["snapshot_id"]]
+            if row["business_month"] != month or row["sale_date"] not in _days(month):
+                continue
+            key = (row["sucursal_canon"], month)
+            value = _decimal(row["total"])
+            if value is None or row["sale_date"] in daily[key]:
+                raise ValueError("Invalid December daily evidence")
+            daily[key][row["sale_date"]] = value
+    profile = _build_december_profile(cutoff, canons, daily)
+    profile["snapshots"] = [_snapshot_evidence(s) for s in snaps.values() if s.id in selected]
+    profile["close_basis"] = "canonical_venta_total_not_finance_approved"
+    return profile
+
+
+def capture_income_forecast_emission(*, version_id, track_date, generation_mode, rows, roster, official=False, policy_version=None):
     """Stage evidence once in caller's savepoint, before the mart commit.
 
     Publication is not yet known; later evaluation must join the successful
     version and never claim that a manager actually consulted this emission.
     """
     captured = _now_utc()
-    policy_version = OFFICIAL_POLICY_VERSION if official else POLICY_VERSION
+    policy_version = policy_version or (OFFICIAL_POLICY_VERSION if official else POLICY_VERSION)
+    if (official and policy_version not in OFFICIAL_POLICIES
+            or not official and policy_version != POLICY_VERSION
+            or policy_version == DECEMBER_POLICY_VERSION and track_date.month != 12):
+        raise ValueError("Invalid forecast policy for version")
     if not roster or not roster.get("sealed"):
         raise ValueError("Missing sealed roster")
     canons = tuple(sorted(r["sucursal_canon"] for r in rows))
@@ -296,6 +382,8 @@ def capture_income_forecast_emission(*, version_id, track_date, generation_mode,
     series = _load_historical_series_bulk(branch_canons=canons, target_month=track_date.replace(day=1),
                                           cutoff_day=track_date.day)
     first_dates = load_first_store_income_dates_bulk(canons)
+    december_profile = (_load_december_profile(track_date, canons, captured)
+                        if policy_version == DECEMBER_POLICY_VERSION else None)
     output = []
     for row in sorted(rows, key=lambda r: r["sucursal_canon"]):
         canon = row["sucursal_canon"]
@@ -374,9 +462,17 @@ def capture_income_forecast_emission(*, version_id, track_date, generation_mode,
                             p: value[1].id for p, value in pair.items()
                         },
                     }
-        candidate = summarize(forecast_candidate(track_date, observations, histories,
-                                                  grouped_aggregators=group, split_verified=split_verified))
+        components = forecast_candidate(track_date, observations, histories,
+                                        grouped_aggregators=group, split_verified=split_verified)
+        candidate = summarize(components)
         candidate["components"] = {k: asdict(v) for k, v in candidate["components"].items()}
+        december_projection = None
+        if december_profile is not None:
+            ratio = december_profile["ratios"].get(str(base_date.day)) if base_date else None
+            december_projection = summarize({
+                **components, "ultra": forecast_december_base(track_date, observations.get("ultra"), ratio),
+            })
+            december_projection["components"] = {k: asdict(v) for k, v in december_projection["components"].items()}
         # Reconstruct both legacy reference and corrected reference on the
         # exact same captured inputs; do not claim an archived Excel exists.
         previous = build_branch_income_projection_summary(
@@ -402,6 +498,7 @@ def capture_income_forecast_emission(*, version_id, track_date, generation_mode,
             "linear_excel_reference": _linear_excel(row, track_date),
             "legacy_sensitized_reference": previous, "corrected_reference": corrected,
             "candidate": candidate,
+            **({"december_projection": december_projection} if december_profile is not None else {}),
         })
     payload, digest = _json_payload({
         "policy_version": policy_version, "version_id": version_id, "track_date": track_date,
@@ -416,6 +513,7 @@ def capture_income_forecast_emission(*, version_id, track_date, generation_mode,
         "historical_contract_eligibility_verified": False,
         "reference_kind": "calculated_at_mart_build_not_archived_publication",
         "branches": output,
+        **({"december_profile": december_profile} if december_profile is not None else {}),
     })
     db.session.add(TrackIncomeForecastEmissionORM(
         version_id=version_id, track_date=track_date, captured_at_utc=captured,
