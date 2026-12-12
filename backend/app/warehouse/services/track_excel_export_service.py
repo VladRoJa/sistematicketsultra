@@ -2654,7 +2654,9 @@ def _build_info_sheet(
         [
             "Ingresos",
             "Por sucursal",
-            ("Ingreso acumulado + restante típico de los últimos 3 meses por fuente; respaldo lineal"
+            ("Ultra / avance nacional de diciembre; agregadoras 3M; respaldo lineal"
+             if getattr(resolved_version, "income_forecast_policy_version", None) == "december-national-pace-v1"
+             else "Ingreso acumulado + restante típico de los últimos 3 meses por fuente; respaldo lineal"
              if getattr(resolved_version, "income_forecast_policy_version", None) == "remaining-median-3m-v1"
              else "<12 meses: lineal MTD; >=12 meses: avance histórico propio"),
             "Tabla de ingresos por sucursal",

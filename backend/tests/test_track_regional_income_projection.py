@@ -284,7 +284,7 @@ def test_official_3m_reads_frozen_candidate_and_never_legacy_on_missing_evidence
     record=SimpleNamespace(track_date=mart.track_date,payload=payload,payload_sha256=digest,
                            policy_version=OFFICIAL_POLICY_VERSION)
     with patch.object(service,"has_app_context",return_value=True), \
-         patch.object(service,"_version_uses_3m",return_value=True), \
+         patch.object(service,"_version_income_policy",return_value=OFFICIAL_POLICY_VERSION), \
          patch.object(service,"_get_recorded_income_emission",return_value=record), \
          patch.object(service,"_build_historical_curve") as curve:
         result=_source_aligned_summary(mart)
@@ -304,3 +304,30 @@ def test_official_3m_reads_frozen_candidate_and_never_legacy_on_missing_evidence
             assert copied["projected_close"]=="825000.01"
             assert copied["calculation_basis"]=="recorded_target_copy"
         curve.assert_not_called()
+
+
+def test_december_reader_selects_only_frozen_december_projection():
+    from types import SimpleNamespace
+    from app.warehouse.services.track_income_forecast_shadow_service import _json_payload
+    from app.warehouse.services.track_income_forecast_policy import DECEMBER_POLICY_VERSION, OFFICIAL_POLICY_VERSION
+    mart=_source_aligned_mart(track_daily_version_id=5793,source_snapshot_id_ingresos=123)
+    def projection(total,method):
+        return {"status":"available","projected_close":total,"covered_subtotal":total,
+                "components":{"ultra":{"method":method},"aggregators":{"method":"linear_mtd_pace"}}}
+    payload,digest=_json_payload({"policy_version":DECEMBER_POLICY_VERSION,"version_id":5793,
+        "track_date":mart.track_date,"branches":[{"sucursal_canon":"INDEPENDENCIA",
+        "base":mart.ingreso_real_base_mtd,"aggregators":mart.ingreso_real_agregadora_mtd,
+        "total":Decimal("356185.73"),"base_date":mart.source_business_date_ingresos,
+        "aggregators_date":mart.source_business_date_agregadoras,"base_snapshot_id":123,
+        "candidate":projection("900000","remaining_median_3m"),
+        "december_projection":projection("800000","december_national_pace")}]})
+    record=SimpleNamespace(track_date=mart.track_date,payload=payload,payload_sha256=digest,
+                           policy_version=DECEMBER_POLICY_VERSION)
+    with patch.object(service,"has_app_context",return_value=True), \
+         patch.object(service,"_version_income_policy",return_value=DECEMBER_POLICY_VERSION), \
+         patch.object(service,"_get_recorded_income_emission",return_value=record):
+        result=_source_aligned_summary(mart)
+        assert result["forecast_policy"]==DECEMBER_POLICY_VERSION
+        assert result["projected_close"]=="800000"
+        with patch.object(service,"_version_income_policy",return_value=OFFICIAL_POLICY_VERSION):
+            assert _source_aligned_summary(mart)["projected_close"] is None

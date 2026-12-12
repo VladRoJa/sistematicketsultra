@@ -14,7 +14,13 @@ ZERO = Decimal("0")
 CENT = Decimal("0.01")
 MAX_PROVIDER_LAG = 2
 OFFICIAL_POLICY_VERSION = "remaining-median-3m-v1"
+DECEMBER_POLICY_VERSION = "december-national-pace-v1"
+OFFICIAL_POLICIES = (OFFICIAL_POLICY_VERSION, DECEMBER_POLICY_VERSION)
 SOURCES = ("ultra", "wellhub", "totalpass")
+
+
+def official_policy_for_date(cutoff: date, *, december_enabled: bool = False) -> str:
+    return DECEMBER_POLICY_VERSION if december_enabled and cutoff.month == 12 else OFFICIAL_POLICY_VERSION
 
 
 @dataclass(frozen=True)
@@ -114,6 +120,20 @@ def forecast_source(
             return _linear(obs, cutoff, "insufficient_verified_history")
         pending.append(point.close - point.amount)
     return _project(obs, obs.amount + median(pending), "remaining_median_3m")
+
+
+def forecast_december_base(cutoff: date, obs: Observation | None, ratio: Decimal | None) -> Projection:
+    """National December pace for Ultra only, never a target or provider input."""
+    if cutoff.month != 12:
+        raise ValueError("December policy requires a December cut")
+    if not _valid(obs, cutoff, provider=False):
+        return _missing("missing_or_invalid_source")
+    assert obs is not None
+    if obs.business_date.day == 31:
+        return _project(obs, obs.amount, "complete_month")
+    if ratio is None or not ratio.is_finite() or not ZERO < ratio <= Decimal(1):
+        return _linear(obs, cutoff, "insufficient_verified_december_history")
+    return _project(obs, obs.amount / ratio, "december_national_pace")
 
 
 def forecast_legacy_components(

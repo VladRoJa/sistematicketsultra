@@ -16,7 +16,7 @@ from app.models.warehouse import (
     TrackDailyVersionORM, TrackDailyMartORM, TrackIncomeForecastEmissionORM,
     TrackVersionRosterSnapshotORM, TrackVersionRosterMemberORM,
 )
-from app.warehouse.services.track_income_forecast_policy import OFFICIAL_POLICY_VERSION
+from app.warehouse.services.track_income_forecast_policy import OFFICIAL_POLICIES, DECEMBER_POLICY_VERSION
 from app.warehouse.services.track_income_forecast_shadow_service import _json_payload
 
 CUT_DAYS = (5, 10, 11, 15, 20, 25)
@@ -61,8 +61,9 @@ def _amounts(branch):
     }
 
 
-def summarize_monthly_emissions(*, close_amounts, close_roster, emissions):
+def summarize_monthly_emissions(*, close_amounts, close_roster, emissions, include_december=False):
     """Pure evaluator. Inputs have already passed identity, digest and time checks."""
+    models = MODELS + (("forecast_december",) if include_december else ())
     groups = defaultdict(list)
     national = []
     coverage = defaultdict(int)
@@ -87,6 +88,9 @@ def summarize_monthly_emissions(*, close_amounts, close_roster, emissions):
                 continue
             coverage["cases_with_valid_actual"] += 1
             amounts = _amounts(branch)
+            if include_december:
+                projection = branch.get("december_projection")
+                amounts["forecast_december"] = _decimal(projection.get("projected_close")) if isinstance(projection, dict) else None
             for model, f in amounts.items():
                 if f is not None:
                     coverage[model + "_available"] += 1
@@ -99,13 +103,13 @@ def summarize_monthly_emissions(*, close_amounts, close_roster, emissions):
         # not a subtotal that can be compared to a larger month-end.
         if roster == close_roster == set(close_amounts) == set(paired) and paired:
             a = sum((v[0] for v in paired.values()), Decimal(0))
-            sums = {model: sum((v[1][model] for v in paired.values()), Decimal(0)) for model in MODELS}
+            sums = {model: sum((v[1][model] for v in paired.values()), Decimal(0)) for model in models}
             national.append((a, sums))
     def scores(rows):
-        return {model: _metrics([(a, values[model]) for a, values in rows]) for model in MODELS}
+        return {model: _metrics([(a, values[model]) for a, values in rows]) for model in models}
     return {
         "status": "evaluated" if groups["all"] else "insufficient_evidence",
-        "coverage": {**{k: 0 for k in ("expected_branch_cases", "versions", "missing_or_invalid_emissions", "cases_with_valid_actual", *[m+"_available" for m in MODELS])}, **dict(coverage)},
+        "coverage": {**{k: 0 for k in ("expected_branch_cases", "versions", "missing_or_invalid_emissions", "cases_with_valid_actual", *[m+"_available" for m in models])}, **dict(coverage)},
         "paired_by_cut_and_hour": {k: scores(v) for k, v in sorted(groups.items())},
         "national_complete": scores(national),
         "national_complete_cuts": len(national),
@@ -127,7 +131,7 @@ def evaluate_monthly_income_forecast(*, close_version_id):
     versions = (TrackDailyVersionORM.query.filter(
         TrackDailyVersionORM.track_date >= start,
         TrackDailyVersionORM.track_date < end,
-        TrackDailyVersionORM.income_forecast_policy_version == OFFICIAL_POLICY_VERSION,
+        TrackDailyVersionORM.income_forecast_policy_version.in_(OFFICIAL_POLICIES),
         TrackDailyVersionORM.income_forecast_origin_version_id.is_(None),
         TrackDailyVersionORM.version_type == "preview_operativo",
         TrackDailyVersionORM.status.in_(("success", "replaced")),
@@ -172,7 +176,7 @@ def evaluate_monthly_income_forecast(*, close_version_id):
     for (day, hour), v in sorted(selected.items()):
         record = records.get(v.id)
         branches = None
-        if sealed(v.id) and record is not None and record.policy_version == OFFICIAL_POLICY_VERSION:
+        if sealed(v.id) and record is not None and record.policy_version == v.income_forecast_policy_version:
             try:
                 payload = record.payload
                 listed = payload["branches"]
@@ -180,7 +184,7 @@ def evaluate_monthly_income_forecast(*, close_version_id):
                     record.track_date == day
                     and payload["track_date"] == day.isoformat()
                     and payload["version_id"] == v.id
-                    and payload["policy_version"] == OFFICIAL_POLICY_VERSION
+                    and payload["policy_version"] == v.income_forecast_policy_version
                     and payload["roster_sha256"] == roster_headers[v.id].roster_sha256
                     and len(listed) == len({b["sucursal_canon"] for b in listed}) == payload["branch_count"]
                     and record.captured_at_utc <= v.income_forecast_published_at_utc
@@ -189,10 +193,14 @@ def evaluate_monthly_income_forecast(*, close_version_id):
                     branches = {b["sucursal_canon"]: b for b in listed}
             except (ValueError, KeyError, TypeError):
                 branches = None
-        items.append({"version_id": v.id, "track_date": day, "local_hour": hour,
+        items.append({"version_id": v.id, "track_date": day, "local_hour": hour, "policy": v.income_forecast_policy_version,
                       "roster": rosters[v.id], "branches": branches})
+    december_items = [item for item in items if item["policy"] == DECEMBER_POLICY_VERSION]
     return {
         **summarize_monthly_emissions(close_amounts=amounts, close_roster=close_roster, emissions=items),
+        **({"december_paired": summarize_monthly_emissions(close_amounts=amounts, close_roster=close_roster,
+                                                            emissions=december_items, include_december=True)}
+           if december_items else {}),
         "month": start.isoformat()[:7], "close_version_id": close_version_id,
         "close_basis": "operational_track_not_finance_approved",
         "close_expected_branches": len(close_roster), "close_valid_branches": len(amounts),

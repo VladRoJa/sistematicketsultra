@@ -2058,7 +2058,7 @@ export interface TrackForecastCenterMethodology {
   projection_formula: 'source_aligned_income' | 'method_dependent_by_operational_age';
   forecast_policy?: string | null;
   historical_projection_formula:
-    'projected_close = ultra_mtd / historical_progress_pct + aggregators_linear' | 'projected_close = real_mtd / historical_progress_pct' | 'sum(source_actual + median(last_3_months_remaining))';
+    'projected_close = ultra_mtd / historical_progress_pct + aggregators_linear' | 'projected_close = real_mtd / historical_progress_pct' | 'sum(source_actual + median(last_3_months_remaining))' | 'ultra_mtd / december_national_progress + providers_3m';
   linear_projection_formula:
     'projected_close = ultra_linear + aggregators_linear' | 'projected_close = real_mtd / cutoff_day * days_in_month';
   operational_age_threshold_months: 3 | 12;

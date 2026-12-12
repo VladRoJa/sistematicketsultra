@@ -17,6 +17,17 @@
     <h2 mat-dialog-title>¿Cómo se calcula el Forecast?</h2>
     <mat-dialog-content class="forecast-explanation">
       <p>Es una estimación de cuánto ingreso podríamos alcanzar al finalizar el mes. No es una meta ni una garantía de cierre.</p>
+      <ng-container *ngIf="usesDecemberPace; else regularForecast">
+        <h3>Una regla especial para diciembre</h3>
+        <p>Ultra utiliza el porcentaje de ingresos que la cadena normalmente había recibido al mismo día de diciembre, tomando los dos diciembres anteriores y las sucursales comparables.</p>
+        <h3>Ejemplo sencillo</h3>
+        <p>Si al día de corte la sucursal lleva $100,000 y el avance nacional histórico es del 40%, el cierre estimado de Ultra es $250,000. Si Wellhub y TotalPass proyectan $60,000 en conjunto, el Forecast es <strong>$310,000</strong>.</p>
+        <h3>Las agregadoras no cambian</h3>
+        <p>Wellhub y TotalPass conservan la mediana de lo que faltaba por ingresar en los tres meses completos anteriores, cada una con su fecha real de reporte. El retraso mayor de dos días impide un cierre completo.</p>
+        <h3>Respaldo y suma</h3>
+        <p>Si falta el historial necesario para una fuente, usamos su promedio diario. Sumamos los cierres de las sucursales para obtener la región y el nacional. De enero a noviembre las tres fuentes usan la mediana de tres meses.</p>
+      </ng-container>
+      <ng-template #regularForecast>
       <ng-container *ngIf="usesRemainingMedian; else previousForecast">
         <h3>1. Partimos de lo que ya ingresó</h3>
         <p>Calculamos Ultra, Wellhub y TotalPass por separado, con la fecha real de cada reporte.</p>
@@ -43,6 +54,7 @@
         <p>El cierre de cada sucursal es la suma de Ultra y agregadoras. El resultado regional y nacional es la suma de las sucursales, sin volver a proyectar el total.</p>
         <h3>Ejemplo sencillo</h3>
         <p>En un mes de 30 días, si Ultra lleva $100,000 al día 10 y su historial indica que a esa fecha normalmente recibe el 40% del mes, el cierre estimado de Ultra es $250,000. Si las agregadoras llevan $20,000 al día 10, su cierre estimado es $60,000. Al sumarlos, el Forecast es <strong>$310,000</strong>.</p>
+      </ng-template>
       </ng-template>
       <h3>¿Qué pasa si faltan datos?</h3>
       <p>Si no podemos comprobar los importes o fechas necesarios, mostramos que la información no está disponible. Cuando sólo algunas sucursales tienen proyección, mostramos el subtotal disponible, no un cierre total.</p>

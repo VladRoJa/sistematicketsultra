@@ -106,6 +106,10 @@ export class TrackForecastCenterComponent implements OnInit, OnDestroy {
     private readonly dialog: MatDialog,
   ) {}
 
+  get usesDecemberPace(): boolean {
+    return this.response?.quality?.methodology?.forecast_policy === 'december-national-pace-v1';
+  }
+
   get usesRemainingMedian(): boolean {
     return this.response?.quality?.methodology?.forecast_policy === 'remaining-median-3m-v1';
   }
