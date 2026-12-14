@@ -6,7 +6,6 @@ import {
 } from '@angular/core';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { FormsModule } from '@angular/forms';
-import * as XLSX from 'xlsx';
 import { BarChart, LineChart } from 'echarts/charts';
 import {
   AriaComponent,
@@ -99,6 +98,7 @@ export class SystemDailyCheckBiComponent
   stockError = '';
   stockDetailError = '';
   stockExportError = '';
+  exportingStockExcel = false;
   stockSelectedDate: string | null = null;
   private stockRequest?: Subscription;
   private stockDetailRequest?: Subscription;
@@ -375,23 +375,37 @@ export class SystemDailyCheckBiComponent
 
   get canExportStockExcel(): boolean {
     const report = this.stockDetail;
-    return !this.stockDetailLoading && !!report?.business_date &&
+    return !this.exportingStockExcel && !this.stockDetailLoading && !!report?.business_date &&
       report.business_date === this.stockSelectedDate && report.rows.length > 0;
   }
 
-  exportStockExcel(): void {
+  async exportStockExcel(): Promise<void> {
     const report = this.stockDetail;
     if (!this.canExportStockExcel || !report) return;
     this.stockExportError = '';
+    this.exportingStockExcel = true;
     try {
-      const workbook = buildSystemStockWorkbook(
+      const workbook = await buildSystemStockWorkbook(
         report,
         row => this.stockStatusLabel(row),
         row => this.stockAlertLabel(row),
       );
-      XLSX.writeFile(workbook, `existencias_sistemas_${report.business_date}.xlsx`);
+      const buffer = await workbook.xlsx.writeBuffer();
+      const blob = new Blob([buffer as BlobPart], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `existencias_sistemas_${report.business_date}.xlsx`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch {
       this.stockExportError = 'No se pudo exportar el corte a Excel. Intenta nuevamente.';
+    } finally {
+      this.exportingStockExcel = false;
     }
   }
 
