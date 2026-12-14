@@ -778,14 +778,20 @@
       <button type="button" class="systems-modal__close" aria-label="Cerrar existencias" (click)="closeStock()">×</button>
     </header>
     <div class="systems-modal__body">
-      <label class="systems-field systems-stock-date">
-        <span>Corte de lunes</span>
-        <select [ngModel]="stockSelectedDate" (ngModelChange)="changeStockDate($event)" [disabled]="stockDetailLoading">
-          <option *ngFor="let day of stockSummary?.available_mondays" [value]="day">{{ formatBusinessDate(day) }}</option>
-        </select>
-      </label>
+      <div class="systems-stock-toolbar">
+        <label class="systems-field systems-stock-date">
+          <span>Corte de lunes</span>
+          <select [ngModel]="stockSelectedDate" (ngModelChange)="changeStockDate($event)" [disabled]="stockDetailLoading">
+            <option *ngFor="let day of stockSummary?.available_mondays" [value]="day">{{ formatBusinessDate(day) }}</option>
+          </select>
+        </label>
+        <button type="button" class="systems-button systems-button--ghost"
+                [disabled]="!canExportStockExcel"
+                (click)="exportStockExcel()">Exportar Excel</button>
+      </div>
       <div *ngIf="stockDetailLoading" class="systems-inline-empty">Consultando corte…</div>
       <div *ngIf="stockDetailError" class="systems-inline-empty" role="alert">{{ stockDetailError }}</div>
+      <div *ngIf="stockExportError" class="systems-inline-empty" role="alert">{{ stockExportError }}</div>
       <ng-container *ngIf="stockDetail as report">
         <p class="systems-panel__note">
           {{ report.summary.shortage }} con desabasto · {{ report.summary.no_capture }} sin captura ·
