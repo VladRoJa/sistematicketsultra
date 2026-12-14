@@ -6,6 +6,7 @@ import {
 } from '@angular/core';
 import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { FormsModule } from '@angular/forms';
+import * as XLSX from 'xlsx';
 import { BarChart, LineChart } from 'echarts/charts';
 import {
   AriaComponent,
@@ -55,6 +56,7 @@ import {
   SystemStockValues,
 } from './system-daily-check-bi.models';
 import { SystemDailyCheckBiService } from './system-daily-check-bi.service';
+import { buildSystemStockWorkbook } from './system-stock-export';
 
 echarts.use([
   BarChart,
@@ -96,6 +98,7 @@ export class SystemDailyCheckBiComponent
   stockDetailLoading = false;
   stockError = '';
   stockDetailError = '';
+  stockExportError = '';
   stockSelectedDate: string | null = null;
   private stockRequest?: Subscription;
   private stockDetailRequest?: Subscription;
@@ -336,6 +339,7 @@ export class SystemDailyCheckBiComponent
     this.stockDetail = this.stockSummary;
     this.stockSelectedDate = this.stockSummary.business_date;
     this.stockDetailError = '';
+    this.stockExportError = '';
     this.stockOpen = true;
   }
 
@@ -345,6 +349,7 @@ export class SystemDailyCheckBiComponent
     this.stockSelectedDate = value;
     this.stockDetail = null;
     this.stockDetailError = '';
+    this.stockExportError = '';
     this.stockDetailLoading = true;
     this.stockDetailRequest = this.biService.getStock(this.selectedBranchId, value)
       .pipe(finalize(() => { this.stockDetailLoading = false; }))
@@ -366,6 +371,28 @@ export class SystemDailyCheckBiComponent
   openStockCheck(checkId: number): void {
     this.closeStock();
     this.openDetail(checkId);
+  }
+
+  get canExportStockExcel(): boolean {
+    const report = this.stockDetail;
+    return !this.stockDetailLoading && !!report?.business_date &&
+      report.business_date === this.stockSelectedDate && report.rows.length > 0;
+  }
+
+  exportStockExcel(): void {
+    const report = this.stockDetail;
+    if (!this.canExportStockExcel || !report) return;
+    this.stockExportError = '';
+    try {
+      const workbook = buildSystemStockWorkbook(
+        report,
+        row => this.stockStatusLabel(row),
+        row => this.stockAlertLabel(row),
+      );
+      XLSX.writeFile(workbook, `existencias_sistemas_${report.business_date}.xlsx`);
+    } catch {
+      this.stockExportError = 'No se pudo exportar el corte a Excel. Intenta nuevamente.';
+    }
   }
 
   stockStatusLabel(value: SystemStockValues): string {
