@@ -268,12 +268,14 @@ def test_official_3m_reads_frozen_candidate_and_never_legacy_on_missing_evidence
     from types import SimpleNamespace
     from app.warehouse.services.track_income_forecast_shadow_service import _json_payload
     from app.warehouse.services.track_income_forecast_policy import OFFICIAL_POLICY_VERSION
-    mart = _source_aligned_mart(track_daily_version_id=5793, source_snapshot_id_ingresos=123)
+    mart = _source_aligned_mart(track_daily_version_id=5793, source_snapshot_id_ingresos=123,
+                                source_business_date_agregadoras=date(2026,12,8))
     candidate = {"status":"available", "projected_close":"825000.01", "covered_subtotal":"825000.01",
+                 "provider_max_lag_days":3,
                  "components":{"ultra":{"method":"remaining_median_3m","actual":"345966","amount":"790000.01",
                                         "business_date":"2026-12-11","remaining":"444034.01"},
                                "aggregators":{"method":"linear_mtd_pace","actual":"10219.73","amount":"35000",
-                                              "business_date":"2026-12-10","remaining":"24780.27"}}}
+                                              "business_date":"2026-12-08","remaining":"24780.27"}}}
     payload, digest = _json_payload({"policy_version":OFFICIAL_POLICY_VERSION,
         "version_id":5793,"track_date":mart.track_date,
         "branches":[{"sucursal_canon":"INDEPENDENCIA","base":mart.ingreso_real_base_mtd,
@@ -290,6 +292,8 @@ def test_official_3m_reads_frozen_candidate_and_never_legacy_on_missing_evidence
         result=_source_aligned_summary(mart)
         assert result["projected_close"]=="825000.01"
         assert result["forecast_policy"]==OFFICIAL_POLICY_VERSION
+        assert result["provider_max_lag_days"]==3
+        assert result["components"]["aggregators"]["source_business_date"]=="2026-12-08"
         assert result["components"]["ultra"]["actual_mtd"]=="345966"
         assert result["components"]["ultra"]["source_business_date"]=="2026-12-11"
         with patch.object(service,"_get_recorded_income_emission",return_value=None), \

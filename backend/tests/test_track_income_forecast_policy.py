@@ -39,9 +39,41 @@ class IncomePolicyTests(unittest.TestCase):
         r=p.forecast_source(self.cutoff,self.obs(10,"100"),self.hist(10),provider=True)
         self.assertEqual(r.amount,D("450"))
 
-    def test_late_or_future_source(self):
-        for day in (8,12):
-            self.assertIsNone(p.forecast_source(self.cutoff,self.obs(day,"100"),{},provider=True).amount)
+    def test_stale_provider_uses_own_cutoff_but_invalid_source_is_rejected(self):
+        for day in (8, 1):
+            r = p.forecast_source(self.cutoff, self.obs(day, "100"), self.hist(day), provider=True)
+            self.assertEqual(r.amount, D("450"))
+            self.assertEqual(r.business_date, date(2026,12,day))
+            self.assertEqual(p.provider_max_lag_days(self.cutoff, {"wellhub": r}), 11-day)
+        self.assertEqual(p.forecast_source(self.cutoff, self.obs(8, "80"), {}, provider=True).amount, D("310"))
+        for invalid in (self.obs(12, "100"), p.Observation(date(2026,11,30),D("100")), None):
+            self.assertIsNone(p.forecast_source(self.cutoff, invalid, {}, provider=True).amount)
+        self.assertIsNone(p.forecast_legacy_components(self.cutoff, self.obs(11,"110"),
+                         self.obs(8,"20"), D(".5"))["aggregators"].amount)
+
+    def test_stale_group_is_projected_once_and_missing_source_still_partial(self):
+        components = p.forecast_candidate(self.cutoff, {"ultra": self.obs(11,"110")}, {},
+                    grouped_aggregators=self.obs(8,"80"), split_verified=False)
+        self.assertEqual(p.summarize(components)["projected_close"], D("620.00"))
+        self.assertEqual(p.provider_max_lag_days(self.cutoff, components), 3)
+        self.assertEqual(set(components), {"ultra", "aggregators"})
+        missing = p.forecast_candidate(self.cutoff, {"ultra": self.obs(11,"110")}, {},
+                    grouped_aggregators=None, split_verified=False)
+        self.assertIsNone(p.summarize(missing)["projected_close"])
+        self.assertIsNone(p.provider_max_lag_days(self.cutoff, missing))
+
+    def test_new_month_never_carries_previous_month_provider_report(self):
+        cutoff = date(2027,1,1)
+        components = p.forecast_candidate(cutoff, {"ultra": p.Observation(cutoff,D("10"))}, {},
+                    grouped_aggregators=self.obs(31,"80"), split_verified=False)
+        self.assertEqual(p.summarize(components)["status"], "partial")
+
+    def test_provider_dates_remain_independent(self):
+        obs = {"ultra":self.obs(11,"200"),"wellhub":self.obs(8,"100"),"totalpass":self.obs(10,"100")}
+        hist = {"ultra":self.hist(11),"wellhub":self.hist(8),"totalpass":self.hist(10)}
+        components = p.forecast_candidate(self.cutoff, obs, hist, grouped_aggregators=None, split_verified=True)
+        self.assertEqual(p.summarize(components)["projected_close"], D("1450.00"))
+        self.assertEqual(p.provider_max_lag_days(self.cutoff, components), 3)
 
     def test_zero_and_negative(self):
         h=self.hist()

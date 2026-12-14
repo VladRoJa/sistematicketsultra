@@ -1756,8 +1756,13 @@ def _build_quality(
             }
         )
     projection_methods = _projection_method_coverage(results)
+    provider_lags = [
+        (result.quality.get("income_projection") or {}).get("provider_max_lag_days")
+        for result in results
+    ]
     return {
         "status": _overall_quality_status(results, len(selected_branches)),
+        "provider_max_lag_days": max((lag for lag in provider_lags if lag is not None), default=None),
         "branches": {
             "selected": len(selected_branches),
             "included": len(results),

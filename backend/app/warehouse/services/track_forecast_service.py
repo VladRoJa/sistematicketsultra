@@ -2522,6 +2522,7 @@ def _candidate_projection_for_read(candidate, policy=OFFICIAL_POLICY_VERSION):
         "status": "available" if complete else "insufficient_history",
         "method": "source_aligned_income",
         "forecast_policy": policy,
+        "provider_max_lag_days": candidate.get("provider_max_lag_days"),
         "projection_label": "Avance nacional de diciembre" if policy == DECEMBER_POLICY_VERSION else "Mediana de ingresos restantes",
         "projected_close": candidate.get("projected_close"),
         "covered_subtotal": candidate.get("covered_subtotal"),

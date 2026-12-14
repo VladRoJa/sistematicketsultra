@@ -204,9 +204,13 @@ def test_scope_summary_sums_branch_forecasts_instead_of_reforecasting_total():
         }
     }
 
+    branch_a["metrics"]["ingreso"]["projection"] = {"provider_max_lag_days": 3}
+    branch_b["metrics"]["ingreso"]["projection"] = {"provider_max_lag_days": 5}
     result = service.build_operational_forecast_scope_summary(
         [branch_a, branch_b]
     )
+    assert result["metrics"]["ingreso"]["provider_max_lag_days"] == 5
+    assert "provider_max_lag_days" not in result["metrics"]["tienda"]
 
     assert result["status"] == "available"
     assert result["total_branches"] == 2

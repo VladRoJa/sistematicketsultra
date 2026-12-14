@@ -500,6 +500,7 @@ export class ControlCenterComponent implements OnInit, OnDestroy {
     const maintenance = this.maintenanceOverview;
 
     const forecastGap = forecast?.projected_gap_to_goal ?? null;
+    const providerLag = this.forecastData?.quality?.provider_max_lag_days ?? 0;
     const forecastTone: ControlTone = forecastGap === null
       ? 'muted'
       : forecastGap < 0
@@ -525,9 +526,11 @@ export class ControlCenterComponent implements OnInit, OnDestroy {
         ),
         supportingText: forecast?.projected_close == null
           ? 'Sin proyección completa disponible'
-          : forecastGap === null
-            ? 'Sin meta comparable disponible'
-            : `Brecha ${this.formatSignedCurrency(forecastGap)} vs meta comparable`,
+          : providerLag > 2
+            ? `Agregadoras con atraso de hasta ${providerLag} días`
+            : forecastGap === null
+              ? 'Sin meta comparable disponible'
+              : `Brecha ${this.formatSignedCurrency(forecastGap)} vs meta comparable`,
         tone: forecastTone,
       },
       {
@@ -1522,6 +1525,10 @@ export class ControlCenterComponent implements OnInit, OnDestroy {
   private operationalForecastMethodLabel(
     metric: ControlOperationalForecastMetric,
   ): string {
+    const providerLag = metric.provider_max_lag_days ?? 0;
+    if (metric.metric_key === 'ingreso' && providerLag > 2) {
+      return `Agregadoras con atraso de hasta ${providerLag} días · por fecha de corte`;
+    }
     const methods = metric.branch_methods || [];
 
     if (methods.length > 1) {

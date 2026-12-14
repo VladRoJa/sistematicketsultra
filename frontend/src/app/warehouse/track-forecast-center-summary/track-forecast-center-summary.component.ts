@@ -186,6 +186,10 @@ export class TrackForecastCenterSummaryComponent implements OnChanges {
       secondary.push(`${unavailable} sucursales sin proyección disponible.`);
     }
 
+    const providerLag = this.response.quality.provider_max_lag_days ?? 0;
+    if (providerLag > 2) {
+      secondary.push(`Agregadoras con atraso de hasta ${providerLag} días; proyección con su último corte válido.`);
+    }
     const coverage = summary.metric_coverage.projected_close;
     if (summary.projected_close === null && summary.projected_close_covered_subtotal != null) {
       secondary.push("Subtotal cubierto: " + this.formatCurrency(summary.projected_close_covered_subtotal));
