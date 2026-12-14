@@ -787,7 +787,7 @@
         </label>
         <button type="button" class="systems-button systems-button--ghost"
                 [disabled]="!canExportStockExcel"
-                (click)="exportStockExcel()">Exportar Excel</button>
+                (click)="exportStockExcel()">{{ exportingStockExcel ? 'Exportando...' : 'Exportar Excel' }}</button>
       </div>
       <div *ngIf="stockDetailLoading" class="systems-inline-empty">Consultando corte…</div>
       <div *ngIf="stockDetailError" class="systems-inline-empty" role="alert">{{ stockDetailError }}</div>
