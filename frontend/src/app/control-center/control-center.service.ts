@@ -90,6 +90,7 @@ export type ControlOperationalForecastMetricKey =
   | 'tienda';
 
 export interface ControlOperationalForecastMetric {
+  provider_max_lag_days?: number | null;
   metric_key: ControlOperationalForecastMetricKey;
   actual_mtd: string | null;
   projected_close: string | null;

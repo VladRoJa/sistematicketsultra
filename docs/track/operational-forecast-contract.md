@@ -284,3 +284,20 @@ M4 conecta los consumidores al mismo contrato sin duplicar fórmulas.
   Nuevo total: 19,472,563.28 MXN frente a 23,936,571.04 MXN de 3M.
   Esta prueba no sustituye la integración con PostgreSQL. Docker Desktop
   no estaba disponible al realizarla.
+
+### Vigencia de agregadoras (2026-12-14)
+
+- Incidente v5855: Ultra al 14 de diciembre y agregadoras al 11; las 26
+  sucursales quedaron parciales por el límite de dos días.
+- Las nuevas emisiones 3M y diciembre conservan el último corte válido de
+  cada proveedor dentro del mes. Se usa su propia fecha para calcular el
+  restante, sin imputar ingresos ficticios al día de Ultra.
+- Fuentes ausentes, fechas futuras, otro mes, falta de conciliación o
+  evidencia inválida siguen bloqueando el cierre completo. No se cambia la
+  selección de snapshots, canonicalidad ni el cierre real.
+- La evidencia congelada registra `provider_freshness_policy =
+  same-month-observation-v1` y `provider_max_lag_days` en la proyección.
+  Control y Centro de Forecast muestran el atraso máximo del alcance si
+  supera dos días. El aviso no impide publicar un forecast completo.
+- Las emisiones anteriores y el comparador corregido conservan su contrato
+  original de antigüedad. No hay cambios de fórmula ni migraciones.

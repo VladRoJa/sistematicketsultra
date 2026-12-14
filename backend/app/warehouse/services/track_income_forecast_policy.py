@@ -12,7 +12,8 @@ from typing import Mapping
 
 ZERO = Decimal("0")
 CENT = Decimal("0.01")
-MAX_PROVIDER_LAG = 2
+MAX_PROVIDER_LAG = 2  # Legacy gate and warning threshold.
+PROVIDER_FRESHNESS_POLICY = "same-month-observation-v1"
 OFFICIAL_POLICY_VERSION = "remaining-median-3m-v1"
 DECEMBER_POLICY_VERSION = "december-national-pace-v1"
 OFFICIAL_POLICIES = (OFFICIAL_POLICY_VERSION, DECEMBER_POLICY_VERSION)
@@ -64,13 +65,16 @@ def _missing(reason: str) -> Projection:
     return Projection(None, "unavailable", None, None, None, reason)
 
 
-def _valid(obs: Observation | None, cutoff: date, *, provider: bool) -> bool:
+def _valid(
+    obs: Observation | None, cutoff: date, *, provider: bool,
+    allow_stale_provider: bool = False,
+) -> bool:
     return (
         obs is not None
         and obs.amount.is_finite()
         and obs.business_date.replace(day=1) == cutoff.replace(day=1)
         and obs.business_date <= cutoff
-        and (not provider or (cutoff - obs.business_date).days <= MAX_PROVIDER_LAG)
+        and (not provider or allow_stale_provider or (cutoff - obs.business_date).days <= MAX_PROVIDER_LAG)
     )
 
 
@@ -98,7 +102,7 @@ def forecast_source(
         if not provider or (obs is not None and obs.amount != ZERO):
             return _missing("inconsistent_contract_status")
         return Projection(ZERO, "not_contracted", ZERO, None, ZERO)
-    if not _valid(obs, cutoff, provider=provider):
+    if not _valid(obs, cutoff, provider=provider, allow_stale_provider=True):
         return _missing("missing_or_invalid_source")
     assert obs is not None
     days = monthrange(cutoff.year, cutoff.month)[1]
@@ -195,7 +199,7 @@ def forecast_candidate(
             )
         if all(item.amount is not None for item in providers.values()):
             return {**result, **providers}
-    if _valid(grouped_aggregators, cutoff, provider=True):
+    if _valid(grouped_aggregators, cutoff, provider=True, allow_stale_provider=True):
         assert grouped_aggregators is not None
         result["aggregators"] = _linear(grouped_aggregators, cutoff, "split_not_verified")
         return result
@@ -204,6 +208,20 @@ def forecast_candidate(
         return {**result, **providers}
     result["aggregators"] = _missing("missing_or_invalid_aggregators")
     return result
+
+
+def provider_max_lag_days(cutoff: date, components: Mapping[str, Projection]) -> int | None:
+    """Age of the oldest usable provider observation, not an availability gate."""
+    ages = [
+        (cutoff - value.business_date).days
+        for key, value in components.items()
+        if key in {"wellhub", "totalpass", "aggregators"}
+        and value.amount is not None
+        and value.business_date is not None
+        and value.business_date.replace(day=1) == cutoff.replace(day=1)
+        and value.business_date <= cutoff
+    ]
+    return max(ages, default=None)
 
 
 def summarize(components: Mapping[str, Projection]) -> dict:

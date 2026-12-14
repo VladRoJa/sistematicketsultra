@@ -486,6 +486,11 @@ def build_operational_forecast_scope_summary(
             },
         }
 
+        if metric_key == "ingreso":
+            lags = [(metric.get("projection") or {}).get("provider_max_lag_days")
+                    for metric in branch_metrics]
+            summary["provider_max_lag_days"] = max((lag for lag in lags if lag is not None), default=None)
+
         if metric_key == "bajas":
             summary["projected_excess"] = _decimal_string(
                 max(projected_gap, Decimal("0"))

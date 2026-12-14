@@ -2085,6 +2085,7 @@ export interface TrackForecastCenterLoaderInvocations {
 }
 
 export interface TrackForecastCenterQuality {
+  provider_max_lag_days?: number | null;
   status: TrackForecastCenterStatus;
   branches: TrackForecastCenterQualityBranches;
   monetary_coverage: TrackForecastCenterMonetaryCoverage;

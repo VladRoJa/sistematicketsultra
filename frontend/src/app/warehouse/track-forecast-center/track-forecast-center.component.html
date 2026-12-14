@@ -23,7 +23,7 @@
         <h3>Ejemplo sencillo</h3>
         <p>Si al día de corte la sucursal lleva $100,000 y el avance nacional histórico es del 40%, el cierre estimado de Ultra es $250,000. Si Wellhub y TotalPass proyectan $60,000 en conjunto, el Forecast es <strong>$310,000</strong>.</p>
         <h3>Las agregadoras no cambian</h3>
-        <p>Wellhub y TotalPass conservan la mediana de lo que faltaba por ingresar en los tres meses completos anteriores, cada una con su fecha real de reporte. El retraso mayor de dos días impide un cierre completo.</p>
+        <p>Wellhub y TotalPass conservan la mediana de lo que faltaba por ingresar en los tres meses completos anteriores, cada una con su fecha real de reporte. En las nuevas emisiones, el atraso mayor de dos días se advierte sin cancelar la proyección si el reporte del mes es válido.</p>
         <h3>Respaldo y suma</h3>
         <p>Si falta el historial necesario para una fuente, usamos su promedio diario. Sumamos los cierres de las sucursales para obtener la región y el nacional. De enero a noviembre las tres fuentes usan la mediana de tres meses.</p>
       </ng-container>
@@ -40,7 +40,7 @@
         <h3>¿Y si una sucursal es nueva?</h3>
         <p>Cuando una fuente no tiene tres meses completos de historial comprobable, usamos su promedio diario del mes actual. Si sólo podemos comprobar el total de agregadoras, proyectamos ese total una sola vez.</p>
         <h3>¿Y si las agregadoras se atrasan?</h3>
-        <p>Hasta dos días de retraso utilizamos su propia fecha de reporte. Con un retraso mayor, indicamos que falta información para el cierre completo.</p>
+        <p>En las nuevas emisiones usamos el último corte válido del mes, aunque tenga más de dos días de atraso. El atraso se señala sin cancelar el Forecast. Un reporte de otro mes o no conciliado no es utilizable.</p>
       </ng-container>
       <ng-template #previousForecast>
         <p><strong>Cálculo de una versión anterior del Track.</strong></p>

@@ -33,6 +33,7 @@ from app.warehouse.services.track_forecast_service import (
 from app.warehouse.services.track_income_forecast_policy import (
     History, Observation, forecast_candidate, preceding_months, summarize, OFFICIAL_POLICY_VERSION,
     DECEMBER_POLICY_VERSION, OFFICIAL_POLICIES, forecast_december_base,
+    PROVIDER_FRESHNESS_POLICY, provider_max_lag_days,
 )
 
 POLICY_VERSION = "remaining-median-3m-shadow-v1"
@@ -465,6 +466,7 @@ def capture_income_forecast_emission(*, version_id, track_date, generation_mode,
         components = forecast_candidate(track_date, observations, histories,
                                         grouped_aggregators=group, split_verified=split_verified)
         candidate = summarize(components)
+        candidate["provider_max_lag_days"] = provider_max_lag_days(track_date, components)
         candidate["components"] = {k: asdict(v) for k, v in candidate["components"].items()}
         december_projection = None
         if december_profile is not None:
@@ -472,6 +474,7 @@ def capture_income_forecast_emission(*, version_id, track_date, generation_mode,
             december_projection = summarize({
                 **components, "ultra": forecast_december_base(track_date, observations.get("ultra"), ratio),
             })
+            december_projection["provider_max_lag_days"] = candidate["provider_max_lag_days"]
             december_projection["components"] = {k: asdict(v) for k, v in december_projection["components"].items()}
         # Reconstruct both legacy reference and corrected reference on the
         # exact same captured inputs; do not claim an archived Excel exists.
@@ -502,6 +505,7 @@ def capture_income_forecast_emission(*, version_id, track_date, generation_mode,
         })
     payload, digest = _json_payload({
         "policy_version": policy_version, "version_id": version_id, "track_date": track_date,
+        "provider_freshness_policy": PROVIDER_FRESHNESS_POLICY,
         "generation_mode": generation_mode, "captured_at_utc": captured,
         "capture_local_date": captured.astimezone(ZoneInfo("America/Tijuana")).date(),
         "origin_kind": (

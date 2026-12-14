@@ -69,15 +69,17 @@ def test_linear_reference_uses_source_dates():
 
 @pytest.mark.parametrize("missing_totalpass_day", [False, True])
 @pytest.mark.parametrize("december", [False, True])
-def test_capture_three_source_candidate_and_persisted_comparators(monkeypatch, missing_totalpass_day, december):
+@pytest.mark.parametrize("provider_day", [10, 8, 1])
+def test_capture_three_source_candidate_and_persisted_comparators(monkeypatch, missing_totalpass_day, december, provider_day):
     monkeypatch.setattr(s, "_now_utc", lambda: CAPTURED)
     current_base=snap(100,CUT)
+    provider_date = CUT.replace(day=provider_day)
     rows=[dict(sucursal_canon="A",track_date=CUT.isoformat(),
-          ingreso_real_base_mtd=D("110"),ingreso_real_agregadora_mtd=D("30"),
-          ingreso_real_total_mtd=D("140"),source_business_date_ingresos=CUT.isoformat(),
-          source_business_date_agregadoras="2026-12-10",source_snapshot_id_ingresos=100,
-          forecast_provider_lineage={"wellhub":{"snapshot_id":200,"amount":D("20")},
-                                     "totalpass":{"snapshot_id":300,"amount":D("10")}})]
+          ingreso_real_base_mtd=D("110"),ingreso_real_agregadora_mtd=D(3*provider_day),
+          ingreso_real_total_mtd=D(110+3*provider_day),source_business_date_ingresos=CUT.isoformat(),
+          source_business_date_agregadoras=provider_date.isoformat(),source_snapshot_id_ingresos=100,
+          forecast_provider_lineage={"wellhub":{"snapshot_id":200,"amount":D(2*provider_day)},
+                                     "totalpass":{"snapshot_id":300,"amount":D(provider_day)}})]
     months=preceding_months(CUT)
     base_history={}
     closes={}
@@ -89,9 +91,9 @@ def test_capture_three_source_candidate_and_persisted_comparators(monkeypatch, m
         closes[("A",month)]=(SimpleNamespace(id=9000+month.month),
             SimpleNamespace(source_business_date_agregadoras=month.replace(day=n),ingreso_real_agregadora_mtd=D(3*n)))
     for provider, sid, rate in (("wellhub",200,2),("totalpass",300,1)):
-        current={sid:snap(sid,date(2026,12,10))}
+        current={sid:snap(sid,provider_date)}
         historical={}
-        amounts={(sid,"A"):D(rate*10)}
+        amounts={(sid,"A"):D(rate*provider_day)}
         for month in months:
             for d in range(1,monthrange(month.year,month.month)[1]+1):
                 x=sid*10000+month.month*100+d
@@ -124,17 +126,21 @@ def test_capture_three_source_candidate_and_persisted_comparators(monkeypatch, m
     record=session.add.call_args.args[0]
     branch=record.payload["branches"][0]
     assert branch["split_verified"]
-    # Sept, Oct, Nov have 30,31,30 days. Median remains 19 base days,
-    # 20 provider days; current total 140 + 190 + 40 + 20.
+    # Sept, Oct, Nov have 30,31,30 days. Median provider closure
+    # remains 30 daily units irrespective of the provider cutoff.
     components = branch["candidate"]["components"]
     assert D(branch["candidate"]["projected_close"]) == (D("391") if missing_totalpass_day else D("390"))
     assert components["ultra"]["method"] == components["wellhub"]["method"] == "remaining_median_3m"
     assert components["totalpass"]["method"] == ("linear_mtd_pace" if missing_totalpass_day else "remaining_median_3m")
     assert record.policy_version == policy
     assert record.payload["policy_version"] == policy
+    assert record.payload["provider_freshness_policy"] == s.PROVIDER_FRESHNESS_POLICY
+    assert branch["candidate"]["provider_max_lag_days"] == 11-provider_day
+    assert components["wellhub"]["business_date"] == provider_date.isoformat()
     if december:
         projection = branch["december_projection"]
         assert D(projection["projected_close"]) == (D("311") if missing_totalpass_day else D("310"))
+        assert projection["provider_max_lag_days"] == 11-provider_day
         assert projection["components"]["ultra"]["method"] == "december_national_pace"
         assert projection["components"]["wellhub"] == components["wellhub"]
         assert projection["components"]["totalpass"] == components["totalpass"]
