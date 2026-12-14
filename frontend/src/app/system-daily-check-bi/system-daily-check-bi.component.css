@@ -1941,6 +1941,7 @@ button.systems-recurrence-card:hover {
 .systems-stock-metrics strong { font-size: 22px; line-height: 1.2; }
 .stock-shortage { color: #b42318; font-weight: 700; }
 .stock-sufficient { color: #16794a; font-weight: 700; }
+.systems-stock-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
 .systems-stock-date { max-width: 220px; }
 .systems-stock-table-wrap { overflow-x: auto; margin-top: 12px; }
 .systems-stock-table { border-collapse: collapse; width: 100%; min-width: 690px; font-size: 13px; }
