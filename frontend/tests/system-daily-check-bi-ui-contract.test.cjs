@@ -89,9 +89,9 @@ assert(
   'La exportación semanal debe estar vinculada al corte cargado y mostrar errores.',
 );
 
-// Round-trip the real workbook through XLSX, without Angular or production data.
+// Round-trip through ExcelJS to verify actual serialized styles and values.
 const ts = require('typescript');
-const XLSX = require('xlsx');
+const { Workbook } = require('exceljs');
 const exportSource = fs.readFileSync(
   path.join(root, 'src/app/system-daily-check-bi/system-stock-export.ts'), 'utf8',
 );
@@ -117,27 +117,35 @@ const report = {
       status: 'NO_CAPTURE', alert_status: null, check_id: null },
   ],
 };
-const workbook = exportModule.exports.buildSystemStockWorkbook(
-  report,
-  row => ({ SHORTAGE: 'Desabasto', SUFFICIENT: 'Suficiente', NO_CAPTURE: 'Sin captura' })[row.status],
-  row => row.alert_status === 'SENT' ? 'Enviado' : 'Sin registro',
-);
-const saved = XLSX.read(XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }), { type: 'buffer' });
-assert(saved.SheetNames.join(',') === 'Existencias,Resumen', 'Deben existir las dos hojas.');
-const detailRows = XLSX.utils.sheet_to_json(saved.Sheets.Existencias, { header: 1, defval: null });
-assert(detailRows.length === 4, 'Debe incluir todas las filas del corte.');
-assert(detailRows[1][0] === report.business_date && detailRows[1][2] === 0
-  && detailRows[1][4] === 2 && detailRows[1][5] === 1 && detailRows[1][9] === 1199,
-  'Debe preservar la fecha, los ceros reales, faltantes y registro numéricos.');
-assert(detailRows[2][6] === 0 && detailRows[3].slice(2, 7).every(value => value === null)
-  && detailRows[3][9] === null && detailRows[3][7] === 'Sin captura',
-  'Sin captura debe conservar celdas vacías y distinguirse de cero.');
-const summaryRows = XLSX.utils.sheet_to_json(saved.Sheets.Resumen, { header: 1 });
-assert(summaryRows.find(row => row[0] === 'Unidades faltantes')[1] === 3
-  && summaryRows.find(row => row[0] === 'Sin captura')[1] === 1,
-  'El resumen debe conservar los totales del servidor.');
-assert(saved.Sheets.Existencias['!autofilter'].ref === 'A1:J4', 'El detalle debe tener autofiltro.');
-
-process.stdout.write(
-  'System Daily Check M3 UI contract tests passed.\n',
-);
+async function testStockExport() {
+  const workbook = await exportModule.exports.buildSystemStockWorkbook(
+    report,
+    row => ({ SHORTAGE: 'Desabasto', SUFFICIENT: 'Suficiente', NO_CAPTURE: 'Sin captura' })[row.status],
+    row => row.alert_status === 'SENT' ? 'Enviado' : 'Sin registro',
+  );
+  const saved = new Workbook();
+  await saved.xlsx.load(await workbook.xlsx.writeBuffer());
+  assert(saved.worksheets.map(s => s.name).join(',') === 'Existencias,Resumen', 'Deben existir las dos hojas.');
+  const detail = saved.getWorksheet('Existencias');
+  const summary = saved.getWorksheet('Resumen');
+  assert(detail.rowCount === 7, 'Debe incluir todas las filas del corte.');
+  assert(detail.getCell('A5').value === report.business_date && detail.getCell('C5').value === 0
+    && detail.getCell('E5').value === 2 && detail.getCell('F5').value === 1 && detail.getCell('J5').value === 1199,
+    'Debe preservar fecha, ceros, faltantes y registro.');
+  assert(detail.getCell('G6').value === 0 && [3,4,5,6,7,10].every(col => detail.getCell(7,col).value === null)
+    && detail.getCell('H7').value === 'Sin captura', 'Sin captura debe conservar celdas vacías.');
+  assert(summary.getCell('B12').value === 3 && summary.getCell('B9').value === 1,
+    'El resumen debe conservar los totales.');
+  assert(detail.autoFilter === 'A4:J7', 'El detalle debe tener autofiltro.');
+  assert(detail.views[0].state === 'frozen' && detail.views[0].ySplit === 4
+    && detail.views[0].xSplit === 2 && detail.views[0].showGridLines === false, 'Encabezados y sucursal fijos.');
+  assert(detail.getCell('A1').font.bold && detail.getCell('A2').fill.fgColor.argb === 'FFE87524'
+    && detail.getCell('A4').font.bold, 'Título y encabezados con identidad visual.');
+  assert(detail.getCell('C5').fill.fgColor.argb === 'FFFDE8E7'
+    && detail.getCell('C6').fill.fgColor.argb === 'FFE4F3E9'
+    && detail.getCell('H7').fill.fgColor.argb === 'FFE9EDF2', 'Colores semánticos persistidos.');
+  assert(summary.getCell('B12').font.bold && summary.getCell('B12').fill.fgColor.argb === 'FFFDE8E7',
+    'El resumen debe destacar las unidades faltantes.');
+  process.stdout.write('System Daily Check M3 UI contract tests passed.\n');
+}
+testStockExport().catch(error => { console.error(error); process.exitCode = 1; });
