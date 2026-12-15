@@ -64,6 +64,26 @@ def test_ambiguous_phone_across_branches_is_not_sent(tmp_path):
         build_import_bytes(files)
 
 
+def test_pause_filter_requires_ids_and_excludes_before_import(tmp_path):
+    from app.services.marketing_contract_pause_gate import PauseEvidence
+    book=Workbook()
+    book.active.append(["IDSocio","Telefono"])
+    book.active.append([42,"6861000001"])
+    book.active.append([43,"6861000002"])
+    book.active.append([None,"6861000003"])
+    path=tmp_path/"paused.xlsx"
+    book.save(path)
+    exclusions=[]
+    payload,count=build_import_bytes(
+        [{"path":str(path),"sucursal_raw":"SAN LUIS"}],
+        pause_evidence=PauseEvidence(1,"a"*64,"b"*64,frozenset({"42"})),
+        pause_exclusions=exclusions,
+    )
+    assert count==1
+    assert _rows(payload)==[("sucursal","telefono","id_socio"),("SAN LUIS","6861000002","43")]
+    assert sum(r["count"] for r in exclusions)==2
+
+
 def test_missing_phone_column_does_not_guess(tmp_path):
     workbook = Workbook()
     workbook.active.append(["Socio", "Correo", "Estatus"])

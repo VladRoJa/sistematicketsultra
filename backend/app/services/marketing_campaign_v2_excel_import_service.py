@@ -219,6 +219,19 @@ def _compile(
         phones=[r["phone"] for r in recipients], session=session,
     )
     sendable = [r for r in recipients if r["phone"] not in blocked]
+    from app.services.marketing_contract_pause_shared import reactivation_scope, current_marketing_pause, filter_rows
+    pause_evidence = (current_marketing_pause(session=session)
+        if reactivation_scope(name=campaign_name, purpose=normalized_purpose) else None)
+    pause_exclusions = []
+    if pause_evidence is not None:
+        sendable, pause_exclusions = filter_rows(
+            sendable, evidence=pause_evidence, member_id=lambda r:r["member_id"],
+            phone=lambda r:r["phone"], branch=lambda r:r["sucursal_key"],
+        )
+        sendable = list(sendable)
+        if not sendable:
+            raise ExcelCampaignImportValidationError("Sin destinatarios elegibles tras filtro de pausas.")
+        branches = Counter(r["sucursal_key"] for r in sendable)
     if not sendable:
         raise ExcelCampaignImportValidationError("No hay destinatarios fuera de lista negra.")
     # Fingerprint depends on the actual cohort and current blacklist state.
@@ -228,6 +241,9 @@ def _compile(
         "file_sha256": hashlib.sha256(file_bytes).hexdigest(),
         "recipients": sendable,
         "blacklist_count": len(blocked),
+        **({"contract_pause_exclusions": pause_exclusions,
+            "contract_pause_capture_id": pause_evidence.capture_id}
+           if pause_evidence is not None else {}),
     }
     fingerprint = hashlib.sha256(json.dumps(
         material, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
@@ -238,6 +254,9 @@ def _compile(
         "sha256": material["file_sha256"],
         "rows_read": len(rows), "unique_recipient_count": len(sendable),
         "blacklist_excluded_count": len(blocked),
+        **({"contract_pause_exclusions": pause_exclusions,
+            "contract_pause_capture_id": pause_evidence.capture_id}
+           if pause_evidence is not None else {}),
         "branch_counts": dict(sorted(branches.items())),
         "preview_fingerprint_version": VERSION, "preview_fingerprint": fingerprint,
         "recipients": sendable,
@@ -348,6 +367,8 @@ def freeze_excel_campaign(
                 "template_id_at_freeze": plan["template_id"],
                 "template_name_at_freeze": plan["template_name"],
                 "rows_read": plan["rows_read"],
+                **({k:plan[k] for k in ("contract_pause_exclusions","contract_pause_capture_id")}
+                   if "contract_pause_capture_id" in plan else {}),
                 "blacklist_excluded_count": plan["blacklist_excluded_count"],
                 "branch_counts": plan["branch_counts"],
                 **(source_metadata_extra or {}),

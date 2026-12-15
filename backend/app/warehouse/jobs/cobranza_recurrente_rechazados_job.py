@@ -864,6 +864,10 @@ def run_once(business_date: date | None = None) -> dict:
                 multi_settings = multi_branch_config(day)
                 if auto_settings and multi_settings:
                     raise ValueError("El piloto y la operación multicucursal no pueden coexistir.")
+                from app.extensions import db as pause_db
+                from app.services.marketing_contract_pause_shared import refresh_marketing_pause
+                refresh_marketing_pause(day=day, session=pause_db.session, page=page,
+                                        reportes_url=config.gasca_reportes_url)
                 if multi_settings is not None:
                     campaign_preparation = process_multi_branch(
                         day=day, artifacts=processing_result["artifacts"],

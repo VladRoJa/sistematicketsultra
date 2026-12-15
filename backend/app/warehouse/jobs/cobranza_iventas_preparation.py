@@ -46,6 +46,12 @@ class CobranzaCampaignPreparationError(ValueError):
     pass
 
 
+class AllContractPauseExcluded(CobranzaCampaignPreparationError):
+    def __init__(self, exclusions):
+        super().__init__("CONTRACT_PAUSE_NO_ELIGIBLE_RECIPIENTS")
+        self.exclusions = exclusions
+
+
 class NoUnambiguousMemberIdentity(CobranzaCampaignPreparationError):
     def __init__(self, exclusions):
         super().__init__('No hay identidades de socio inequivocas.')
@@ -75,8 +81,11 @@ def build_import_bytes(
     artifacts: list[dict[str, Any]], *, allowed_phones: frozenset[str] | None = None,
     include_member_id: bool = False,
     identity_exclusions: list[dict[str, Any]] | None = None,
+    pause_evidence=None,
+    pause_exclusions: list[dict[str, Any]] | None = None,
 ) -> tuple[bytes, int]:
     """Translate generated XLSX to the exact Excel importer contract."""
+    include_member_id = include_member_id or pause_evidence is not None
     recipients: dict[str, tuple[str, str]] = {}
     ambiguous: set[str] = set()
     identity_candidates: dict[str, set[str]] = {}
@@ -124,6 +133,18 @@ def build_import_bytes(
                 recipients[phone] = (branch, member_id)
         finally:
             source.close()
+    if pause_evidence is not None:
+        from app.services.marketing_contract_pause_shared import filter_rows
+        kept, counts = filter_rows(
+            [(phone, branch, ident) for phone, (branch, ident) in recipients.items()],
+            evidence=pause_evidence, member_id=lambda r:r[2],
+            phone=lambda r:r[0], branch=lambda r:r[1],
+        )
+        recipients = {phone:(branch, ident) for phone, branch, ident in kept}
+        if pause_exclusions is not None:
+            pause_exclusions.extend(counts)
+        if not recipients and counts:
+            raise AllContractPauseExcluded(counts)
     if include_member_id and identity_exclusions is not None:
         for phone, ids in sorted(identity_candidates.items()):
             if phone not in recipients or (len(ids) == 1 and '' not in ids):
@@ -246,7 +267,9 @@ def prepare_cobranza_iventas_campaign(
     template = resolve_dispatch_template(
         template_id=template_id, purpose="ACTIVE_MEMBERS", session=db.session,
     )
-    include_member_id = "member_id" in (template.variables_json or {}).values()
+    from app.services.marketing_contract_pause_shared import current_marketing_pause
+    pause_evidence = current_marketing_pause(session=db.session)
+    include_member_id = pause_evidence is not None or "member_id" in (template.variables_json or {}).values()
     eligible: list[dict[str, Any]] = []
     skipped_branches: list[dict[str, str]] = []
     pilot_found = False
@@ -289,9 +312,11 @@ def prepare_cobranza_iventas_campaign(
     if not eligible:
         raise CobranzaCampaignPreparationError("Ninguna sucursal tiene cobranza enviable.")
     identity_exclusions: list[dict[str, Any]] = []
+    pause_exclusions: list[dict[str, Any]] = []
     payload, rows = build_import_bytes(
         eligible, allowed_phones=allowed_phones, include_member_id=include_member_id,
-        identity_exclusions=identity_exclusions if isolated_branch_key else None,
+        identity_exclusions=identity_exclusions if isolated_branch_key or pause_evidence is not None else None,
+        pause_evidence=pause_evidence, pause_exclusions=pause_exclusions,
     )
     filename = f"cobranza_recurrente_{day.isoformat()}.xlsx"
     args = dict(
@@ -310,6 +335,9 @@ def prepare_cobranza_iventas_campaign(
             "identity_excluded_count": len(identity_exclusions),
             "identity_exclusions": identity_exclusions,
             "skipped_branches": skipped_branches,
+            **({"contract_pause_exclusions": pause_exclusions,
+                "contract_pause_capture_id": pause_evidence.capture_id}
+               if pause_evidence is not None else {}),
             **({"pilot_branch_key": pilot_branch_key} if pilot_branch_key else {}),
             **({"auto_pilot_date": day.isoformat()} if auto_pilot_date == day else {}),
             **({
@@ -324,6 +352,9 @@ def prepare_cobranza_iventas_campaign(
         "campaign_id": int(result["campaign_id"]),
         "recipient_count": int(result["recipient_count"]),
         "blacklist_excluded_count": int(result["blacklist_excluded_count"]),
+        **({"contract_pause_exclusions": pause_exclusions,
+            "contract_pause_excluded_count": sum(x["count"] for x in pause_exclusions)}
+           if pause_evidence is not None else {}),
         "skipped_branches": skipped_branches,
         "pilot_branch_key": pilot_branch_key,
         "isolated_branch_key": isolated_branch_key,

@@ -128,7 +128,7 @@ def _read_start(start, session) -> dict:
         "evidence_type": "CHURN_PREVIEW_ONLY" if mode == "PREVIEW" else "CHURN_AUDIT_AND_PROVIDER_JOBS",
         "is_canonical": None, "is_current": None, "trigger_source": "reports_scheduler",
         "error_available": state == "PARTIAL",
-        "counts": {**{k:v for k,v in final_counts.items() if k in {"potential","sequence_potential","excluded_branch_recipients","sequence_blocked_recipients","cohorts"} and type(v) is int}, **dict(stats)},
+        "counts": {**{k:v for k,v in final_counts.items() if k in {"potential","sequence_potential","excluded_branch_recipients","sequence_blocked_recipients","excluded_contract_pause_recipients","cohorts"} and type(v) is int}, **dict(stats)},
     }
 
 

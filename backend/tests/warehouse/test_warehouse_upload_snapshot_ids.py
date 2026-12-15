@@ -50,7 +50,7 @@ def test_numeric_search_matches_upload_or_snapshot_id(monkeypatch):
         original_filename=column("original_filename"),
         stored_filename=column("stored_filename"),
         created_at=column("created_at"),
-        report_type=object(),
+        report_type=routes.WarehouseUploadORM.report_type,
         source=object(),
         family=object(),
         operational_role=object(),
@@ -95,6 +95,11 @@ def test_numeric_search_matches_upload_or_snapshot_id(monkeypatch):
     assert item["id"] == 20434
     assert item["snapshot_id"] == 3969
     assert item["snapshot_is_canonical"] is True
+
+    # The private report must be excluded before pagination, even for numeric search.
+    privacy_predicate = fake_query.predicates[0].compile()
+    assert "NOT (EXISTS" in str(privacy_predicate)
+    assert "contratos_pausados" in privacy_predicate.params.values()
 
     predicate_sql = str(fake_query.predicates[-1])
     assert "warehouse_id" in predicate_sql

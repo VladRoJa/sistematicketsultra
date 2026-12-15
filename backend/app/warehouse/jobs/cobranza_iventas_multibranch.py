@@ -29,7 +29,7 @@ from app.services.marketing_campaign_v2_preflight_service import build_campaign_
 from app.utils.warehouse_audit import log_warehouse_audit
 from app.warehouse.jobs.cobranza_iventas_auto_pilot import DISPATCH_FLAGS, PILOT_DATE
 from app.warehouse.jobs.cobranza_iventas_preparation import (
-    CAMPAIGN_PREFIX, JOB_KEY, NoUnambiguousMemberIdentity,
+    CAMPAIGN_PREFIX, JOB_KEY, NoUnambiguousMemberIdentity, AllContractPauseExcluded,
     build_import_bytes, prepare_cobranza_iventas_campaign,
 )
 
@@ -140,7 +140,7 @@ def _index_daily_artifacts(
 def _audit(settings: MultiBranchConfig, *, day: date, branch: str,
            status: str, campaign_id: int | None = None, job_id: int | None = None,
            recipients: int = 0, reason: str | None = None,
-           identity_excluded_count: int = 0) -> None:
+           identity_excluded_count: int = 0, contract_pause_excluded_count: int = 0) -> None:
     log_warehouse_audit(
         action=AUDIT_ACTION,
         performed_by_user_id=settings.operator_id,
@@ -156,6 +156,7 @@ def _audit(settings: MultiBranchConfig, *, day: date, branch: str,
             "recipients": recipients,
             "reason": reason,
             "identity_excluded_count": identity_excluded_count,
+            "contract_pause_excluded_count": contract_pause_excluded_count,
         },
     )
     db.session.commit()
@@ -244,6 +245,7 @@ def process_multi_branch(*, day: date, artifacts: list[dict[str, Any]],
                     isolated_branch_key=branch, allowed_phones=safe[branch],
                 )
                 entry["identity_excluded_count"] = int(prepared.get("identity_excluded_count") or 0)
+                entry["contract_pause_excluded_count"] = int(prepared.get("contract_pause_excluded_count") or 0)
                 if prepared.get("status") not in {"PREPARED", "ALREADY_PREPARED"}:
                     entry.update(status="SKIPPED", reason=str(prepared.get("status", "NOT_PREPARED")))
                 else:
@@ -265,6 +267,9 @@ def process_multi_branch(*, day: date, artifacts: list[dict[str, Any]],
             ))
             if isinstance(exc, NoUnambiguousMemberIdentity):
                 entry["identity_excluded_count"] = len(exc.exclusions)
+            if isinstance(exc, AllContractPauseExcluded):
+                entry["reason"] = "CONTRACT_PAUSE_NO_ELIGIBLE_RECIPIENTS"
+                entry["contract_pause_excluded_count"] = sum(x["count"] for x in exc.exclusions)
             if campaign_id is not None:
                 try:
                     _persist_blocked(campaign_id, day, branch)
@@ -280,6 +285,7 @@ def process_multi_branch(*, day: date, artifacts: list[dict[str, Any]],
                     recipients=int(entry.get("recipients") or 0),
                     reason=entry.get("reason"),
                     identity_excluded_count=int(entry.get("identity_excluded_count") or 0),
+                    contract_pause_excluded_count=int(entry.get("contract_pause_excluded_count") or 0),
                 )
             except Exception:
                 db.session.rollback()
