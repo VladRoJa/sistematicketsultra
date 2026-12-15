@@ -277,6 +277,22 @@ def _hacer_login(*, page: Any, runtime: GascaRuntimeConfig) -> None:
         pass
 
 
+def capture_gasca_contract_pauses(*, date_from: date, date_to: date):
+    """Explicit read-only capture for source validation. Not a scheduled report."""
+    from app.warehouse.services.contratos_pausados_extractor import fetch_contract_pauses
+    from app.warehouse.services.contratos_pausados_parser import build_payload
+
+    build_payload(date_from, date_to)
+    runtime = _resolve_runtime_config()
+    if date_to > datetime.now(pytz.timezone(runtime.timezone_name)).date():
+        raise GascaSingleReportRunnerError("Contract pause report cannot end in the future.")
+    with _authenticated_page(runtime) as page:
+        return fetch_contract_pauses(
+            page=page, reportes_url=runtime.reportes_url,
+            date_from=date_from, date_to=date_to,
+        )
+
+
 def _run_venta_total_report(
     *,
     page: Any,

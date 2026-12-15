@@ -704,8 +704,17 @@ def _build_campaign_v2_audience_plan(
         )
         source_metadata["iventas_current_status_evaluation"] = iventas_evaluation
 
+    if normalized_source == SOURCE_EXPIRED_MEMBERS:
+        from app.services.marketing_contract_pause_shared import current_marketing_pause, filter_rows
+        pause_evidence = current_marketing_pause(session=active_session)
+        if pause_evidence is not None:
+            valid_rows, pause_exclusions = filter_rows(
+                valid_rows, evidence=pause_evidence, member_id=lambda r:r.member_id,
+                phone=lambda r:r.phone_mx10, branch=lambda r:r.sucursal_key,
+            )
+            source_metadata["contract_pause_exclusions"] = pause_exclusions
+            source_metadata["contract_pause_capture_id"] = pause_evidence.capture_id
     recipients, duplicate_rows = _deduplicate_candidates(valid_rows)
-
     return _AudiencePlan(
         source=normalized_source,
         filters=normalized_filters,

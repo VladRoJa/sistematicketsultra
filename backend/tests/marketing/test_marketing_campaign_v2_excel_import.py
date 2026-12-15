@@ -121,6 +121,28 @@ def test_excel_csv_freeze_keeps_auditable_exact_cohort_and_excludes_blacklist(se
     assert campaign.audience_definition_json["source_metadata"]["upload_sha256"] == preview["sha256"]
 
 
+def test_reactivation_pause_filter_preview_and_freeze(session, monkeypatch):
+    from app.services import marketing_contract_pause_shared as shared
+    from app.services.marketing_contract_pause_gate import PauseEvidence
+    evidence = PauseEvidence(9, "a"*64, "b"*64, frozenset({"42"}))
+    monkeypatch.setattr(shared,"current_marketing_pause",lambda **kw:evidence)
+    raw = ("sucursal,telefono,id_socio\n"
+           "AZAHARES CUL,6861000001,42\n"
+           "AZAHARES CUL,6861000002,43\n"
+           "AZAHARES CUL,6861000003,\n").encode()
+    preview = _preview(session, raw)
+    assert preview["unique_recipient_count"] == 1
+    assert sum(x["count"] for x in preview["contract_pause_exclusions"]) == 2
+    result = svc.freeze_excel_campaign(
+        file_bytes=raw, filename="audiencia.csv", name="ANUAL 3999 2026",
+        purpose="REACTIVATION", template_id=1,
+        allowed_sucursal_keys=["AZAHARES_CUL"], session=session,
+        created_by_user_id=47, expected_preview_fingerprint=preview["preview_fingerprint"],
+    )
+    assert result["recipient_count"] == 1
+    assert session.query(MarketingCampaignV2RecipientORM).one().member_id == "43"
+
+
 def test_xlsx_parses_active_members_and_preserves_expiration(session):
     raw = _xlsx([["AZAHARES CUL", "6861000001", "Renovacion", "ANUALIDAD", "2026-12-12"]])
     preview = svc.preview_excel_campaign(

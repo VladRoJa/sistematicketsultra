@@ -134,6 +134,13 @@ def verify_outbound_contact_admission(
             "El seguimiento congelado no tiene autorización de recontacto ni envío."
         )
     phones = _claim_phones(child)
+    from app.services.marketing_contract_pause_shared import verify_protected_child
+    from app.services.marketing_contract_pause_gate import ContractPauseBlocked
+    try:
+        verify_protected_child(campaign=campaign, child=child, phones=phones,
+                               session=session, now=datetime.now(timezone.utc))
+    except ContractPauseBlocked as exc:
+        raise CampaignV2ContactGateConflict(str(exc)) from None
     # Count manual conversion sends too once the automation is enabled.
     # Other campaigns and the existing OFF behavior are unchanged.
     if (os.getenv("PASS_CONVERSION_IVENTAS_MODE","OFF").strip().upper()=="SEND"

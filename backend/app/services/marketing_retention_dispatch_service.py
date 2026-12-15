@@ -222,6 +222,9 @@ def _sources_current(*, cutoff, run, data, scope, now, session):
 
 
 def _fresh_contacts(*, recipients, spec, run, data, scope, now, session, exclude_campaign_id=None):
+    from app.services.marketing_contract_pause_shared import current_marketing_pause, assert_current_members
+    assert_current_members(evidence=current_marketing_pause(session=session, now=now),
+                           member_ids=(r.member_id for r in recipients))
     snapshot = _sources_current(cutoff=run.cutoff_date, run=run, data=data, scope=scope, now=now, session=session)
     # Current canonical snapshots are immutable. Re-read all phone identities
     # cheaply, and only load full rows for the exact frozen recipients.
@@ -417,9 +420,16 @@ def run_dispatch(*, cutoff, actor, execute=False):
             datetime.fromisoformat(attendance["capture_started_at"]), at, ATTENDANCE_MAX_AGE):
         raise Blocked("RETENTION_SAME_DAY_ATTENDANCE_STALE")
     covered = _covered_dispatch_branches(attendance, scope)
+    from app.services.marketing_contract_pause_shared import refresh_marketing_pause
+    from app.services.marketing_contract_pause_preview import pause_decision
+    pause_evidence = refresh_marketing_pause(day=day, session=session)
     omitted_counts = Counter()
     collected = []
     def filter_contact(row, branch_id):
+        if pause_evidence is not None:
+            decision = pause_decision(row.id_socio, pause_evidence.member_ids)
+            if decision != "NOT_REPORTED":
+                return decision
         if branch_id not in covered:
             omitted_counts[branch_id] += 1
             return "SAME_DAY_ATTENDANCE_BRANCH_COVERAGE_MISSING"

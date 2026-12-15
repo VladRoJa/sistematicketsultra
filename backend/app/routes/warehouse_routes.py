@@ -67,6 +67,16 @@ ALLOWED_WAREHOUSE_EXTENSIONS = {
 }
 MAX_WAREHOUSE_FILE_SIZE_BYTES = 70 * 1024 * 1024
 WAREHOUSE_LOCAL_TZ = ZoneInfo("America/Tijuana")
+INTERNAL_PAUSE_REPORT_TYPE = "contratos_pausados"
+
+
+def _is_internal_pause_upload(upload):
+    return getattr(getattr(upload, "report_type", None), "key", None) == INTERNAL_PAUSE_REPORT_TYPE
+
+
+def _internal_pause_not_found():
+    return jsonify({"error": "Upload no encontrado"}), 404
+
 
 def _get_current_user_id() -> int | None:
     current_user_id = get_jwt_identity()
@@ -136,6 +146,7 @@ def warehouse_catalogs():
     report_types = (
         WarehouseReportTypeORM.query
         .filter_by(active=True)
+        .filter(WarehouseReportTypeORM.key != INTERNAL_PAUSE_REPORT_TYPE)
         .order_by(WarehouseReportTypeORM.key.asc())
         .all()
     )
@@ -209,6 +220,9 @@ def warehouse_create_upload():
         }), 401
 
     report_type_key = (request.form.get('report_type_key') or '').strip()
+
+    if report_type_key == INTERNAL_PAUSE_REPORT_TYPE:
+        return jsonify({"code": "WAREHOUSE_INTERNAL_REPORT_ONLY"}), 403
 
     # WSO-01: esta fuente fue retirada; no aceptar nuevos archivos Corte de Caja.
     if report_type_key == 'corte_caja':
@@ -586,6 +600,8 @@ def warehouse_list_uploads():
         )
     )
 
+    query = query.filter(~WarehouseUploadORM.report_type.has(key=INTERNAL_PAUSE_REPORT_TYPE))
+
     if source_key:
         query = query.filter(WarehouseUploadORM.source.has(key=source_key))
 
@@ -688,6 +704,9 @@ def warehouse_get_upload_detail(upload_id: int):
             "detail": f"No existe un upload de Warehouse con id {upload_id}."
         }), 404
 
+    if _is_internal_pause_upload(upload):
+        return _internal_pause_not_found()
+
     snapshots = _load_upload_snapshot_metadata([upload.id])
 
     return jsonify({
@@ -756,6 +775,9 @@ def warehouse_download_upload(upload_id: int):
             "detail": f"No existe un upload de Warehouse con id {upload_id}."
         }), 404
 
+    if _is_internal_pause_upload(upload):
+        return _internal_pause_not_found()
+
     if upload.source_file_deleted_at is not None:
         return jsonify({
             "error": "Archivo fuente eliminado",
@@ -819,6 +841,9 @@ def warehouse_archive_upload(upload_id: int):
             "detail": f"No existe un upload de Warehouse con id {upload_id}."
         }), 404
 
+    if _is_internal_pause_upload(upload):
+        return _internal_pause_not_found()
+
     if upload.status == 'ARCHIVED':
         return jsonify({
             "error": "Upload ya archivado",
@@ -867,6 +892,9 @@ def warehouse_get_upload_audit(upload_id: int):
             "error": "Upload no encontrado",
             "detail": f"No existe un upload de Warehouse con id {upload_id}."
         }), 404
+
+    if _is_internal_pause_upload(upload):
+        return _internal_pause_not_found()
 
     audit_items = (
         WarehouseAuditLogORM.query

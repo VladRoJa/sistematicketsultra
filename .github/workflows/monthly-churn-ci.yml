@@ -4,6 +4,14 @@ on:
   pull_request:
     paths:
       - 'backend/app/services/marketing_churn_*'
+      - 'backend/app/services/marketing_contract_pause_*'
+      - 'backend/app/warehouse/services/contratos_pausados_*'
+      - 'backend/tests/services/test_marketing_contract_pause_*'
+      - 'backend/tests/warehouse/test_contratos_pausados*'
+      - 'backend/migrations/versions/pausecap121426_internal_gasca_pause_report.py'
+      - 'backend/app/routes/warehouse_routes.py'
+      - 'backend/app/warehouse/services/warehouse_document_upload_service.py'
+      - 'backend/tests/warehouse/test_warehouse_upload_retention_route.py'
       - 'backend/app/services/marketing_pass_conversion_*'
       - 'backend/app/services/automation_control/pass_conversion_observation_service.py'
       - 'backend/app/warehouse/jobs/pass_conversion_preview_job.py'
@@ -34,6 +42,14 @@ on:
       - 'backend/app/services/marketing_campaign_v2_cobranza_send_service.py'
       - 'backend/app/services/marketing_campaign_v2_excel_import_service.py'
       - 'backend/app/services/marketing_campaign_v2_contact_gate_service.py'
+      - 'backend/app/warehouse/jobs/cobranza_iventas_preparation.py'
+      - 'backend/app/warehouse/jobs/cobranza_iventas_multibranch.py'
+      - 'backend/app/warehouse/jobs/cobranza_recurrente_rechazados_job.py'
+      - 'backend/tests/warehouse/test_cobranza_iventas_preparation.py'
+      - 'backend/tests/warehouse/test_cobranza_iventas_multibranch.py'
+      - 'backend/tests/warehouse/test_cobranza_iventas_send_orchestration.py'
+      - 'backend/tests/automation_control/test_reports_cobranza_recurrente.py'
+      - 'backend/scripts/refresh_contract_pauses.py'
       - 'backend/tests/marketing/test_marketing_campaign_v2_excel_import.py'
       - 'backend/app/models/warehouse.py'
       - 'backend/app/models/marketing.py'
@@ -89,6 +105,8 @@ jobs:
     env:
       PYTHONPATH: .
       PYTEST_DISABLE_PLUGIN_AUTOLOAD: '1'
+      CHURN_CONTRACT_PAUSE_MODE: 'OFF'
+      MARKETING_CONTRACT_PAUSE_MODE: 'OFF'
       SECRET_KEY: synthetic-churn-ci-only
       JWT_SECRET_KEY: synthetic-churn-jwt-only
       SQLALCHEMY_DATABASE_URI: 'sqlite:///:memory:'
@@ -122,6 +140,15 @@ jobs:
             tests/services/test_marketing_churn_template_plan.py \
             tests/services/test_marketing_churn_campaign_service.py \
             tests/services/test_marketing_churn_operational.py \
+            tests/services/test_marketing_contract_pause_gate.py \
+            tests/services/test_marketing_contract_pause_shared.py \
+            tests/warehouse/test_cobranza_iventas_preparation.py \
+            tests/warehouse/test_cobranza_iventas_multibranch.py \
+            tests/warehouse/test_cobranza_iventas_send_orchestration.py \
+            tests/automation_control/test_reports_cobranza_recurrente.py \
+            tests/warehouse/test_contratos_pausados.py \
+            tests/warehouse/test_contratos_pausados_storage.py \
+            tests/warehouse/test_warehouse_upload_retention_route.py \
             tests/marketing/test_marketing_campaign_v2_excel_import.py \
             tests/warehouse/test_gasca_single_report_runner_socios_vencidos.py \
             tests/warehouse/test_socios_activos_parser.py \

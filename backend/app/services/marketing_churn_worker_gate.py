@@ -11,6 +11,9 @@ from app.services.marketing_churn_operational_gates import (
     fresh_monthly_snapshots, verified_source_branches, require_pilot_sources,
 )
 from app.services.marketing_churn_preview_service import evaluate_monthly_churn
+from app.services.marketing_contract_pause_gate import (
+    ContractPauseBlocked, pause_settings, load_pause_evidence, assert_pause_binding,
+)
 from app.services.marketing_churn_eligibility import KPI_POLICY
 from app.services.marketing_churn_template_plan import inspect_template_cohorts
 from app.services.marketing_campaign_v2_dispatch_branch_service import CampaignV2DispatchBranchResolver
@@ -100,6 +103,23 @@ def verify_churn_worker_claim(*, campaign: Any, child: Any, actor_id: int,
                 or r.member_name != str(episode.nombre or "").strip()
                 or r.member_pin != episode.pin):
             raise ChurnOperationalBlocked("CHURN_AUDIENCE_CHANGED")
+    # Protect frozen recipients using the latest fresh internal capture,
+    # without altering the frozen child or doing HTTP under the contact lock.
+    try:
+        pause_policy = pause_settings(day)
+        binding = frozen.get("contract_pause")
+        if pause_policy is None:
+            if binding is not None:
+                raise ContractPauseBlocked("CONTRACT_PAUSE_CONFIG_CHANGED")
+        else:
+            if pause_policy.mode != "ENFORCE" or not isinstance(binding, dict):
+                raise ContractPauseBlocked("CONTRACT_PAUSE_WORKER_BINDING_REQUIRED")
+            evidence = load_pause_evidence(settings=pause_policy, now=now,
+                max_age_minutes=settings.max_age_minutes, actor_id=actor_id, session=session)
+            assert_pause_binding(settings=pause_policy, evidence=evidence, binding=binding,
+                member_ids=(c.member_id for c in contacts))
+    except ContractPauseBlocked as exc:
+        raise ChurnOperationalBlocked(str(exc)) from None
     inspection = inspect_template_cohorts(
         cohorts={branch:{stage:len(contacts)}}, template_ids=settings.template_ids, session=session,
     )

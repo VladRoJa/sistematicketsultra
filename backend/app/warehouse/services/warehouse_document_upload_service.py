@@ -230,6 +230,7 @@ def create_warehouse_document_upload(
     date_to: date | str | None = None,
     target_month: str | None = None,
     audit_details: dict[str, Any] | None = None,
+    _internal_contract_pause: bool = False,
 ) -> dict[str, Any]:
     """
     Servicio reusable de creación de uploads documentales en Warehouse.
@@ -252,6 +253,13 @@ def create_warehouse_document_upload(
         raise WarehouseDocumentValidationError(
             "Debes enviar 'report_type_key'."
         )
+
+    # This provider report contains sensitive personal data. Only the dedicated
+    # internal capture service may register RAW; generic uploads cannot forge it.
+    if report_type_key == "contratos_pausados" and _internal_contract_pause is not True:
+        raise WarehouseDocumentValidationError("Reporte reservado para captura interna.")
+    if _internal_contract_pause and report_type_key != "contratos_pausados":
+        raise WarehouseDocumentValidationError("Tipo de reporte interno incompatible.")
 
     # WSO-01: prevent direct callers from resurrecting retired report uploads.
     if report_type_key == "corte_caja":
@@ -348,6 +356,7 @@ def create_warehouse_document_upload(
     if (
         duplicate_upload is not None
         and duplicate_upload.status == "ACTIVE"
+        and (not _internal_contract_pause or duplicate_upload.source_file_deleted_at is None)
         and duplicate_upload.report_type_id == report_type.id
         and duplicate_upload.period_type == report_type.default_period_type
         and duplicate_upload.cutoff_date == period_data["cutoff_date"]

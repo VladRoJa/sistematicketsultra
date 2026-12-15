@@ -113,6 +113,27 @@ def test_operational_preview_and_send_reuse_exact_planned_cohorts(monkeypatch):
     assert queue.call_args.kwargs["expected_phones"]=={"6861000001"}
     assert audit.call_count==4
 
+    from app.services import marketing_contract_pause_gate as pause
+    pause_policy = pause.PauseSettings("ENFORCE", DAY.replace(month=1,day=1))
+    evidence = pause.PauseEvidence(15, "a"*64, "b"*64, frozenset({"1001"}))
+    monkeypatch.setattr(job, "pause_settings", lambda day:pause_policy)
+    monkeypatch.setattr(job, "refresh_pause_evidence", lambda **kw:15)
+    monkeypatch.setattr(job, "load_pause_evidence", lambda **kw:evidence)
+    freeze.reset_mock()
+    queue.reset_mock()
+    result=job.run_churn_monday(now=NOW,session=session)
+    assert result["excluded_contract_pause_recipients"] == 1
+    assert result["contract_pause_exclusions"] == [
+        {"branch":"A","reason":"CONTRACT_PAUSED_REPORTED","count":1}]
+    freeze.assert_not_called()
+    queue.assert_not_called()
+    monkeypatch.setattr(job, "refresh_pause_evidence",
+                        Mock(side_effect=pause.ContractPauseBlocked("CONTRACT_PAUSE_REFRESH_FAILED")))
+    with pytest.raises(pause.ContractPauseBlocked, match="REFRESH_FAILED"):
+        job.run_churn_monday(now=NOW,session=session)
+    freeze.assert_not_called()
+    queue.assert_not_called()
+
 
 def test_worker_revalidates_active_members_and_monday(monkeypatch):
     from app.services import marketing_churn_worker_gate as worker
@@ -152,6 +173,26 @@ def test_worker_revalidates_active_members_and_monday(monkeypatch):
         {"sources":sources},(ChurnCandidate(1,"1001","A","A"),)))
     args=dict(campaign=campaign,child=child,actor_id=47,session=session)
     worker.verify_churn_worker_claim(**args,now=NOW)
+
+    from app.services import marketing_contract_pause_gate as pause
+    policy = pause.PauseSettings("ENFORCE", DAY.replace(month=1,day=1))
+    evidence = pause.PauseEvidence(15, "a"*64, "b"*64, frozenset({"1001"}))
+    monkeypatch.setattr(worker, "pause_settings", lambda day:policy)
+    monkeypatch.setattr(worker, "load_pause_evidence", lambda **kw:evidence)
+    with pytest.raises(gates.ChurnOperationalBlocked, match="WORKER_BINDING_REQUIRED"):
+        worker.verify_churn_worker_claim(**args,now=NOW)
+    binding=evidence.binding(policy)
+    campaign.audience_definition_json["source_metadata"]["churn_sources"]["contract_pause"]=binding
+    sources["contract_pause"]=binding
+    with pytest.raises(gates.ChurnOperationalBlocked, match="CONTRACT_PAUSE_AUDIENCE_CHANGED"):
+        worker.verify_churn_worker_claim(**args,now=NOW)
+    monkeypatch.setattr(worker, "load_pause_evidence", lambda **kw:pause.PauseEvidence(
+        16, "a"*64, "b"*64, frozenset()))
+    with pytest.raises(gates.ChurnOperationalBlocked, match="CONTRACT_PAUSE_EVIDENCE_CHANGED"):
+        worker.verify_churn_worker_claim(**args,now=NOW)
+    monkeypatch.setattr(worker, "pause_settings", lambda day:None)
+    del sources["contract_pause"]
+    del campaign.audience_definition_json["source_metadata"]["churn_sources"]["contract_pause"]
     monkeypatch.setattr(worker,"fresh_monthly_snapshots",lambda **kw:([3,5],{"A"}))
     with pytest.raises(gates.ChurnOperationalBlocked, match="MONTHLY_EXPIRED_SNAPSHOT_CHANGED"):
         worker.verify_churn_worker_claim(**args,now=NOW)

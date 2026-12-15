@@ -64,3 +64,10 @@ def test_missing_unmarked_source_keeps_generic_404(monkeypatch):
 
     assert status_code == 404
     assert response.get_json()["error"] == "Archivo no encontrado"
+
+
+def test_internal_pause_raw_not_downloadable_through_general_view(monkeypatch):
+    upload = SimpleNamespace(report_type=SimpleNamespace(key="contratos_pausados"))
+    response, status_code = _call_download(monkeypatch, upload)
+    assert status_code == 404
+    assert response.get_json()["error"] == "Upload no encontrado"

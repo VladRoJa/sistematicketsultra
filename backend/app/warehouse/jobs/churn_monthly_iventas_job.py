@@ -27,6 +27,11 @@ from app.services.marketing_churn_operational_gates import (
     fresh_current_active_snapshot, verified_source_branches, fresh_monthly_snapshots, require_pilot_sources,
 )
 from app.services.marketing_churn_weekly_plan import evaluate_weekly_churn
+from app.services.marketing_contract_pause_gate import (
+    ContractPauseBlocked, pause_settings, refresh_pause_evidence, load_pause_evidence,
+    assert_pause_binding,
+)
+from app.services.marketing_contract_pause_preview import pause_decision
 from app.services.marketing_churn_template_plan import inspect_template_cohorts
 from app.services.marketing_campaign_v2_dispatch_branch_service import CampaignV2DispatchBranchResolver
 from app.warehouse.jobs.cobranza_iventas_auto_pilot import DISPATCH_FLAGS
@@ -190,12 +195,36 @@ def run_churn_monday(*, now: datetime | None = None, session: Any | None = None,
         fresh_current_active_snapshot(now=clock(), settings=settings, session=active)
     # Reconcile durable prior submissions before selecting a new contact.
     _reconcile_pending(active)
+    pause_policy = pause_settings(day)
+    pause_evidence = None
+    if pause_policy is not None:
+        if pause_policy.mode == "PREVIEW" and settings.mode != "PREVIEW":
+            raise ContractPauseBlocked("CONTRACT_PAUSE_PREVIEW_CANNOT_SEND")
+        if settings.pilot_limit:
+            raise ContractPauseBlocked("CONTRACT_PAUSE_PILOT_REAPPROVAL_REQUIRED")
+        capture_id = refresh_pause_evidence(settings=pause_policy, day=day,
+                                            actor_id=settings.actor_id, session=active)
+        pause_evidence = load_pause_evidence(settings=pause_policy, now=clock(),
+            max_age_minutes=settings.max_age_minutes, actor_id=settings.actor_id, session=active)
+        if pause_evidence.capture_id != capture_id:
+            raise ContractPauseBlocked("CONTRACT_PAUSE_EVIDENCE_CHANGED")
     result, planned = evaluate_weekly_churn(
         business_date=day, date_to=day, cadence=settings.cadence,
         fresh_expired_snapshot_ids=snapshot_ids, session=active,
         pilot=bool(settings.pilot_limit),
     )
     sources = result["sources"]
+    pause_counts = Counter()
+    if pause_evidence is not None:
+        sources = {**sources, "contract_pause": pause_evidence.binding(pause_policy)}
+        remaining = []
+        for entry in planned:
+            reason = pause_decision(entry.candidate.member_id, pause_evidence.member_ids)
+            if reason != "NOT_REPORTED":
+                pause_counts[(entry.candidate.branch_key, reason)] += 1
+            else:
+                remaining.append(entry)
+        planned = tuple(remaining)
     require_pilot_sources(settings, sources)
     if settings.pilot_limit:
         if result["potential"] > settings.pilot_limit:
@@ -226,6 +255,11 @@ def run_churn_monday(*, now: datetime | None = None, session: Any | None = None,
     if run_id is None:
         return {"status":"ALREADY_OBSERVED"}
     entries = []
+    pause_summary = [{"branch": branch, "reason": reason, "count": count}
+                     for (branch, reason), count in sorted(pause_counts.items())]
+    if pause_evidence is not None:
+        _audit(active, settings, day, "CONTRACT_PAUSE_EXCLUSIONS", start_run_id=run_id,
+               capture_id=pause_evidence.capture_id, exclusions=pause_summary)
     for (branch, stage), items in sorted(grouped.items()):
         item = {"branch":branch, "stage":stage, "recipients":len(items)}
         raw_keys = {v.candidate.branch_key for v in items}
@@ -243,6 +277,14 @@ def run_churn_monday(*, now: datetime | None = None, session: Any | None = None,
                 if branch not in verified_source_branches(now=clock(), settings=settings, session=active, sources=sources):
                     raise ChurnOperationalBlocked("SOURCES_CHANGED")
                 _require_actor(settings, active)
+                if pause_settings(day) != pause_policy:
+                    raise ContractPauseBlocked("CONTRACT_PAUSE_CONFIG_CHANGED")
+                if pause_evidence is not None:
+                    current_pause = load_pause_evidence(settings=pause_policy, now=clock(),
+                        max_age_minutes=settings.max_age_minutes, actor_id=settings.actor_id, session=active)
+                    assert_pause_binding(settings=pause_policy, evidence=current_pause,
+                        binding=sources["contract_pause"],
+                        member_ids=(entry.candidate.member_id for entry in items))
                 frozen = _freeze_verified_cohort(
                     day=day, branch_key=next(iter(raw_keys)), canonical_branch=branch,
                     stage=stage, template_id=settings.template_ids[stage], planned=items,
@@ -286,7 +328,12 @@ def run_churn_monday(*, now: datetime | None = None, session: Any | None = None,
     state = "PREVIEW_COMPLETED" if settings.mode == "PREVIEW" else "QUEUE_PHASE_FINISHED"
     _audit(active, settings, day, state, start_run_id=run_id, sources=sources,
            counts={"potential":result["potential"], "sequence_potential":result["sequence_potential"],
+                   **({"excluded_contract_pause_recipients":sum(pause_counts.values())}
+                      if pause_evidence is not None else {}),
                    "excluded_branch_recipients":sum(skipped.values()),
                    "sequence_blocked_recipients":sum(result.get("sequence_blocked",{}).values()), "cohorts":len(entries)},
            cohort_status_counts=totals)
-    return {"status":state,"cohorts":len(entries),"cohort_status_counts":totals}
+    return {"status":state,"cohorts":len(entries),"cohort_status_counts":totals,
+            **({"contract_pause_exclusions": pause_summary,
+                "excluded_contract_pause_recipients": sum(pause_counts.values())}
+               if pause_evidence is not None else {})}

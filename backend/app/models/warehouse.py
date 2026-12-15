@@ -2260,3 +2260,26 @@ class TrackIncomeForecastEmissionORM(db.Model):
         Index("ix_track_income_forecast_emissions_date", "track_date"),
         db.CheckConstraint("payload_sha256 ~ '^[0-9a-f]{64}$'", name="ck_track_income_emission_sha256"),
     )
+
+
+class ContractPauseCaptureORM(db.Model):
+    """Internal minimal identity index of a validated GASCA RAW capture."""
+    __tablename__ = "contract_pause_captures"
+
+    id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
+    warehouse_upload_id = db.Column(db.Integer, db.ForeignKey("warehouse_uploads.id", ondelete="RESTRICT"), nullable=False)
+    actor_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    captured_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    date_from = db.Column(db.Date, nullable=False)
+    date_to = db.Column(db.Date, nullable=False)
+    raw_sha256 = db.Column(db.String(64), nullable=False)
+    identity_sha256 = db.Column(db.String(64), nullable=False)
+    row_count = db.Column(db.Integer, nullable=False)
+    member_count = db.Column(db.Integer, nullable=False)
+    member_ids = db.Column(db.JSON, nullable=False)
+
+    __table_args__ = (
+        db.CheckConstraint("date_from <= date_to", name="ck_contract_pause_range"),
+        db.CheckConstraint("member_count > 0 AND row_count >= member_count", name="ck_contract_pause_counts"),
+        db.Index("ix_contract_pause_capture_date", "date_to", "captured_at", "id"),
+    )

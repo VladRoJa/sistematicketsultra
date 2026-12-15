@@ -112,6 +112,23 @@ def _preview(monkeypatch, candidates, *, families=("DOMICILIADO", "TRIMESTRAL"))
     )
 
 
+def test_expired_audience_excludes_paused_before_deduplication(monkeypatch):
+    from dataclasses import replace
+    from app.services import marketing_contract_pause_shared as shared
+    from app.services.marketing_contract_pause_gate import PauseEvidence
+    monkeypatch.setattr(shared,"current_marketing_pause",lambda **kw:
+        PauseEvidence(9,"a"*64,"b"*64,frozenset({"42"})))
+    rows = [
+        replace(_candidate(1,phone="6861000001"),member_id="42"),
+        replace(_candidate(2,phone="6861000001"),member_id="43"),
+        replace(_candidate(3,phone="6861000002"),member_id="44"),
+        _candidate(4,phone="6861000003"),
+    ]
+    preview = _preview(monkeypatch, rows)
+    assert preview["unique_recipient_count"] == 1
+    assert sum(x["count"] for x in preview["source_metadata"]["contract_pause_exclusions"]) == 2
+
+
 def test_preview_or_families_separates_mes_out_of_segment_unclassified_and_invalid(monkeypatch):
     rows = [
         _candidate(1, tariff="DOM", phone="6861000001"),
