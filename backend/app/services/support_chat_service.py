@@ -7,9 +7,11 @@ viejos.
 """
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime, timezone
 
+from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 
@@ -17,6 +19,7 @@ from app.extensions import db
 from app.models.catalogos import CatalogoClasificacion
 from app.models.sucursal_model import Sucursal
 from app.models.support_chat import (
+    SupportClassificationStatus,
     SupportCloseResult,
     SupportConversationORM,
     SupportMessageKind,
@@ -25,6 +28,7 @@ from app.models.support_chat import (
 )
 from app.models.ticket_model import Ticket
 from app.services.support_chat_hours import AUTO_CLOSE_AFTER, add_open_time
+from app.services.support_chat_suggestion import suggest_classification
 from app.utils.scope_utils import normalize_role
 from app.utils.support_chat_access import (
     ROLE_RECEPTION,
@@ -33,13 +37,22 @@ from app.utils.support_chat_access import (
 )
 
 
+LOGGER = logging.getLogger(__name__)
+
 MAX_TEXT_LENGTH = 4000
 MAX_NOTE_LENGTH = 500
 MAX_NAME_LENGTH = 60
 MAX_SUBJECT_LENGTH = 80
 MESSAGE_PAGE_SIZE = 200
 CONVERSATION_LIMIT = 200
+SUGGESTION_EXAMPLE_LIMIT = 2000
+NOT_SUPPORT_LABEL = "No es de Sistemas"
 CLIENT_ID_PATTERN = re.compile(r"^[A-Za-z0-9-]{8,64}$")
+
+FILTER_OPEN = "open"
+FILTER_CLOSED = "closed"
+FILTER_UNCLASSIFIED = "unclassified"
+FILTERS = (FILTER_OPEN, FILTER_CLOSED, FILTER_UNCLASSIFIED)
 
 STATE_NEW = "NEW"
 STATE_IN_PROGRESS = "IN_PROGRESS"
@@ -120,6 +133,14 @@ def conversation_state(conversation: SupportConversationORM) -> str:
     return STATE_NEW if status == "abierto" else STATE_IN_PROGRESS
 
 
+def _needs_classification(conversation: SupportConversationORM) -> bool:
+    """Cerrado sin que Sistemas eligiera categoría o escribiera la línea."""
+    return conversation_state(conversation) == STATE_CLOSED and (
+        conversation.classification_status in SupportClassificationStatus.INCOMPLETE
+        or not conversation.ticket.notas_cierre
+    )
+
+
 def _iso(value: datetime | None) -> str | None:
     if value is None:
         return None
@@ -144,7 +165,10 @@ def serialize_conversation(conversation: SupportConversationORM) -> dict:
         "last_activity_at": _iso(conversation.last_activity_at),
         "close_requested_side": conversation.close_requested_side if pending else None,
         "close_deadline_at": _iso(conversation.close_deadline_at) if pending else None,
-        # Sistemas pudo escribir la nota al pedir el cierre; la clasificación va con ella.
+        "classification_id": ticket.clasificacion_id,
+        "classification_status": conversation.classification_status,
+        "suggested_classification_id": conversation.suggested_classification_id,
+        "needs_classification": _needs_classification(conversation),
         "resolution_note": ticket.notas_cierre,
         "close_result": conversation.close_result,
         "unconfirmed_side": conversation.unconfirmed_side,
@@ -225,7 +249,9 @@ def _mark_first_reply(conversation, now: datetime) -> None:
 
 # ─── Consultas ───────────────────────────────────────────────
 
-def list_conversations(access: SupportChatAccess, *, closed: bool) -> list[dict]:
+def list_conversations(access: SupportChatAccess, *, status: str) -> list[dict]:
+    if status == FILTER_UNCLASSIFIED:
+        _require_support(access)
     query = (
         SupportConversationORM.query
         .join(Ticket, Ticket.id == SupportConversationORM.ticket_id)
@@ -234,10 +260,21 @@ def list_conversations(access: SupportChatAccess, *, closed: bool) -> list[dict]
             joinedload(SupportConversationORM.sucursal),
         )
         .filter(SupportConversationORM.sucursal_id.in_(access.branch_ids))
-        .filter(Ticket.estado == "finalizado" if closed else Ticket.estado != "finalizado")
-        .order_by(SupportConversationORM.last_activity_at.desc())
-        .limit(CONVERSATION_LIMIT)
+        .filter(
+            Ticket.estado != "finalizado" if status == FILTER_OPEN
+            else Ticket.estado == "finalizado"
+        )
     )
+    if status == FILTER_UNCLASSIFIED:
+        query = query.filter(or_(
+            SupportConversationORM.classification_status.in_(
+                SupportClassificationStatus.INCOMPLETE,
+            ),
+            Ticket.notas_cierre.is_(None),
+        ))
+    query = query.order_by(
+        SupportConversationORM.last_activity_at.desc(),
+    ).limit(CONVERSATION_LIMIT)
     return [serialize_conversation(row) for row in query]
 
 
@@ -286,6 +323,86 @@ def list_classifications() -> list[dict]:
     return sorted(options, key=lambda option: option["label"].casefold())
 
 
+# ─── Clasificación ───────────────────────────────────────────
+
+def _suggest(text: str) -> int | None:
+    """Compara con tickets que una persona ya clasificó."""
+    options = {option["id"]: option["label"] for option in list_classifications()}
+    if not options:
+        return None
+    rows = (
+        db.session.query(Ticket.clasificacion_id, Ticket.descripcion)
+        .outerjoin(SupportConversationORM, SupportConversationORM.ticket_id == Ticket.id)
+        .filter(
+            Ticket.clasificacion_id.in_(options),
+            # Una sugerencia sin revisar no debe servir de ejemplo a las siguientes.
+            or_(
+                SupportConversationORM.id.is_(None),
+                SupportConversationORM.classification_status
+                == SupportClassificationStatus.CONFIRMED,
+            ),
+        )
+        .order_by(Ticket.id.desc())
+        .limit(SUGGESTION_EXAMPLE_LIMIT)
+        .all()
+    )
+    # El nombre de cada categoría sirve de ejemplo mientras hay poco historial.
+    examples = [*options.items(), *((row[0], row[1] or "") for row in rows)]
+    return suggest_classification(text, examples)
+
+
+def _set_classification(conversation, payload: dict) -> str:
+    """Aplica lo que eligió Sistemas y devuelve su nombre."""
+    if payload.get("not_support") is True:
+        ticket = conversation.ticket
+        ticket.clasificacion_id = None
+        ticket.categoria, ticket.subcategoria, ticket.detalle = NOT_SUPPORT_LABEL, None, None
+        conversation.classification_status = SupportClassificationStatus.NOT_SUPPORT
+        return NOT_SUPPORT_LABEL
+
+    classification_id = payload.get("classification_id")
+    option = next(
+        (item for item in list_classifications() if item["id"] == classification_id), None,
+    )
+    if option is None:
+        raise SupportChatError("Elige una clasificación de Sistemas.")
+    _assign_classification(conversation.ticket, option["id"])
+    conversation.classification_status = SupportClassificationStatus.CONFIRMED
+    return option["label"]
+
+
+def _assign_classification(ticket: Ticket, classification_id: int) -> None:
+    ticket.clasificacion_id = classification_id
+    node = db.session.get(CatalogoClasificacion, classification_id)
+    route = []
+    while node is not None:
+        route.insert(0, node.nombre)
+        node = node.padre
+    ticket.categoria, ticket.subcategoria, ticket.detalle = (
+        Ticket._resolver_textos_clasificacion(route)
+    )
+
+
+def classify_conversation(user, access: SupportChatAccess, conversation_id: int, payload: dict):
+    """Abierto: solo la categoría. Ya cerrado: también la línea que faltó."""
+    _require_support(access)
+    conversation = _get_conversation(access, conversation_id, lock=True)
+    state = conversation_state(conversation)
+    if state == STATE_PENDING_CLOSE:
+        raise SupportChatConflictError("El cierre ya está en espera de confirmación.")
+    if state == STATE_CLOSED:
+        if not _needs_classification(conversation):
+            raise SupportChatConflictError("Este soporte ya está clasificado.")
+        detail = _apply_resolution(conversation, payload)
+        _add_system_message(
+            conversation, f"{user.username} completó la clasificación {detail}", _now(),
+        )
+    else:
+        _set_classification(conversation, payload)
+    db.session.commit()
+    return conversation
+
+
 # ─── Cambios ─────────────────────────────────────────────────
 
 def create_conversation(user, access: SupportChatAccess, payload: dict) -> SupportConversationORM:
@@ -316,6 +433,7 @@ def create_conversation(user, access: SupportChatAccess, payload: dict) -> Suppo
     subject = _single_line(body)
     if len(subject) > MAX_SUBJECT_LENGTH:
         subject = subject[:MAX_SUBJECT_LENGTH - 1].rstrip() + "…"
+    suggestion = _suggest(body)
     try:
         ticket = Ticket.create_ticket(
             descripcion=body, username=user.username,
@@ -326,6 +444,7 @@ def create_conversation(user, access: SupportChatAccess, payload: dict) -> Suppo
         conversation = SupportConversationORM(
             ticket_id=ticket.id, sucursal_id=branch_id, opened_by_user_id=user.id,
             client_id=client_id, subject=subject, created_at=now, last_activity_at=now,
+            suggested_classification_id=suggestion,
         )
         db.session.add(conversation)
         db.session.flush()
@@ -382,6 +501,12 @@ def post_message(user, access: SupportChatAccess, conversation_id: int, payload:
     if access.is_support:
         _start_work(conversation, user, now)
         _mark_first_reply(conversation, now)
+    elif (
+        conversation.suggested_classification_id is None
+        and conversation.classification_status == SupportClassificationStatus.PENDING
+    ):
+        # «Hola, ayuda» no dice nada; el siguiente mensaje quizá sí.
+        conversation.suggested_classification_id = _suggest(body)
     db.session.commit()
     return conversation
 
@@ -426,25 +551,9 @@ def _apply_resolution(conversation, payload: dict) -> str:
     note = _single_line(_text(
         payload.get("resolution_note"), field="Qué era y cómo se resolvió", limit=MAX_NOTE_LENGTH,
     ))
-    classification_id = payload.get("classification_id")
-    option = next(
-        (item for item in list_classifications() if item["id"] == classification_id), None,
-    )
-    if option is None:
-        raise SupportChatError("Elige una clasificación de Sistemas.")
-
-    ticket = conversation.ticket
-    ticket.notas_cierre = note
-    ticket.clasificacion_id = option["id"]
-    node = db.session.get(CatalogoClasificacion, option["id"])
-    route = []
-    while node is not None:
-        route.insert(0, node.nombre)
-        node = node.padre
-    ticket.categoria, ticket.subcategoria, ticket.detalle = (
-        Ticket._resolver_textos_clasificacion(route)
-    )
-    return f"({option['label']}): {note}"
+    label = _set_classification(conversation, payload)
+    conversation.ticket.notas_cierre = note
+    return f"({label}): {note}"
 
 
 def request_close(user, access: SupportChatAccess, conversation_id: int, payload: dict):
@@ -529,6 +638,21 @@ def reject_close(user, access: SupportChatAccess, conversation_id: int, payload:
 
 # ─── Cierre automático ───────────────────────────────────────
 
+def _use_suggestion_on_auto_close(conversation) -> None:
+    """Deja la categoría sugerida, marcada para que Sistemas la revise."""
+    suggestion = conversation.suggested_classification_id
+    if (
+        suggestion is None
+        or conversation.classification_status != SupportClassificationStatus.PENDING
+    ):
+        return
+    option = db.session.get(CatalogoClasificacion, suggestion)
+    # Pudo desactivarse del catálogo después de sugerirla.
+    if option is not None and option.activo:
+        _assign_classification(conversation.ticket, suggestion)
+        conversation.classification_status = SupportClassificationStatus.SUGGESTED
+
+
 def close_expired_conversations(*, now: datetime | None = None, limit: int = 100) -> int:
     """Cierra lo que nadie confirmó a tiempo. Una transacción por conversación."""
     now = now or _now()
@@ -564,6 +688,7 @@ def close_expired_conversations(*, now: datetime | None = None, limit: int = 100
         ):
             db.session.rollback()
             continue
+        _use_suggestion_on_auto_close(conversation)
         missing = _other_side(conversation.close_requested_side)
         name = _side_label(missing, conversation.sucursal.sucursal)
         _finish(

@@ -7,11 +7,13 @@ import { catchError, exhaustMap, filter, finalize, takeUntil } from 'rxjs/operat
 
 import { AuthActivityService } from '../core/auth/auth-activity.service';
 import {
+  SupportCategory,
   SupportChatAccess,
   SupportChatService,
   SupportClassification,
   SupportConversation,
   SupportDraft,
+  SupportFilter,
   SupportMessage,
   SupportMessagePage,
   SupportState,
@@ -20,6 +22,8 @@ import {
 const MESSAGES_REFRESH_MS = 5000;
 const LIST_REFRESH_MS = 15000;
 const NAME_STORAGE_PREFIX = 'suite.supportChat.name.';
+/** Valor del selector para lo que toca a otra área; el catálogo empieza en 1. */
+const NOT_SUPPORT = 0;
 const GENERIC_ERROR = 'No se pudo completar. Revisa tu conexión e inténtalo de nuevo.';
 
 const STATE_LABELS: Record<SupportState, string> = {
@@ -43,6 +47,7 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   @ViewChild('thread') private thread?: ElementRef<HTMLElement>;
 
   readonly stateLabels = STATE_LABELS;
+  readonly notSupport = NOT_SUPPORT;
 
   access: SupportChatAccess | null = null;
   conversations: SupportConversation[] = [];
@@ -50,7 +55,7 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   selected: SupportConversation | null = null;
   messages: SupportMessage[] = [];
 
-  showClosed = false;
+  filter: SupportFilter = 'open';
   composingNew = false;
   resolutionOpen = false;
   /** En celular se ve una sola columna: la lista o la conversación. */
@@ -66,6 +71,8 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   messageText = '';
   classificationId: number | null = null;
   resolutionNote = '';
+  /** Lo elegido mientras se guarda; si falla, el selector regresa a lo guardado. */
+  private savingCategory: number | null = null;
 
   private readonly destroyed = new Subject<void>();
   private messagesPolling?: Subscription;
@@ -116,6 +123,29 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     return !!this.access?.name_required && !this.authorName.trim();
   }
 
+  get emptyListText(): string {
+    if (this.filter === 'unclassified') return 'No hay soportes por clasificar.';
+    return this.filter === 'closed' ? 'Todavía no hay soportes cerrados.' : 'No hay soportes abiertos.';
+  }
+
+  /** Lo que eligió Sistemas; si aún no elige, lo sugerido. */
+  get suggestion(): SupportClassification | null {
+    if (this.selected?.classification_status !== 'PENDING') return null;
+    const id = this.selected.suggested_classification_id;
+    return this.classifications.find(option => option.id === id) ?? null;
+  }
+
+  get currentCategory(): number | null {
+    if (this.savingCategory !== null) return this.savingCategory;
+    if (this.selected?.classification_status === 'NOT_SUPPORT') return NOT_SUPPORT;
+    return this.selected?.classification_id ?? null;
+  }
+
+  get resolutionButton(): string {
+    if (this.isClosed) return 'Guardar clasificación';
+    return this.selected?.state === 'PENDING_CLOSE' ? 'Confirmar cierre' : 'Pedir confirmación';
+  }
+
   get isClosed(): boolean {
     return this.selected?.state === 'CLOSED';
   }
@@ -151,9 +181,9 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     localStorage.setItem(this.nameKey, this.authorName.trim());
   }
 
-  setShowClosed(closed: boolean): void {
-    if (this.showClosed === closed) return;
-    this.showClosed = closed;
+  setFilter(status: SupportFilter): void {
+    if (this.filter === status) return;
+    this.filter = status;
     this.conversations = [];
     this.loadingList = true;
     this.refreshList().subscribe();
@@ -195,7 +225,7 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     if (!text || this.nameMissing) return;
     this.run(this.chat.createConversation(this.draftFor(text)), conversation => {
       this.newText = '';
-      this.showClosed = false;
+      this.filter = 'open';
       this.refreshList().subscribe();
       this.select(conversation);
     });
@@ -221,6 +251,12 @@ export class SupportChatComponent implements OnInit, OnDestroy {
 
   registerVideoCall(): void {
     if (this.selected) this.run(this.chat.registerVideoCall(this.selected.id));
+  }
+
+  classify(category: number | null): void {
+    if (!this.selected || category === null || this.busy) return;
+    this.savingCategory = category;
+    this.run(this.chat.classify(this.selected.id, this.categoryBody(category)));
   }
 
   requestClose(): void {
@@ -253,10 +289,11 @@ export class SupportChatComponent implements OnInit, OnDestroy {
       this.actionError = 'Elige una clasificación y escribe una línea para poder cerrar.';
       return;
     }
-    const body = { classification_id: this.classificationId, resolution_note: note };
-    const request = this.selected.state === 'PENDING_CLOSE'
-      ? this.chat.confirmClose(this.selected.id, body)
-      : this.chat.requestClose(this.selected.id, body);
+    const { id, state } = this.selected;
+    const body = { ...this.categoryBody(this.classificationId), resolution_note: note };
+    const request = state === 'CLOSED' ? this.chat.classify(id, body)
+      : state === 'PENDING_CLOSE' ? this.chat.confirmClose(id, body)
+      : this.chat.requestClose(id, body);
     this.run(request, () => this.closeResolution());
   }
 
@@ -267,9 +304,15 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     this.actionError = '';
   }
 
-  private openResolution(): void {
+  openResolution(): void {
     this.actionError = '';
+    this.classificationId = this.currentCategory ?? this.suggestion?.id ?? null;
+    this.resolutionNote = this.selected?.resolution_note ?? '';
     this.resolutionOpen = true;
+  }
+
+  private categoryBody(category: number): SupportCategory {
+    return category === NOT_SUPPORT ? { not_support: true } : { classification_id: category };
   }
 
   private get nameKey(): string {
@@ -295,7 +338,10 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     this.busy = true;
     this.actionError = '';
     request
-      .pipe(finalize(() => (this.busy = false)), takeUntil(this.destroyed))
+      .pipe(finalize(() => {
+        this.busy = false;
+        this.savingCategory = null;
+      }), takeUntil(this.destroyed))
       .subscribe({
         next: conversation => {
           this.draft = null;
@@ -333,12 +379,12 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   }
 
   private refreshList(): Observable<never> {
-    const closed = this.showClosed;
-    return new Observable<never>(observer => this.chat.getConversations(closed)
+    const filter = this.filter;
+    return new Observable<never>(observer => this.chat.getConversations(filter)
       .pipe(takeUntil(this.destroyed))
       .subscribe({
         next: rows => {
-          if (closed === this.showClosed) {
+          if (filter === this.filter) {
             this.conversations = this.sort(rows);
             this.listError = '';
             this.loadingList = false;
@@ -383,9 +429,14 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   private applyConversation(conversation: SupportConversation): void {
     if (this.selected?.id === conversation.id) {
       this.selected = conversation;
-      if (conversation.state === 'CLOSED') this.resolutionOpen = false;
+      // Si se cerró solo mientras Sistemas escribía, lo escrito sirve para clasificarlo.
+      if (conversation.state === 'CLOSED' && !conversation.needs_classification) {
+        this.resolutionOpen = false;
+      }
     }
-    const belongs = (conversation.state === 'CLOSED') === this.showClosed;
+    const belongs = this.filter === 'unclassified'
+      ? conversation.needs_classification
+      : (conversation.state === 'CLOSED') === (this.filter === 'closed');
     const others = this.conversations.filter(item => item.id !== conversation.id);
     this.conversations = this.sort(belongs ? [conversation, ...others] : others);
   }

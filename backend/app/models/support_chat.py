@@ -20,6 +20,16 @@ class SupportCloseResult:
     AUTO = "AUTO"
 
 
+class SupportClassificationStatus:
+    PENDING = "PENDING"
+    # Tomada de la sugerencia al cerrarse solo; falta que Sistemas la revise.
+    SUGGESTED = "SUGGESTED"
+    CONFIRMED = "CONFIRMED"
+    NOT_SUPPORT = "NOT_SUPPORT"
+
+    INCOMPLETE = (PENDING, SUGGESTED)
+
+
 class SupportMessageKind:
     USER = "USER"
     SYSTEM = "SYSTEM"
@@ -57,6 +67,20 @@ class SupportConversationORM(db.Model):
     close_result = db.Column(db.String(12), nullable=True)
     unconfirmed_side = db.Column(db.String(10), nullable=True)
 
+    # La sugerencia original no se cambia: comparada con la elegida mide el acierto.
+    suggested_classification_id = db.Column(
+        db.Integer,
+        db.ForeignKey(
+            "catalogo_clasificacion.id", ondelete="SET NULL",
+            name="fk_support_conversations_suggested_classification",
+        ),
+        nullable=True,
+    )
+    classification_status = db.Column(
+        db.String(12), nullable=False, default=SupportClassificationStatus.PENDING,
+        server_default=SupportClassificationStatus.PENDING,
+    )
+
     ticket = db.relationship("Ticket")
     sucursal = db.relationship("Sucursal")
     messages = db.relationship(
@@ -79,6 +103,10 @@ class SupportConversationORM(db.Model):
         db.CheckConstraint(
             "close_result IS NULL OR close_result IN ('CONFIRMED', 'AUTO')",
             name="ck_support_conversations_close_result",
+        ),
+        db.CheckConstraint(
+            "classification_status IN ('PENDING', 'SUGGESTED', 'CONFIRMED', 'NOT_SUPPORT')",
+            name="ck_support_conversations_classification_status",
         ),
         db.CheckConstraint(
             "(close_requested_side IS NULL) = (close_deadline_at IS NULL) "

@@ -75,10 +75,10 @@ def get_classifications(_user, _access):
 @support_chat_bp.get("/conversations")
 @_with_access
 def get_conversations(_user, access):
-    closed = request.args.get("status", "open")
-    if closed not in {"open", "closed"}:
-        raise service.SupportChatError("status debe ser open o closed.")
-    rows = service.list_conversations(access, closed=closed == "closed")
+    status = request.args.get("status", service.FILTER_OPEN)
+    if status not in service.FILTERS:
+        raise service.SupportChatError(f"status debe ser uno de: {', '.join(service.FILTERS)}.")
+    rows = service.list_conversations(access, status=status)
     return jsonify({"conversations": rows}), 200
 
 
@@ -116,6 +116,14 @@ def take(user, access, conversation_id):
 @_with_access
 def video_call(user, access, conversation_id):
     return _conversation_response(service.register_video_call(user, access, conversation_id))
+
+
+@support_chat_bp.post("/conversations/<int:conversation_id>/classify")
+@_with_access
+def classify(user, access, conversation_id):
+    return _conversation_response(
+        service.classify_conversation(user, access, conversation_id, _payload()),
+    )
 
 
 @support_chat_bp.post("/conversations/<int:conversation_id>/close")

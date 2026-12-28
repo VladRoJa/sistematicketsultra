@@ -2,7 +2,7 @@
   <section class="topics" aria-label="Asuntos">
     <header class="topics__header">
       <h1>{{ title }}</h1>
-      <p *ngIf="isSupport && !showClosed && !loadingList" class="muted">{{ summary }}</p>
+      <p *ngIf="isSupport && filter === 'open' && !loadingList" class="muted">{{ summary }}</p>
 
       <ng-container *ngIf="access && !isSupport">
         <label class="field">
@@ -14,15 +14,17 @@
       </ng-container>
 
       <div class="tabs" role="group" aria-label="Qué asuntos ver">
-        <button type="button" [attr.aria-pressed]="!showClosed" (click)="setShowClosed(false)">Abiertos</button>
-        <button type="button" [attr.aria-pressed]="showClosed" (click)="setShowClosed(true)">Cerrados</button>
+        <button type="button" [attr.aria-pressed]="filter === 'open'" (click)="setFilter('open')">Abiertos</button>
+        <button type="button" [attr.aria-pressed]="filter === 'closed'" (click)="setFilter('closed')">Cerrados</button>
+        <button *ngIf="isSupport" type="button" [attr.aria-pressed]="filter === 'unclassified'"
+          (click)="setFilter('unclassified')">Por clasificar</button>
       </div>
     </header>
 
     <p *ngIf="listError" class="error" role="alert">{{ listError }}</p>
     <p *ngIf="loadingList" class="topics__note muted">Cargando…</p>
     <p *ngIf="!loadingList && !listError && !conversations.length" class="topics__note muted">
-      {{ showClosed ? 'Todavía no hay soportes cerrados.' : 'No hay soportes abiertos.' }}
+      {{ emptyListText }}
     </p>
 
     <button *ngFor="let item of conversations; trackBy: trackById" type="button" class="topic"
@@ -79,6 +81,19 @@
         </div>
       </header>
 
+      <div *ngIf="isSupport && canRequestClose" class="category">
+        <label>
+          Clasificación
+          <select name="category" [disabled]="busy" [ngModel]="currentCategory" (ngModelChange)="classify($event)">
+            <option [ngValue]="null" disabled>Por clasificar</option>
+            <option *ngFor="let option of classifications; trackBy: trackById" [ngValue]="option.id">{{ option.label }}</option>
+            <option [ngValue]="notSupport">No es de Sistemas</option>
+          </select>
+        </label>
+        <button *ngIf="suggestion as suggested" type="button" class="button" [disabled]="busy"
+          (click)="classify(suggested.id)">Usar sugerencia: {{ suggested.label }}</button>
+      </div>
+
       <div #thread class="messages" role="log" aria-live="polite" tabindex="0">
         <p *ngIf="loadingMessages" class="muted">Cargando…</p>
         <article *ngFor="let message of messages; trackBy: trackById" class="message"
@@ -91,21 +106,23 @@
       </div>
 
       <form *ngIf="resolutionOpen" class="panel" (ngSubmit)="submitResolution()">
-        <h3>Cerrar soporte</h3>
+        <h3>{{ isClosed ? 'Completar clasificación' : 'Cerrar soporte' }}</h3>
         <label class="field">
           Clasificación
           <select name="classificationId" [(ngModel)]="classificationId">
             <option [ngValue]="null" disabled>Elige una</option>
             <option *ngFor="let option of classifications; trackBy: trackById" [ngValue]="option.id">{{ option.label }}</option>
+            <option [ngValue]="notSupport">No es de Sistemas</option>
           </select>
         </label>
+        <p *ngIf="suggestion && classificationId === suggestion.id" class="muted">Sugerida por asuntos parecidos. Cámbiala si no es.</p>
         <label class="field">
-          Qué era y cómo se resolvió (obligatorio)
+          {{ classificationId === notSupport ? 'A qué área le toca y qué se le dijo' : 'Qué era y cómo se resolvió' }} (obligatorio)
           <input type="text" name="resolutionNote" maxlength="500" autocomplete="off" [(ngModel)]="resolutionNote" />
         </label>
         <div class="actions">
           <button type="submit" class="button button--primary" [disabled]="busy">
-            {{ current.state === 'PENDING_CLOSE' ? 'Confirmar cierre' : 'Pedir confirmación' }}
+            {{ resolutionButton }}
           </button>
           <button type="button" class="button" (click)="closeResolution()">Volver</button>
         </div>
@@ -122,6 +139,13 @@
             (click)="confirmClose()">Confirmar cierre</button>
           <button type="button" class="button" [disabled]="busy || nameMissing"
             (click)="rejectClose()">Sigue el problema</button>
+        </div>
+      </div>
+
+      <div *ngIf="isSupport && current.needs_classification && !resolutionOpen" class="panel">
+        <strong>Se cerró sin clasificación completa</strong>
+        <div class="actions">
+          <button type="button" class="button button--primary" (click)="openResolution()">Completar clasificación</button>
         </div>
       </div>
 

@@ -8,6 +8,9 @@ import { environment } from '../../environments/environment';
 export type SupportSide = 'BRANCH' | 'SUPPORT';
 export type SupportState = 'NEW' | 'IN_PROGRESS' | 'PENDING_CLOSE' | 'CLOSED';
 
+export type SupportFilter = 'open' | 'closed' | 'unclassified';
+export type SupportClassificationStatus = 'PENDING' | 'SUGGESTED' | 'CONFIRMED' | 'NOT_SUPPORT';
+
 export interface SupportChatAccess {
   allowed: boolean;
   side?: SupportSide;
@@ -29,6 +32,10 @@ export interface SupportConversation {
   close_requested_side: SupportSide | null;
   close_deadline_at: string | null;
   resolution_note: string | null;
+  classification_id: number | null;
+  classification_status: SupportClassificationStatus;
+  suggested_classification_id: number | null;
+  needs_classification: boolean;
   close_result: 'CONFIRMED' | 'AUTO' | null;
   unconfirmed_side: SupportSide | null;
 }
@@ -59,10 +66,9 @@ export interface SupportDraft {
   author_name: string;
 }
 
-export interface SupportResolution {
-  classification_id: number;
-  resolution_note: string;
-}
+export type SupportCategory = { classification_id: number } | { not_support: true };
+
+export type SupportResolution = SupportCategory & { resolution_note: string };
 
 @Injectable({ providedIn: 'root' })
 export class SupportChatService {
@@ -80,8 +86,8 @@ export class SupportChatService {
       .pipe(map(response => response.classifications));
   }
 
-  getConversations(closed: boolean): Observable<SupportConversation[]> {
-    const params = new HttpParams().set('status', closed ? 'closed' : 'open');
+  getConversations(status: SupportFilter): Observable<SupportConversation[]> {
+    const params = new HttpParams().set('status', status);
     return this.http
       .get<{ conversations: SupportConversation[] }>(`${this.apiUrl}/conversations`, { params })
       .pipe(map(response => response.conversations));
@@ -108,6 +114,12 @@ export class SupportChatService {
 
   registerVideoCall(conversationId: number): Observable<SupportConversation> {
     return this.post(`${this.conversationUrl(conversationId)}/video-call`, {});
+  }
+
+  classify(
+    conversationId: number, body: SupportCategory | SupportResolution,
+  ): Observable<SupportConversation> {
+    return this.post(`${this.conversationUrl(conversationId)}/classify`, body);
   }
 
   requestClose(

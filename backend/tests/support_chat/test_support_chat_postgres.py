@@ -43,26 +43,28 @@ from app.utils.support_chat_ticket_guard import (  # noqa: E402
     register_support_chat_ticket_guard,
 )
 
-MIGRATION = (
-    Path(__file__).resolve().parents[2]
-    / "migrations/versions/supchat281226_add_support_chat.py"
+VERSIONS = Path(__file__).resolve().parents[2] / "migrations/versions"
+MIGRATIONS = (
+    "supchat281226_add_support_chat.py",
+    "supchatcat2812_add_support_chat_classification.py",
 )
 CENTRO, NORTE, PLAYAS = 1, 2, 3
 SISTEMAS = 7
 NOTE = {"classification_id": 101, "resolution_note": "Papel atorado; se retiró"}
 
 
-def _load_migration():
-    spec = importlib.util.spec_from_file_location("support_chat_migration", MIGRATION)
+def _load_migration(filename):
+    spec = importlib.util.spec_from_file_location("support_chat_migration", VERSIONS / filename)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
 def _run(connection, step):
-    module = _load_migration()
-    module.op = Operations(MigrationContext.configure(connection))
-    getattr(module, step)()
+    for filename in MIGRATIONS if step == "upgrade" else reversed(MIGRATIONS):
+        module = _load_migration(filename)
+        module.op = Operations(MigrationContext.configure(connection))
+        getattr(module, step)()
 
 
 @pytest.fixture(scope="module")
@@ -140,6 +142,7 @@ def seed(flask_app):
     db.session.flush()
     db.session.add_all([
         CatalogoClasificacion(id=101, nombre="Impresoras", parent_id=100, departamento_id=SISTEMAS, nivel=2),
+        CatalogoClasificacion(id=103, nombre="Internet y red", parent_id=100, departamento_id=SISTEMAS, nivel=2),
         CatalogoClasificacion(id=102, nombre="Viejo", parent_id=100, departamento_id=SISTEMAS, nivel=2, activo=False),
         CatalogoClasificacion(id=200, nombre="Edificio", departamento_id=1, nivel=1),
     ])
@@ -415,6 +418,90 @@ def test_messages_are_read_incrementally(call):
     _say(call, 5, conversation["id"], "nuevo")
     _, data = call(1, "GET", f"{path}?after_id={last}")
     assert [m["body"] for m in data["messages"]] == ["nuevo"]
+
+
+def _old_ticket(ticket_id, text_, classification_id):
+    db.session.add(Ticket(
+        id=ticket_id, descripcion=text_, username="GCENTRO", sucursal_id=CENTRO,
+        sucursal_id_destino=CENTRO, departamento_id=SISTEMAS, criticidad=1,
+        clasificacion_id=classification_id, fecha_creacion=datetime.now(timezone.utc),
+    ))
+    db.session.commit()
+
+
+def _auto_close(conversation):
+    deadline = db.session.get(SupportConversationORM, conversation["id"]).close_deadline_at
+    db.session.remove()
+    assert close_expired_conversations(now=deadline) == 1
+
+
+def test_suggestion_learns_from_reviewed_tickets(call):
+    assert _open(call, text_="El checador no lee la huella")["suggested_classification_id"] is None
+    _old_ticket(900, "El checador no reconoce huellas", 101)
+    conversation = _open(call, text_="Checador sin leer huella")
+    assert conversation["suggested_classification_id"] == 101
+    # Sugerir no clasifica: decide Sistemas.
+    assert (conversation["classification_id"], conversation["classification_status"]) == (None, "PENDING")
+
+
+def test_vague_first_message_gets_suggestion_from_the_next(call):
+    conversation = _open(call, text_="Hola, buenas tardes, me ayudan por favor")
+    assert conversation["suggested_classification_id"] is None
+    _, data = _say(call, 1, conversation["id"], "no hay internet en caja")
+    assert data["conversation"]["suggested_classification_id"] == 103
+
+
+def test_support_classifies_while_open_and_suggestion_is_kept(call):
+    conversation = _open(call)
+    path = f"/conversations/{conversation['id']}/classify"
+    assert conversation["suggested_classification_id"] == 101
+    assert call(1, "POST", path, {"classification_id": 103})[0] == 400
+    assert call(5, "POST", path, {"classification_id": 200})[0] == 400
+    data = call(5, "POST", path, {"classification_id": 103})[1]["conversation"]
+    assert (data["classification_id"], data["classification_status"]) == (103, "CONFIRMED")
+    assert (data["suggested_classification_id"], data["state"]) == (101, "NEW")
+
+
+def test_not_a_support_matter(call):
+    conversation = _open(call, text_="No imprime la caminadora")
+    base = f"/conversations/{conversation['id']}/close"
+    assert call(5, "POST", base, {"not_support": True})[0] == 400
+    body = {"not_support": True, "resolution_note": "Repórtalo a Mantenimiento"}
+    assert call(5, "POST", base, body)[0] == 200
+    data = call(1, "POST", f"{base}/confirm", {})[1]["conversation"]
+    assert (data["state"], data["needs_classification"]) == ("CLOSED", False)
+    ticket = db.session.get(Ticket, conversation["ticket_id"])
+    assert (ticket.clasificacion_id, ticket.categoria) == (None, "No es de Sistemas")
+
+
+@pytest.mark.parametrize("text_, status, classification_id", [
+    ("No imprime la recepción", "SUGGESTED", 101), ("Hola, me ayudan", "PENDING", None),
+])
+def test_auto_closed_topic_is_classified_later(call, text_, status, classification_id):
+    conversation = _open(call, text_=text_)
+    call(1, "POST", f"/conversations/{conversation['id']}/close", {})
+    _auto_close(conversation)
+    listed = call(5, "GET", "/conversations?status=unclassified")[1]["conversations"]
+    assert [
+        (row["id"], row["classification_status"], row["classification_id"]) for row in listed
+    ] == [(conversation["id"], status, classification_id)]
+    assert call(1, "GET", "/conversations?status=unclassified")[0] == 400
+
+    path = f"/conversations/{conversation['id']}/classify"
+    assert call(5, "POST", path, {"classification_id": 101})[0] == 400
+    data = call(5, "POST", path, NOTE)[1]["conversation"]
+    assert (data["state"], data["close_result"], data["unconfirmed_side"]) == ("CLOSED", "AUTO", "SUPPORT")
+    assert call(5, "GET", "/conversations?status=unclassified")[1]["conversations"] == []
+    assert call(5, "POST", path, NOTE)[0] == 409
+
+
+def test_early_category_without_line_still_needs_the_line(call):
+    conversation = _open(call)
+    call(5, "POST", f"/conversations/{conversation['id']}/classify", {"classification_id": 103})
+    call(1, "POST", f"/conversations/{conversation['id']}/close", {})
+    _auto_close(conversation)
+    (row,) = call(5, "GET", "/conversations?status=unclassified")[1]["conversations"]
+    assert (row["classification_id"], row["classification_status"]) == (103, "CONFIRMED")
 
 
 def test_wrong_branch_list_stops_startup():
