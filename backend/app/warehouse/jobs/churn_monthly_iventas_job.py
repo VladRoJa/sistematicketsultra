@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict, Counter
 from datetime import datetime, timezone
+import time
 from typing import Any
 
 from flask import current_app
@@ -15,6 +16,7 @@ from app.models.marketing import (
     MarketingCampaignV2RecipientORM as Recipient,
 )
 from app.models.user_model import UserORM
+from app.models.marketing_campaign_v2_background_job import MarketingCampaignV2BackgroundJobORM as DispatchJob
 from app.models.warehouse import WarehouseAuditLogORM as Audit
 from app.services.marketing_access import resolve_marketing_access
 from app.services.marketing_campaign_v2_cobranza_send_service import enqueue_verified_campaign
@@ -146,6 +148,21 @@ def _reconcile_pending(session):
         session.commit()
 
 
+def _wait_for_dispatch_capacity(session, *, max_pending=20, timeout_seconds=300):
+    """Backpressure BEFORE reservation/authorization; never wait in a DB transaction."""
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        pending = session.query(DispatchJob.id).filter(
+            DispatchJob.status.in_(("QUEUED", "RUNNING", "STOP_REQUESTED")),
+        ).count()
+        session.rollback()
+        if pending < max_pending:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(3)
+
+
 def run_churn_monday(*, now: datetime | None = None, session: Any | None = None,
                      retry_empty_run_id: int | None = None) -> dict:
     """One logical run per Monday/mode. A crash after STARTED requires review.
@@ -260,6 +277,7 @@ def run_churn_monday(*, now: datetime | None = None, session: Any | None = None,
     if pause_evidence is not None:
         _audit(active, settings, day, "CONTRACT_PAUSE_EXCLUSIONS", start_run_id=run_id,
                capture_id=pause_evidence.capture_id, exclusions=pause_summary)
+    capacity_blocked = False
     for (branch, stage), items in sorted(grouped.items()):
         item = {"branch":branch, "stage":stage, "recipients":len(items)}
         raw_keys = {v.candidate.branch_key for v in items}
@@ -270,6 +288,9 @@ def run_churn_monday(*, now: datetime | None = None, session: Any | None = None,
             item["status"] = "PREVIEW_READY"
         else:
             try:
+                if capacity_blocked or not _wait_for_dispatch_capacity(active):
+                    capacity_blocked = True
+                    raise ChurnOperationalBlocked("DISPATCH_QUEUE_CAPACITY_BLOCKED")
                 if clock().astimezone(TIJUANA).date() != day or churn_settings(day) != settings:
                     raise ChurnOperationalBlocked("MONDAY_OR_CONFIG_CHANGED")
                 if branch not in dependency_ready_branches(day=day, settings=settings, session=active):
@@ -306,7 +327,7 @@ def run_churn_monday(*, now: datetime | None = None, session: Any | None = None,
             except Exception as exc:
                 active.rollback()
                 item["status"] = "REVIEW_REQUIRED"
-                item["reason"] = type(exc).__name__
+                item["reason"] = ("DISPATCH_QUEUE_CAPACITY_BLOCKED" if isinstance(exc, ChurnOperationalBlocked) and str(exc) == "DISPATCH_QUEUE_CAPACITY_BLOCKED" else type(exc).__name__)
                 if isinstance(exc, IntegrityError):
                     # Only catalog identifiers / SQLSTATE, never SQL, parameters or row contents.
                     diag = getattr(exc.orig, "diag", None)

@@ -9,7 +9,7 @@ from app.models.marketing import (
     MarketingCampaignV2RecipientORM as Recipient,
     MarketingCampaignV2ProviderCampaignORM as Batch,
 )
-from app.services.marketing_churn_campaign_service import JOB_KEY, CAMPAIGN_PREFIX
+from app.services.marketing_churn_campaign_service import JOB_KEY, churn_campaign_name, ChurnCampaignConflict
 from app.services.marketing_phone import normalize_phone
 from app.services.marketing_campaign_v2_confirmed_rejection import confirmed_rejected_child
 
@@ -23,8 +23,12 @@ def classify_cohort_evidence(*, campaign: Any, contacts: list, recipients: list,
     branch = meta.get("isolated_branch_key")
     stage = meta.get("churn_stage")
     day = meta.get("business_date")
+    try:
+        expected_name = churn_campaign_name(meta)
+    except ChurnCampaignConflict:
+        return "REVIEW_REQUIRED"
     if (not branch or not stage or not day
-            or campaign.name != f"{CAMPAIGN_PREFIX} - {day} - {branch} - {stage}"
+            or campaign.name != expected_name
             or any(c.business_date.isoformat() != day or f"{c.segment}{c.stage}" != stage
                    or c.campaign_id != campaign.id for c in contacts)):
         return "REVIEW_REQUIRED"

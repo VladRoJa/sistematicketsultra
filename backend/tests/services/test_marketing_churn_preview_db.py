@@ -737,3 +737,49 @@ def test_churn_pilot_empty_recovery_postgresql(monkeypatch):
             with pytest.raises(ChurnOperationalBlocked,match="PILOT_RETRY_EVIDENCE_INVALID"):
                 _claim_run(active,settings,day,sources,retry_empty_run_id=old)
             active.rollback()
+
+
+def test_churn_recovery_transfers_reservations_atomically_postgresql():
+    """Test real weekly uniqueness and rollback of a recovered audience."""
+    import pytest
+    from types import SimpleNamespace as NS
+    from app.models.marketing import MarketingChurnContactORM as Contact
+    from app.services.marketing_churn_recovery import _transfer_reservations
+    from app.services.marketing_churn_eligibility import ChurnCandidate
+    from app.services.marketing_churn_weekly_plan import PlannedContact
+
+    url = os.getenv("CHURN_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("Dedicated synthetic PostgreSQL CI connection required")
+    with synthetic_session(url) as session:
+        seed(session)
+        conn = session.connection()
+        conn.exec_driver_sql("CREATE TABLE marketing_campaign_v2_campaigns (id BIGINT PRIMARY KEY)")
+        conn.exec_driver_sql("CREATE TABLE marketing_campaign_v2_recipients (id BIGINT PRIMARY KEY)")
+        conn.exec_driver_sql("INSERT INTO marketing_campaign_v2_campaigns VALUES (101),(102)")
+        conn.exec_driver_sql("INSERT INTO marketing_campaign_v2_recipients VALUES (201),(202),(301)")
+        Contact.__table__.create(conn)
+        for ident, member, recipient, segment in [(1, "1001", 201, "A"), (2, "1002", 202, "B")]:
+            session.execute(sa.insert(Contact.__table__).values(
+                id=ident, business_date=TODAY, episode_id=ident,
+                member_id=member, branch_key="A", segment=segment, stage=1,
+                status="LINKED", campaign_id=101, recipient_id=recipient, is_pilot=False))
+        c, excluded = session.get(Contact, 1), session.get(Contact, 2)
+        planned = PlannedContact(ChurnCandidate(1, "1001", "A", "A"), 1)
+        row = NS(id=301, member_id="1001", phone_mx10="6861000001")
+        recovered = NS(id=102, recipients=[row])
+        args = dict(selected=[(c, planned)], excluded=[(excluded, "NO_LONGER_ELIGIBLE")],
+                    expected_rows={"1001": (planned, row.phone_mx10)}, recovered=recovered)
+        savepoint = session.begin_nested()
+        assert _transfer_reservations(**args)[0]["original_recipient_id"] == 201
+        session.flush()
+        assert session.query(Contact).count() == 2
+        assert (c.campaign_id, c.recipient_id, excluded.status) == (102, 301, "NOT_SENT")
+        savepoint.rollback()
+        session.refresh(c)
+        session.refresh(excluded)
+        assert (c.campaign_id, c.recipient_id, excluded.status) == (101, 201, "LINKED")
+        _transfer_reservations(**args)
+        session.flush()
+        assert session.query(Contact).filter(Contact.campaign_id == 102).count() == 1
+        assert session.query(Contact).filter(Contact.campaign_id == 101).count() == 1
