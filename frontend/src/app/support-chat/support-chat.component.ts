@@ -7,10 +7,10 @@ import { EMPTY, Observable, Subject, Subscription, timer } from 'rxjs';
 import { catchError, exhaustMap, filter, finalize, takeUntil } from 'rxjs/operators';
 
 import { AuthActivityService } from '../core/auth/auth-activity.service';
+import { SupportCategoryPickerComponent } from './support-category-picker.component';
 import { SupportChatAlertsService } from './support-chat-alerts.service';
 import { SupportChatPushService } from './support-chat-push.service';
 import {
-  SupportCategory,
   SupportChatAccess,
   SupportChatService,
   SupportClassification,
@@ -19,14 +19,14 @@ import {
   SupportFilter,
   SupportMessage,
   SupportMessagePage,
+  SupportNotSupportReason,
+  SupportResolution,
   SupportState,
 } from './support-chat.service';
 
 const MESSAGES_REFRESH_MS = 5000;
 const LIST_REFRESH_MS = 15000;
 const NAME_STORAGE_PREFIX = 'suite.supportChat.name.';
-/** Valor del selector para lo que toca a otra área; el catálogo empieza en 1. */
-const NOT_SUPPORT = 0;
 const GENERIC_ERROR = 'No se pudo completar. Revisa tu conexión e inténtalo de nuevo.';
 
 const STATE_LABELS: Record<SupportState, string> = {
@@ -42,7 +42,7 @@ const STATE_ORDER: Record<SupportState, number> = {
 @Component({
   selector: 'app-support-chat',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, SupportCategoryPickerComponent],
   templateUrl: './support-chat.component.html',
   styleUrls: ['./support-chat.component.css'],
 })
@@ -50,7 +50,6 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   @ViewChild('thread') private thread?: ElementRef<HTMLElement>;
 
   readonly stateLabels = STATE_LABELS;
-  readonly notSupport = NOT_SUPPORT;
   readonly unreadCounts$ = this.alerts.countByConversation$;
 
   access: SupportChatAccess | null = null;
@@ -62,6 +61,8 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   filter: SupportFilter = 'open';
   composingNew = false;
   resolutionOpen = false;
+  /** Clasificar sin cerrar todavía. */
+  categoryOpen = false;
   /** En celular se ve una sola columna: la lista o la conversación. */
   mobileThread = false;
   loadingList = true;
@@ -73,10 +74,11 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   authorName = '';
   newText = '';
   messageText = '';
+  /** null: Sistemas todavía no dice si fue un soporte. */
+  wasSupport: boolean | null = null;
+  notSupportReason: SupportNotSupportReason | null = null;
   classificationId: number | null = null;
   resolutionNote = '';
-  /** Lo elegido mientras se guarda; si falla, el selector regresa a lo guardado. */
-  private savingCategory: number | null = null;
 
   private readonly destroyed = new Subject<void>();
   private messagesPolling?: Subscription;
@@ -139,21 +141,20 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     return this.filter === 'closed' ? 'Todavía no hay soportes cerrados.' : 'No hay soportes abiertos.';
   }
 
-  /** Lo que eligió Sistemas; si aún no elige, lo sugerido. */
   get suggestion(): SupportClassification | null {
     if (this.selected?.classification_status !== 'PENDING') return null;
     const id = this.selected.suggested_classification_id;
     return this.classifications.find(option => option.id === id) ?? null;
   }
 
-  get currentCategory(): number | null {
-    if (this.savingCategory !== null) return this.savingCategory;
-    if (this.selected?.classification_status === 'NOT_SUPPORT') return NOT_SUPPORT;
-    return this.selected?.classification_id ?? null;
+  get currentCategory(): SupportClassification | null {
+    const id = this.selected?.classification_id;
+    return this.classifications.find(option => option.id === id) ?? null;
   }
 
   get resolutionButton(): string {
-    if (this.isClosed) return 'Guardar clasificación';
+    if (this.isClosed) return 'Guardar';
+    if (this.wasSupport === false) return 'Cerrar sin ticket';
     return this.selected?.state === 'PENDING_CLOSE' ? 'Confirmar cierre' : 'Pedir confirmación';
   }
 
@@ -265,10 +266,15 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     if (this.selected) this.run(this.chat.registerVideoCall(this.selected.id));
   }
 
+  createTicket(): void {
+    if (this.selected) this.run(this.chat.createTicket(this.selected.id));
+  }
+
   classify(category: number | null): void {
-    if (!this.selected || category === null || this.busy) return;
-    this.savingCategory = category;
-    this.run(this.chat.classify(this.selected.id, this.categoryBody(category)));
+    if (!this.selected || category === null) return;
+    this.run(this.chat.classify(this.selected.id, { classification_id: category }), () => {
+      this.categoryOpen = false;
+    });
   }
 
   requestClose(): void {
@@ -296,13 +302,15 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   }
 
   submitResolution(): void {
-    const note = this.resolutionNote.trim();
-    if (!this.selected || this.classificationId === null || !note) {
-      this.actionError = 'Elige una clasificación y escribe una línea para poder cerrar.';
+    if (!this.selected) return;
+    const body = this.resolutionBody();
+    if (!body) {
+      this.actionError = this.wasSupport
+        ? 'Elige una categoría y escribe una línea para poder cerrar.'
+        : 'Elige por qué no fue un soporte.';
       return;
     }
     const { id, state } = this.selected;
-    const body = { ...this.categoryBody(this.classificationId), resolution_note: note };
     const request = state === 'CLOSED' ? this.chat.classify(id, body)
       : state === 'PENDING_CLOSE' ? this.chat.confirmClose(id, body)
       : this.chat.requestClose(id, body);
@@ -311,6 +319,9 @@ export class SupportChatComponent implements OnInit, OnDestroy {
 
   closeResolution(): void {
     this.resolutionOpen = false;
+    this.categoryOpen = false;
+    this.wasSupport = null;
+    this.notSupportReason = null;
     this.resolutionNote = '';
     this.classificationId = null;
     this.actionError = '';
@@ -318,13 +329,23 @@ export class SupportChatComponent implements OnInit, OnDestroy {
 
   openResolution(): void {
     this.actionError = '';
-    this.classificationId = this.currentCategory ?? this.suggestion?.id ?? null;
+    this.categoryOpen = false;
+    // Con ticket ya creado no hay nada que preguntar.
+    this.wasSupport = this.selected?.ticket_id ? true : null;
+    this.notSupportReason = null;
+    this.classificationId = (this.currentCategory ?? this.suggestion)?.id ?? null;
     this.resolutionNote = this.selected?.resolution_note ?? '';
     this.resolutionOpen = true;
   }
 
-  private categoryBody(category: number): SupportCategory {
-    return category === NOT_SUPPORT ? { not_support: true } : { classification_id: category };
+  private resolutionBody(): SupportResolution | null {
+    const note = this.resolutionNote.trim();
+    if (this.wasSupport) {
+      return this.classificationId !== null && note
+        ? { classification_id: this.classificationId, resolution_note: note } : null;
+    }
+    return this.notSupportReason
+      ? { not_support: true, reason: this.notSupportReason, resolution_note: note } : null;
   }
 
   private get nameKey(): string {
@@ -350,10 +371,7 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     this.busy = true;
     this.actionError = '';
     request
-      .pipe(finalize(() => {
-        this.busy = false;
-        this.savingCategory = null;
-      }), takeUntil(this.destroyed))
+      .pipe(finalize(() => (this.busy = false)), takeUntil(this.destroyed))
       .subscribe({
         next: conversation => {
           this.draft = null;
@@ -443,7 +461,17 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   private openRequestedTopic(): void {
     if (this.requestedId === null || this.filter !== 'open') return;
     const topic = this.conversations.find(item => item.id === this.requestedId);
-    if (topic) this.select(topic);
+    if (topic) {
+      this.select(topic);
+      return;
+    }
+    // Ya cerrado no está en la lista de abiertos, pero el aviso debe poder abrirlo.
+    const id = this.requestedId;
+    this.requestedId = null;
+    this.chat.getMessages(id, 0).pipe(takeUntil(this.destroyed)).subscribe({
+      next: page => this.select(page.conversation),
+      error: error => (this.listError = this.describe(error)),
+    });
   }
 
   /** Cuenta como leído solo si la persona tiene esta ventana al frente. */

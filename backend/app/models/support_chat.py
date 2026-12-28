@@ -1,4 +1,4 @@
-"""Chat con Sistemas: cada conversación es un ticket atendido por mensajes."""
+"""Chat con Sistemas. El ticket nace al cerrar, si Sistemas dice que fue un soporte."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -15,9 +15,18 @@ class SupportSide:
     SUPPORT = "SUPPORT"
 
 
+class SupportState:
+    NEW = "NEW"
+    IN_PROGRESS = "IN_PROGRESS"
+    PENDING_CLOSE = "PENDING_CLOSE"
+    CLOSED = "CLOSED"
+
+
 class SupportCloseResult:
     CONFIRMED = "CONFIRMED"
     AUTO = "AUTO"
+    # No era un soporte: Sistemas lo cierra sin esperar confirmación.
+    DIRECT = "DIRECT"
 
 
 class SupportClassificationStatus:
@@ -30,6 +39,11 @@ class SupportClassificationStatus:
     INCOMPLETE = (PENDING, SUGGESTED)
 
 
+class SupportNotSupportReason:
+    QUERY = "QUERY"
+    OTHER_AREA = "OTHER_AREA"
+
+
 class SupportMessageKind:
     USER = "USER"
     SYSTEM = "SYSTEM"
@@ -39,10 +53,15 @@ class SupportConversationORM(db.Model):
     __tablename__ = "support_conversations"
 
     id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
+    state = db.Column(
+        db.String(15), nullable=False, default=SupportState.NEW,
+        server_default=SupportState.NEW,
+    )
+    # NULL mientras no haga falta un ticket, o para siempre si no fue soporte.
     # RESTRICT: el texto del soporte se conserva aunque alguien intente borrar el ticket.
     ticket_id = db.Column(
         db.Integer, db.ForeignKey("tickets.id", ondelete="RESTRICT"),
-        nullable=False, unique=True,
+        nullable=True, unique=True,
     )
     sucursal_id = db.Column(
         db.Integer, db.ForeignKey("sucursales.sucursal_id", ondelete="RESTRICT"),
@@ -51,11 +70,19 @@ class SupportConversationORM(db.Model):
     opened_by_user_id = db.Column(
         db.Integer, db.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False,
     )
-    # Reintentar el envío por mala conexión no debe crear dos tickets.
+    # Reintentar el envío por mala conexión no debe crear dos conversaciones.
     client_id = db.Column(db.String(64), nullable=False)
     subject = db.Column(db.String(120), nullable=False)
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=_utc_now)
     last_activity_at = db.Column(db.DateTime(timezone=True), nullable=False, default=_utc_now)
+    assigned_user_id = db.Column(
+        db.Integer,
+        db.ForeignKey(
+            "users.id", ondelete="RESTRICT", name="fk_support_conversations_assigned_user",
+        ),
+        nullable=True,
+    )
+    work_started_at = db.Column(db.DateTime(timezone=True), nullable=True)
     first_support_reply_at = db.Column(db.DateTime(timezone=True), nullable=True)
 
     # Solicitud de cierre vigente. Todo queda en NULL cuando no hay ninguna.
@@ -65,10 +92,22 @@ class SupportConversationORM(db.Model):
 
     # Segundo aviso a Sistemas porque nadie lo tomó; se manda una vez.
     unattended_alert_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    # Cuándo se dio por resuelto; closed_at incluye la espera de la confirmación.
+    resolved_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    resolution_note = db.Column(db.Text, nullable=True)
     closed_at = db.Column(db.DateTime(timezone=True), nullable=True)
     close_result = db.Column(db.String(12), nullable=True)
     unconfirmed_side = db.Column(db.String(10), nullable=True)
 
+    classification_id = db.Column(
+        db.Integer,
+        db.ForeignKey(
+            "catalogo_clasificacion.id", ondelete="SET NULL",
+            name="fk_support_conversations_classification",
+        ),
+        nullable=True,
+    )
+    not_support_reason = db.Column(db.String(12), nullable=True)
     # La sugerencia original no se cambia: comparada con la elegida mide el acierto.
     suggested_classification_id = db.Column(
         db.Integer,
@@ -84,6 +123,8 @@ class SupportConversationORM(db.Model):
     )
 
     ticket = db.relationship("Ticket")
+    opened_by = db.relationship("UserORM", foreign_keys=[opened_by_user_id])
+    assigned_user = db.relationship("UserORM", foreign_keys=[assigned_user_id])
     sucursal = db.relationship("Sucursal")
     messages = db.relationship(
         "SupportMessageORM", back_populates="conversation", lazy="select",
@@ -103,8 +144,17 @@ class SupportConversationORM(db.Model):
             name="ck_support_conversations_unconfirmed_side",
         ),
         db.CheckConstraint(
-            "close_result IS NULL OR close_result IN ('CONFIRMED', 'AUTO')",
+            "close_result IS NULL OR close_result IN ('CONFIRMED', 'AUTO', 'DIRECT')",
             name="ck_support_conversations_close_result",
+        ),
+        db.CheckConstraint(
+            "state IN ('NEW', 'IN_PROGRESS', 'PENDING_CLOSE', 'CLOSED')",
+            name="ck_support_conversations_state",
+        ),
+        db.CheckConstraint(
+            "(classification_status = 'NOT_SUPPORT') = (not_support_reason IS NOT NULL) "
+            "AND (not_support_reason IS NULL OR not_support_reason IN ('QUERY', 'OTHER_AREA'))",
+            name="ck_support_conversations_not_support_reason",
         ),
         db.CheckConstraint(
             "classification_status IN ('PENDING', 'SUGGESTED', 'CONFIRMED', 'NOT_SUPPORT')",

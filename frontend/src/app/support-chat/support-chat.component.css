@@ -65,6 +65,13 @@ h3 {
   background: var(--ultra-gray-100);
 }
 
+.button[aria-pressed='true'],
+.button[aria-pressed='true']:hover:not(:disabled) {
+  border-color: var(--ultra-blue);
+  background: var(--ultra-blue-soft);
+  font-weight: 700;
+}
+
 .button--primary {
   border-color: var(--ultra-orange-dark);
   background: var(--ultra-orange-dark);
@@ -311,18 +318,16 @@ textarea:focus-visible {
   background: var(--ultra-surface);
 }
 
-.category label {
-  display: flex;
-  flex: 0 1 340px;
-  align-items: center;
-  gap: 8px;
+.category__name {
   min-width: 0;
   font-size: 14px;
   font-weight: 500;
+  overflow-wrap: anywhere;
 }
 
-.category select {
-  min-width: 0;
+.category__picker {
+  flex: 1 1 100%;
+  max-width: 560px;
 }
 
 .thread__error {

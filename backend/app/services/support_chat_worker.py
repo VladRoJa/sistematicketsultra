@@ -10,7 +10,10 @@ from app.services.support_chat_push import (
     send_new_message_alerts,
     send_unattended_alerts,
 )
-from app.services.support_chat_service import close_expired_conversations
+from app.services.support_chat_service import (
+    adopt_tickets_closed_outside,
+    close_expired_conversations,
+)
 from app.utils.support_chat_access import enabled_branch_ids
 
 
@@ -38,13 +41,21 @@ def run_loop() -> None:
             "Proceso del chat iniciado. sucursales=%s avisos=%s",
             sorted(enabled_branch_ids()), "sí" if push_key else "no",
         )
+        if enabled_branch_ids():
+            adopted = _attempt(adopt_tickets_closed_outside)
+            if adopted:
+                LOGGER.info("Soportes que se cerraron en Tickets: %s", adopted)
         next_close = 0.0
         while True:
             # Apagado: las tablas pueden no existir todavía, no se consultan.
             if enabled_branch_ids():
                 if push_key:
-                    _attempt(send_new_message_alerts, push_key)
-                    _attempt(send_unattended_alerts, push_key)
+                    sent = _attempt(send_new_message_alerts, push_key)
+                    waiting = _attempt(send_unattended_alerts, push_key)
+                    if sent or waiting:
+                        LOGGER.info(
+                            "Avisos enviados. mensajes=%s sin_atender=%s", sent, waiting,
+                        )
                 if time.monotonic() >= next_close:
                     closed = _attempt(close_expired_conversations)
                     if closed:

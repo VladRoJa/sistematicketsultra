@@ -50,7 +50,7 @@
     <button *ngFor="let item of conversations; trackBy: trackById" type="button" class="topic"
       [attr.aria-current]="item.id === selected?.id ? 'true' : null" (click)="select(item)">
       <span class="topic__meta">
-        <span>{{ item.branch_name }} · #{{ item.ticket_id }}</span>
+        <span>{{ item.branch_name }}{{ item.ticket_id ? ' · #' + item.ticket_id : '' }}</span>
         <span>{{ item.last_activity_at | date: 'd/MM HH:mm' }}</span>
       </span>
       <strong>{{ item.subject }}</strong>
@@ -71,7 +71,7 @@
         <textarea name="newText" rows="5" maxlength="4000" [(ngModel)]="newText"
           placeholder="Ejemplo: no abre el sistema de cobro"></textarea>
       </label>
-      <p class="muted">Al enviarlo se crea el ticket. No tienes que elegir categoría.</p>
+      <p class="muted">Sistemas recibe el aviso al momento. No tienes que elegir categoría.</p>
       <p *ngIf="nameMissing" class="error">Escribe tu nombre en «Quién escribe» para poder enviar.</p>
       <p *ngIf="actionError" class="error" role="alert">{{ actionError }}</p>
       <div class="actions">
@@ -88,7 +88,7 @@
         <div class="thread__title">
           <h2>{{ current.subject }}</h2>
           <span class="muted">
-            Ticket #{{ current.ticket_id }} · {{ current.branch_name }} ·
+            {{ current.ticket_id ? 'Ticket #' + current.ticket_id + ' · ' : '' }}{{ current.branch_name }} ·
             {{ current.assigned_to ? 'Atiende ' + current.assigned_to : 'Sin responsable' }}
           </span>
         </div>
@@ -98,23 +98,26 @@
               [disabled]="busy" (click)="take()">Tomar</button>
             <button type="button" class="button" [disabled]="busy"
               (click)="registerVideoCall()">Atendido por videollamada</button>
+            <button *ngIf="!current.ticket_id" type="button" class="button"
+              [disabled]="busy" (click)="createTicket()">Crear ticket ahora</button>
           </ng-container>
           <button type="button" class="button" [disabled]="busy || nameMissing"
-            (click)="requestClose()">Cerrar soporte</button>
+            (click)="requestClose()">{{ isSupport ? 'Cerrar' : 'Cerrar soporte' }}</button>
         </div>
       </header>
 
       <div *ngIf="isSupport && canRequestClose" class="category">
-        <label>
-          Clasificación
-          <select name="category" [disabled]="busy" [ngModel]="currentCategory" (ngModelChange)="classify($event)">
-            <option [ngValue]="null" disabled>Por clasificar</option>
-            <option *ngFor="let option of classifications; trackBy: trackById" [ngValue]="option.id">{{ option.label }}</option>
-            <option [ngValue]="notSupport">No es de Sistemas</option>
-          </select>
-        </label>
-        <button *ngIf="suggestion as suggested" type="button" class="button" [disabled]="busy"
+        <span class="category__name">
+          <span class="muted">Categoría:</span> {{ currentCategory?.label ?? 'Por clasificar' }}
+        </span>
+        <button type="button" class="link" [attr.aria-expanded]="categoryOpen"
+          (click)="categoryOpen = !categoryOpen">
+          {{ categoryOpen ? 'Cancelar' : currentCategory ? 'Cambiar' : 'Elegir' }}
+        </button>
+        <button *ngIf="!categoryOpen && suggestion as suggested" type="button" class="button" [disabled]="busy"
           (click)="classify(suggested.id)">Usar sugerencia: {{ suggested.label }}</button>
+        <app-support-category-picker *ngIf="categoryOpen" class="category__picker"
+          [options]="classifications" (valueChange)="classify($event)"></app-support-category-picker>
       </div>
 
       <div #thread class="messages" role="log" aria-live="polite" tabindex="0">
@@ -129,22 +132,33 @@
       </div>
 
       <form *ngIf="resolutionOpen" class="panel" (ngSubmit)="submitResolution()">
-        <h3>{{ isClosed ? 'Completar clasificación' : 'Cerrar soporte' }}</h3>
-        <label class="field">
-          Clasificación
-          <select name="classificationId" [(ngModel)]="classificationId">
-            <option [ngValue]="null" disabled>Elige una</option>
-            <option *ngFor="let option of classifications; trackBy: trackById" [ngValue]="option.id">{{ option.label }}</option>
-            <option [ngValue]="notSupport">No es de Sistemas</option>
-          </select>
-        </label>
-        <p *ngIf="suggestion && classificationId === suggestion.id" class="muted">Sugerida por asuntos parecidos. Cámbiala si no es.</p>
-        <label class="field">
-          {{ classificationId === notSupport ? 'A qué área le toca y qué se le dijo' : 'Qué era y cómo se resolvió' }} (obligatorio)
+        <h3>{{ isClosed ? 'Completar clasificación' : 'Cerrar' }}</h3>
+        <div *ngIf="!current.ticket_id" class="actions" role="group" aria-label="¿Fue un soporte?">
+          <button type="button" class="button" [attr.aria-pressed]="wasSupport === true"
+            (click)="wasSupport = true">Fue un soporte</button>
+          <button type="button" class="button" [attr.aria-pressed]="wasSupport === false"
+            (click)="wasSupport = false">No fue soporte</button>
+        </div>
+        <ng-container *ngIf="wasSupport === true">
+          <div class="field" role="group" aria-label="Categoría">
+            Categoría
+            <app-support-category-picker [options]="classifications"
+              [(value)]="classificationId"></app-support-category-picker>
+          </div>
+          <p *ngIf="suggestion && classificationId === suggestion.id" class="muted">Sugerida por asuntos parecidos. Cámbiala si no es.</p>
+        </ng-container>
+        <div *ngIf="wasSupport === false" class="actions" role="group" aria-label="Por qué no fue soporte">
+          <button type="button" class="button" [attr.aria-pressed]="notSupportReason === 'QUERY'"
+            (click)="notSupportReason = 'QUERY'">Era duda o aviso</button>
+          <button type="button" class="button" [attr.aria-pressed]="notSupportReason === 'OTHER_AREA'"
+            (click)="notSupportReason = 'OTHER_AREA'">Le toca a otra área</button>
+        </div>
+        <label *ngIf="wasSupport !== null" class="field">
+          {{ wasSupport ? 'Qué era y cómo se resolvió (obligatorio)' : 'Comentario para la sucursal (opcional)' }}
           <input type="text" name="resolutionNote" maxlength="500" autocomplete="off" [(ngModel)]="resolutionNote" />
         </label>
         <div class="actions">
-          <button type="submit" class="button button--primary" [disabled]="busy">
+          <button *ngIf="wasSupport !== null" type="submit" class="button button--primary" [disabled]="busy">
             {{ resolutionButton }}
           </button>
           <button type="button" class="button" (click)="closeResolution()">Volver</button>

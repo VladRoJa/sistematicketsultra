@@ -39,7 +39,9 @@ from app.models.user_model import UserORM  # noqa: E402
 from app.routes.support_chat_routes import support_chat_bp  # noqa: E402
 from app.routes.ticket_routes import ticket_bp  # noqa: E402
 from app.services import support_chat_push  # noqa: E402
-from app.services.support_chat_service import close_expired_conversations  # noqa: E402
+from app.services.support_chat_service import (  # noqa: E402
+    adopt_tickets_closed_outside, close_expired_conversations,
+)
 from app.utils import web_push  # noqa: E402
 from app.utils.support_chat_ticket_guard import (  # noqa: E402
     register_support_chat_ticket_guard,
@@ -51,6 +53,7 @@ MIGRATIONS = (
     "supchatcat2812_add_support_chat_classification.py",
     "supchatread28_add_support_read_marks.py",
     "supchatpush28_add_support_push_devices.py",
+    "supchatstate28_support_chat_ticket_on_close.py",
 )
 CENTRO, NORTE, PLAYAS = 1, 2, 3
 SISTEMAS = 7
@@ -181,6 +184,17 @@ def _open(call, user_id=1, text_="No imprime la recepción", **extra):
     return data["conversation"]
 
 
+def _open_with_ticket(call, **extra):
+    conversation = _open(call, **extra)
+    status, data = call(5, "POST", f"/conversations/{conversation['id']}/ticket")
+    assert status == 201, data
+    return data["conversation"]
+
+
+def _row(conversation):
+    return db.session.get(SupportConversationORM, conversation["id"])
+
+
 def _say(call, user_id, conversation_id, text_="ok"):
     return call(user_id, "POST", f"/conversations/{conversation_id}/messages", {
         "text": text_, "client_id": _cid(),
@@ -239,17 +253,100 @@ def test_access_by_role_branch_and_pilot(flask_app, call):
     assert [side(n) for n in (1, 5, 8)] == [None, None, None]
 
 
-def test_new_topic_creates_unclassified_ticket(call):
+def test_new_topic_has_no_ticket(call):
     conversation = _open(call, text_="No imprime\nsale luz roja")
     assert conversation["state"] == "NEW"
     assert conversation["subject"] == "No imprime sale luz roja"
-    ticket = db.session.get(Ticket, conversation["ticket_id"])
-    assert (ticket.estado, ticket.departamento_id, ticket.clasificacion_id) == ("abierto", SISTEMAS, None)
-    assert (ticket.username, ticket.sucursal_id_destino) == ("GCENTRO", CENTRO)
-    assert ticket.to_dict()["estado"] == "abierto"
-    assert _bodies(call, 1, conversation["id"]) == [
-        "No imprime\nsale luz roja", f"Se creó el ticket #{ticket.id} · Por clasificar",
+    assert conversation["ticket_id"] is None and Ticket.query.count() == 0
+    assert _bodies(call, 1, conversation["id"]) == ["No imprime\nsale luz roja"]
+
+
+def test_ticket_is_born_on_close_with_the_original_time(call):
+    conversation = _open(call, text_="No imprime\nsale luz roja")
+    created = datetime.now(timezone.utc) - timedelta(hours=3)
+    _row(conversation).created_at = created
+    db.session.commit()
+    _say(call, 5, conversation["id"], "voy")
+    base = f"/conversations/{conversation['id']}/close"
+    call(5, "POST", base, NOTE)
+    assert Ticket.query.count() == 0
+    data = call(1, "POST", f"{base}/confirm", {})[1]["conversation"]
+    ticket = db.session.get(Ticket, data["ticket_id"])
+    assert (ticket.descripcion, ticket.username) == ("No imprime\nsale luz roja", "GCENTRO")
+    assert (ticket.sucursal_id_destino, ticket.departamento_id) == (CENTRO, SISTEMAS)
+    assert (ticket.fecha_creacion, ticket.estado, ticket.estado_cierre) == (created, "finalizado", None)
+    assert (ticket.asignado_a, ticket.clasificacion_id) == ("SOPORTE1", 101)
+    assert ticket.fecha_en_progreso and ticket.fecha_finalizado
+    assert ticket.to_dict()["estado"] == "finalizado"
+    assert _bodies(call, 1, conversation["id"])[-1] == (
+        f"Cerrado y confirmado por ambas partes · Ticket #{ticket.id}"
+    )
+
+
+def test_create_ticket_now(call):
+    conversation = _open(call)
+    path = f"/conversations/{conversation['id']}/ticket"
+    assert call(1, "POST", path)[0] == 400
+    status, data = call(5, "POST", path)
+    assert (status, data["conversation"]["assigned_to"]) == (201, "SOPORTE1")
+    assert call(5, "POST", path)[0] == 409
+    ticket_id = data["conversation"]["ticket_id"]
+    assert db.session.get(Ticket, ticket_id).estado == "en progreso"
+    links = lambda user_id: call(user_id, "GET", "/ticket-links")[1]["links"]  # noqa: E731
+    assert links(5) == links(1) == [
+        {"ticket_id": ticket_id, "conversation_id": conversation["id"]},
     ]
+    assert links(2) == links(9) == []
+
+    base = f"/conversations/{conversation['id']}/close"
+    refused = {"not_support": True, "reason": "QUERY"}
+    assert call(5, "POST", base, refused)[0] == 409
+    call(5, "POST", base, NOTE)
+    ticket = db.session.get(Ticket, ticket_id)
+    assert (ticket.estado, ticket.estado_cierre) == ("por_validar", "pendiente_creador")
+    call(1, "POST", f"{base}/confirm", {})
+    assert db.session.get(Ticket, ticket_id).estado == "finalizado"
+    assert (Ticket.query.count(), links(5)) == (1, [])
+
+
+def test_ticket_closed_while_chat_was_off_closes_the_topic(flask_app, call):
+    conversation = _open_with_ticket(call)
+    flask_app.config["SUPPORT_CHAT_BRANCH_IDS"] = ""
+    ticket = db.session.get(Ticket, conversation["ticket_id"])
+    ticket.estado, ticket.notas_cierre = "finalizado", "Se cambió el cable"
+    ticket.fecha_finalizado = datetime.now(timezone.utc)
+    db.session.commit()
+    assert (adopt_tickets_closed_outside(), adopt_tickets_closed_outside()) == (1, 0)
+    assert (_row(conversation).state, _row(conversation).resolution_note) == (
+        "CLOSED", "Se cambió el cable",
+    )
+
+
+def test_migration_moves_state_from_existing_tickets(call):
+    expected = {}
+    for name in ("NEW", "IN_PROGRESS", "PENDING_CLOSE", "CLOSED"):
+        conversation = _open_with_ticket(call)
+        base = f"/conversations/{conversation['id']}/close"
+        if name in ("PENDING_CLOSE", "CLOSED"):
+            call(5, "POST", base, NOTE)
+        if name == "CLOSED":
+            call(1, "POST", f"{base}/confirm", {})
+        if name == "NEW":
+            db.session.get(Ticket, conversation["ticket_id"]).estado = "abierto"
+            db.session.commit()
+        expected[conversation["id"]] = name
+    db.session.remove()
+    migration = _load_migration(MIGRATIONS[-1])
+    with db.engine.begin() as connection:
+        migration.op = Operations(MigrationContext.configure(connection))
+        migration.downgrade()
+        migration.upgrade()
+    rows = SupportConversationORM.query.all()
+    assert {row.id: row.state for row in rows} == expected
+    assert {row.assigned_user_id for row in rows} == {5}
+    closed = next(row for row in rows if row.state == "CLOSED")
+    assert (closed.resolution_note, closed.classification_id) == (NOTE["resolution_note"], 101)
+    assert closed.resolved_at
 
 
 def test_support_does_not_open_topics(call):
@@ -264,18 +361,18 @@ def test_shared_reception_account_must_say_who_writes(call):
     assert data["messages"][0]["author"] == "Ana · Recepción Centro"
 
 
-def test_retry_does_not_duplicate_ticket_or_message(call):
+def test_retry_does_not_duplicate_topic_or_message(call):
     body = {"text": "Sin internet", "client_id": _cid()}
     first = call(1, "POST", "/conversations", body)[1]["conversation"]["id"]
     assert call(1, "POST", "/conversations", body)[1]["conversation"]["id"] == first
-    assert Ticket.query.count() == 1
+    assert SupportConversationORM.query.count() == 1
     message = {"text": "sigo esperando", "client_id": _cid()}
     for _ in range(2):
         assert call(1, "POST", f"/conversations/{first}/messages", message)[0] == 201
     assert _bodies(call, 1, first).count("sigo esperando") == 1
 
 
-def test_simultaneous_retry_creates_one_ticket(flask_app, call):
+def test_simultaneous_retry_creates_one_topic(flask_app, call):
     body = {"text": "Sin internet", "client_id": _cid()}
     barrier, results = threading.Barrier(4), []
 
@@ -289,7 +386,7 @@ def test_simultaneous_retry_creates_one_ticket(flask_app, call):
     [t.join() for t in threads]
     assert {status for status, _ in results} == {201}
     assert len({data["conversation"]["id"] for _, data in results}) == 1
-    assert Ticket.query.count() == 1
+    assert SupportConversationORM.query.count() == 1
 
 
 def test_branch_only_sees_its_own_conversations(call):
@@ -307,11 +404,11 @@ def test_first_support_reply_marks_reaction_and_assigns(call):
     assert _say(call, 5, conversation["id"], "ya lo veo")[1]["conversation"]["state"] == "IN_PROGRESS"
     row = db.session.get(SupportConversationORM, conversation["id"])
     first = row.first_support_reply_at
-    assert first and row.ticket.asignado_a == "SOPORTE1" and row.ticket.fecha_en_progreso
+    assert first and row.assigned_user.username == "SOPORTE1" and row.work_started_at
     _say(call, 6, conversation["id"], "yo ayudo")
     db.session.expire_all()
     row = db.session.get(SupportConversationORM, conversation["id"])
-    assert (row.first_support_reply_at, row.ticket.asignado_a) == (first, "SOPORTE1")
+    assert (row.first_support_reply_at, row.assigned_user.username) == (first, "SOPORTE1")
 
 
 def test_take_is_exclusive_and_does_not_count_as_reaction(call):
@@ -351,12 +448,12 @@ def test_branch_asks_and_support_must_write_the_line(call):
     assert call(1, "POST", base, {})[0] == 200
     assert call(1, "POST", f"{base}/confirm", {})[0] == 409
     assert call(5, "POST", f"{base}/confirm", {})[0] == 400
-    assert db.session.get(Ticket, conversation["ticket_id"]).estado == "por_validar"
     assert call(5, "POST", f"{base}/confirm", NOTE)[1]["conversation"]["state"] == "CLOSED"
+    ticket_id = _row(conversation).ticket_id
     assert _bodies(call, 1, conversation["id"])[-3:] == [
         "GCENTRO · Gerencia Centro pidió cerrar el soporte",
-        "Sistemas confirmó (Impresoras): Papel atorado; se retiró",
-        "Cerrado y confirmado por ambas partes",
+        "Sistemas confirmó. (Impresoras): Papel atorado; se retiró",
+        f"Cerrado y confirmado por ambas partes · Ticket #{ticket_id}",
     ]
 
 
@@ -372,7 +469,7 @@ def test_problem_continues(call, answer):
     assert status in (200, 201) and data["conversation"]["state"] == "IN_PROGRESS"
     row = db.session.get(SupportConversationORM, conversation["id"])
     assert row.close_deadline_at is None
-    assert (row.ticket.fecha_finalizado, row.ticket.notas_cierre) == (None, None)
+    assert (row.resolved_at, row.resolution_note, row.ticket_id) == (None, None, None)
 
 
 def test_message_from_who_asked_keeps_the_request(call):
@@ -393,14 +490,17 @@ def test_auto_close_records_who_did_not_confirm(call, user_id, body, missing, la
     assert close_expired_conversations(now=deadline) == 1
     assert close_expired_conversations(now=deadline) == 0
     row = db.session.get(SupportConversationORM, conversation["id"])
-    assert (row.ticket.estado, row.close_result, row.unconfirmed_side) == ("finalizado", "AUTO", missing)
+    assert (row.state, row.close_result, row.unconfirmed_side) == ("CLOSED", "AUTO", missing)
+    # Sin la decisión de Sistemas todavía no hay ticket.
+    assert (row.ticket_id is not None) == (missing == "BRANCH")
+    suffix = f" · Ticket #{row.ticket_id}" if row.ticket_id else ""
     assert _bodies(call, 1, conversation["id"])[-1] == (
-        f"Cerrado automáticamente. Sin confirmación de {label}"
+        f"Cerrado automáticamente. Sin confirmación de {label}{suffix}"
     )
 
 
 def test_ticket_screen_cannot_bypass_the_chat(flask_app, call):
-    conversation = _open(call)
+    conversation = _open_with_ticket(call)
     ticket_id = conversation["ticket_id"]
     call(5, "POST", f"/conversations/{conversation['id']}/close", NOTE)
     for method, path in (
@@ -477,13 +577,37 @@ def test_support_classifies_while_open_and_suggestion_is_kept(call):
 def test_not_a_support_matter(call):
     conversation = _open(call, text_="No imprime la caminadora")
     base = f"/conversations/{conversation['id']}/close"
-    assert call(5, "POST", base, {"not_support": True})[0] == 400
-    body = {"not_support": True, "resolution_note": "Repórtalo a Mantenimiento"}
-    assert call(5, "POST", base, body)[0] == 200
-    data = call(1, "POST", f"{base}/confirm", {})[1]["conversation"]
-    assert (data["state"], data["needs_classification"]) == ("CLOSED", False)
-    ticket = db.session.get(Ticket, conversation["ticket_id"])
-    assert (ticket.clasificacion_id, ticket.categoria) == (None, "No es de Sistemas")
+    for wrong in ({}, {"reason": "X"}):
+        assert call(5, "POST", base, {"not_support": True, **wrong})[0] == 400
+    body = {"not_support": True, "reason": "OTHER_AREA", "resolution_note": "Repórtalo a Mantenimiento"}
+    data = call(5, "POST", base, body)[1]["conversation"]
+    assert (data["state"], data["close_result"], data["needs_classification"]) == (
+        "CLOSED", "DIRECT", False,
+    )
+    assert (data["ticket_id"], Ticket.query.count()) == (None, 0)
+    assert _bodies(call, 1, conversation["id"])[-1] == (
+        "SOPORTE1 cerró sin ticket. No fue soporte: le toca a otra área. Repórtalo a Mantenimiento"
+    )
+    # Cerró sin preguntarle: la sucursal se entera igual.
+    assert (_unread(call, 1), _unread(call, 5)) == ([(conversation["id"], 1)], [])
+    _read(call, 1, conversation["id"])
+    assert _unread(call, 1) == []
+
+
+def test_not_support_after_branch_asked_or_auto_close(call):
+    asked = _open(call)
+    base = f"/conversations/{asked['id']}/close"
+    call(1, "POST", base, {})
+    body = {"not_support": True, "reason": "QUERY"}
+    data = call(5, "POST", f"{base}/confirm", body)[1]["conversation"]
+    assert (data["state"], data["close_result"], data["ticket_id"]) == ("CLOSED", "CONFIRMED", None)
+
+    expired = _open(call)
+    call(1, "POST", f"/conversations/{expired['id']}/close", {})
+    _auto_close(expired)
+    data = call(5, "POST", f"/conversations/{expired['id']}/classify", body)[1]["conversation"]
+    assert (data["not_support_reason"], data["needs_classification"]) == ("QUERY", False)
+    assert Ticket.query.count() == 0
 
 
 @pytest.mark.parametrize("text_, status, classification_id", [
@@ -503,6 +627,7 @@ def test_auto_closed_topic_is_classified_later(call, text_, status, classificati
     assert call(5, "POST", path, {"classification_id": 101})[0] == 400
     data = call(5, "POST", path, NOTE)[1]["conversation"]
     assert (data["state"], data["close_result"], data["unconfirmed_side"]) == ("CLOSED", "AUTO", "SUPPORT")
+    assert db.session.get(Ticket, data["ticket_id"]).estado == "finalizado"
     assert call(5, "GET", "/conversations?status=unclassified")[1]["conversations"] == []
     assert call(5, "POST", path, NOTE)[0] == 409
 
@@ -584,7 +709,7 @@ DEVICE_KEYS = {
 def phones(flask_app, monkeypatch):
     """Teléfonos simulados: ``inbox`` guarda (equipo, título, texto)."""
     class Phones:
-        inbox, broken, gone = [], set(), set()
+        inbox, tags, broken, gone = [], [], set(), set()
 
         def take(self):
             received, self.inbox = self.inbox, []
@@ -600,6 +725,8 @@ def phones(flask_app, monkeypatch):
             return self.take()
 
     fake = Phones()
+    support_chat_push._retry_at.clear()
+    support_chat_push._unattended_sent.clear()
 
     def send(device, payload, **_options):
         name = device.endpoint.rsplit("/", 1)[1]
@@ -607,6 +734,7 @@ def phones(flask_app, monkeypatch):
             raise web_push.PushDeliveryError("sin red")
         if name in fake.gone:
             raise web_push.DeviceGoneError
+        fake.tags.append(payload["tag"])
         fake.inbox.append((name, payload["title"], payload["body"]))
 
     monkeypatch.setattr(web_push, "send", send)
@@ -667,7 +795,8 @@ def test_failed_push_is_retried_and_dead_phone_is_removed(call, phones):
     phones.broken, phones.gone = {"uno"}, {"dos"}
     assert phones.tick() == []
     phones.broken, phones.gone = set(), set()
-    assert [row[0] for row in phones.tick()] == ["uno"]
+    assert phones.tick() == []
+    assert [row[0] for row in phones.tick(minutes=2)] == ["uno"]
     assert SupportPushDeviceORM.query.count() == 1
 
 
@@ -687,6 +816,20 @@ def test_unattended_topic_is_repeated_once_to_all_support(call, phones):
         ("dos", "Sin atender · Centro", "Nadie contesta"),
     ]
     assert phones.tick(minutes=6) == []
+
+
+def test_unattended_alert_is_separate_and_retried_only_where_it_failed(call, phones):
+    _device(call, 5, "uno")
+    _device(call, 6, "dos")
+    cid = _open(call)["id"]
+    phones.tick()
+    first = set(phones.tags)
+    phones.broken = {"dos"}
+    assert [row[0] for row in phones.tick(minutes=5)] == ["uno"]
+    phones.broken = set()
+    assert [row[0] for row in phones.tick(minutes=7)] == ["dos"]
+    assert phones.tick(minutes=9) == []
+    assert (first, set(phones.tags) - first) == ({f"chat-{cid}"}, {f"chat-{cid}-espera"})
 
 
 def test_device_follows_the_last_account_and_can_be_removed(flask_app, call, phones):

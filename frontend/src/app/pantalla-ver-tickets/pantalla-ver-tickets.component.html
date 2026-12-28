@@ -788,6 +788,16 @@
               </span>
             </span>
 
+            <button
+              *ngIf="chatDelTicket(ticket) as conversationId"
+              type="button"
+              class="ticket-action ticket-action--manager"
+              (click)="abrirChat(conversationId)"
+            >
+              <mat-icon>chat</mat-icon>
+              <span>Abrir chat</span>
+            </button>
+
             <!-- Botón: Cierre administrativo por gerente/admin -->
             <button
               *ngIf="puedeMostrarBotonCerrarDesdeCero(ticket)"

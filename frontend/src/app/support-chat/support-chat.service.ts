@@ -10,6 +10,7 @@ export type SupportState = 'NEW' | 'IN_PROGRESS' | 'PENDING_CLOSE' | 'CLOSED';
 
 export type SupportFilter = 'open' | 'closed' | 'unclassified';
 export type SupportClassificationStatus = 'PENDING' | 'SUGGESTED' | 'CONFIRMED' | 'NOT_SUPPORT';
+export type SupportNotSupportReason = 'QUERY' | 'OTHER_AREA';
 
 export interface SupportChatAccess {
   allowed: boolean;
@@ -23,7 +24,8 @@ export interface SupportChatAccess {
 
 export interface SupportConversation {
   id: number;
-  ticket_id: number;
+  /** null: sigue abierta sin ticket, o no fue un soporte. */
+  ticket_id: number | null;
   branch_id: number;
   branch_name: string;
   subject: string;
@@ -38,7 +40,7 @@ export interface SupportConversation {
   classification_status: SupportClassificationStatus;
   suggested_classification_id: number | null;
   needs_classification: boolean;
-  close_result: 'CONFIRMED' | 'AUTO' | null;
+  close_result: 'CONFIRMED' | 'AUTO' | 'DIRECT' | null;
   unconfirmed_side: SupportSide | null;
 }
 
@@ -59,7 +61,9 @@ export interface SupportMessagePage {
 
 export interface SupportClassification {
   id: number;
+  /** Ruta completa en una línea. */
   label: string;
+  path: string[];
 }
 
 export interface SupportUnread {
@@ -83,9 +87,14 @@ export interface SupportDraft {
   author_name: string;
 }
 
-export type SupportCategory = { classification_id: number } | { not_support: true };
+export interface SupportTicketLink {
+  ticket_id: number;
+  conversation_id: number;
+}
 
-export type SupportResolution = SupportCategory & { resolution_note: string };
+export type SupportResolution =
+  | { classification_id: number; resolution_note: string }
+  | { not_support: true; reason: SupportNotSupportReason; resolution_note: string };
 
 @Injectable({ providedIn: 'root' })
 export class SupportChatService {
@@ -152,12 +161,23 @@ export class SupportChatService {
     return this.post(`${this.conversationUrl(conversationId)}/take`, {});
   }
 
+  createTicket(conversationId: number): Observable<SupportConversation> {
+    return this.post(`${this.conversationUrl(conversationId)}/ticket`, {});
+  }
+
+  /** Tickets que se atienden desde un asunto abierto; vacío si el usuario no tiene chat. */
+  getTicketLinks(): Observable<SupportTicketLink[]> {
+    return this.http
+      .get<{ links: SupportTicketLink[] }>(`${this.apiUrl}/ticket-links`)
+      .pipe(map(response => response.links));
+  }
+
   registerVideoCall(conversationId: number): Observable<SupportConversation> {
     return this.post(`${this.conversationUrl(conversationId)}/video-call`, {});
   }
 
   classify(
-    conversationId: number, body: SupportCategory | SupportResolution,
+    conversationId: number, body: { classification_id: number } | SupportResolution,
   ): Observable<SupportConversation> {
     return this.post(`${this.conversationUrl(conversationId)}/classify`, body);
   }

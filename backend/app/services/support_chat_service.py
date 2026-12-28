@@ -1,7 +1,8 @@
 """Reglas del chat con Sistemas.
 
-El ticket conserva el estado oficial; la conversación guarda los mensajes y
-quién pidió o dejó de confirmar el cierre. Todo cambio bloquea la fila de la
+La conversación guarda su estado, los mensajes y quién pidió o dejó de
+confirmar el cierre. El ticket nace al cerrar, si Sistemas dice que fue un
+soporte, o antes si lo pide para darle seguimiento. Todo cambio bloquea la fila de la
 conversación para que dos personas no cierren o contesten a la vez con datos
 viejos.
 """
@@ -9,7 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import and_, func, or_
 from sqlalchemy.dialects.postgresql import insert
@@ -25,8 +26,10 @@ from app.models.support_chat import (
     SupportConversationORM,
     SupportMessageKind,
     SupportMessageORM,
+    SupportNotSupportReason,
     SupportReadMarkORM,
     SupportSide,
+    SupportState,
 )
 from app.models.ticket_model import Ticket
 from app.services.support_chat_hours import AUTO_CLOSE_AFTER, add_open_time
@@ -48,7 +51,19 @@ MAX_SUBJECT_LENGTH = 80
 MESSAGE_PAGE_SIZE = 200
 CONVERSATION_LIMIT = 200
 SUGGESTION_EXAMPLE_LIMIT = 2000
-NOT_SUPPORT_LABEL = "No es de Sistemas"
+# El aviso de «no fue soporte» sigue llegando aunque la conversación ya cerró.
+DIRECT_CLOSE_NOTICE = timedelta(days=1)
+
+NOT_SUPPORT_LABELS = {
+    SupportNotSupportReason.QUERY: "duda o aviso",
+    SupportNotSupportReason.OTHER_AREA: "le toca a otra área",
+}
+TICKET_STATUS = {
+    SupportState.NEW: "abierto",
+    SupportState.IN_PROGRESS: "en progreso",
+    SupportState.PENDING_CLOSE: "por_validar",
+    SupportState.CLOSED: "finalizado",
+}
 CLIENT_ID_PATTERN = re.compile(r"^[A-Za-z0-9-]{8,64}$")
 
 FILTER_OPEN = "open"
@@ -56,10 +71,6 @@ FILTER_CLOSED = "closed"
 FILTER_UNCLASSIFIED = "unclassified"
 FILTERS = (FILTER_OPEN, FILTER_CLOSED, FILTER_UNCLASSIFIED)
 
-STATE_NEW = "NEW"
-STATE_IN_PROGRESS = "IN_PROGRESS"
-STATE_PENDING_CLOSE = "PENDING_CLOSE"
-STATE_CLOSED = "CLOSED"
 
 
 class SupportChatError(ValueError):
@@ -126,20 +137,13 @@ def _author_label(user, access: SupportChatAccess, branch_name: str, declared_na
     return f"{name or user.username} · {area} {branch_name}"
 
 
-def conversation_state(conversation: SupportConversationORM) -> str:
-    status = conversation.ticket.estado
-    if status == "finalizado":
-        return STATE_CLOSED
-    if status == "por_validar" and conversation.close_requested_side:
-        return STATE_PENDING_CLOSE
-    return STATE_NEW if status == "abierto" else STATE_IN_PROGRESS
-
-
 def _needs_classification(conversation: SupportConversationORM) -> bool:
     """Cerrado sin que Sistemas eligiera categoría o escribiera la línea."""
-    return conversation_state(conversation) == STATE_CLOSED and (
-        conversation.classification_status in SupportClassificationStatus.INCOMPLETE
-        or not conversation.ticket.notas_cierre
+    if conversation.state != SupportState.CLOSED:
+        return False
+    return conversation.classification_status in SupportClassificationStatus.INCOMPLETE or (
+        conversation.classification_status == SupportClassificationStatus.CONFIRMED
+        and not conversation.resolution_note
     )
 
 
@@ -152,26 +156,26 @@ def _iso(value: datetime | None) -> str | None:
 
 
 def serialize_conversation(conversation: SupportConversationORM) -> dict:
-    ticket = conversation.ticket
-    state = conversation_state(conversation)
-    pending = state == STATE_PENDING_CLOSE
+    assigned = conversation.assigned_user
+    pending = conversation.state == SupportState.PENDING_CLOSE
     return {
         "id": conversation.id,
-        "ticket_id": ticket.id,
+        "ticket_id": conversation.ticket_id,
         "branch_id": conversation.sucursal_id,
         "branch_name": conversation.sucursal.sucursal,
         "subject": conversation.subject,
-        "state": state,
-        "assigned_to": ticket.asignado_a,
+        "state": conversation.state,
+        "assigned_to": assigned.username if assigned else None,
         "created_at": _iso(conversation.created_at),
         "last_activity_at": _iso(conversation.last_activity_at),
         "close_requested_side": conversation.close_requested_side if pending else None,
         "close_deadline_at": _iso(conversation.close_deadline_at) if pending else None,
-        "classification_id": ticket.clasificacion_id,
+        "classification_id": conversation.classification_id,
         "classification_status": conversation.classification_status,
         "suggested_classification_id": conversation.suggested_classification_id,
         "needs_classification": _needs_classification(conversation),
-        "resolution_note": ticket.notas_cierre,
+        "not_support_reason": conversation.not_support_reason,
+        "resolution_note": conversation.resolution_note,
         "close_result": conversation.close_result,
         "unconfirmed_side": conversation.unconfirmed_side,
     }
@@ -209,15 +213,18 @@ def _get_conversation(access: SupportChatAccess, conversation_id: int, *, lock: 
     conversation = query.first()
     if conversation is None:
         raise SupportChatNotFoundError("Conversación no encontrada.")
-    if lock:
-        # Otro usuario pudo cambiar el ticket mientras se esperaba el bloqueo.
-        db.session.refresh(conversation.ticket, with_for_update=True)
     return conversation
 
 
 def _require_open(conversation) -> None:
-    if conversation_state(conversation) == STATE_CLOSED:
+    if conversation.state == SupportState.CLOSED:
         raise SupportChatConflictError("Este soporte ya está cerrado. Abre un asunto nuevo.")
+
+
+def _require_no_close_in_progress(conversation) -> None:
+    _require_open(conversation)
+    if conversation.state == SupportState.PENDING_CLOSE:
+        raise SupportChatConflictError("El cierre ya está en espera de confirmación.")
 
 
 def _clear_close_request(conversation) -> None:
@@ -228,28 +235,135 @@ def _clear_close_request(conversation) -> None:
 
 def _reopen(conversation) -> None:
     _clear_close_request(conversation)
-    ticket = conversation.ticket
-    ticket.estado = "en progreso"
-    ticket.estado_cierre = None
-    ticket.fecha_finalizado = None
+    conversation.state = SupportState.IN_PROGRESS
+    conversation.resolved_at = None
     # La línea describía un arreglo que no funcionó; se escribe de nuevo al cerrar.
-    ticket.notas_cierre = None
+    conversation.resolution_note = None
 
 
 def _start_work(conversation, user, now: datetime) -> None:
-    ticket = conversation.ticket
-    if not ticket.asignado_a:
-        ticket.asignado_a = user.username
-    if ticket.estado == "abierto":
-        ticket.estado = "en progreso"
-    if ticket.fecha_en_progreso is None:
-        ticket.fecha_en_progreso = now
+    if conversation.assigned_user_id is None:
+        conversation.assigned_user = user
+    if conversation.state == SupportState.NEW:
+        conversation.state = SupportState.IN_PROGRESS
+    if conversation.work_started_at is None:
+        conversation.work_started_at = now
 
 
 def _mark_first_reply(conversation, now: datetime) -> None:
     """Tiempo de reacción: lo primero que Sistemas le responde a la sucursal."""
     if conversation.first_support_reply_at is None:
         conversation.first_support_reply_at = now
+
+
+# ─── Ticket ──────────────────────────────────────────────────
+
+def _create_ticket(conversation) -> None:
+    """Con la hora y el texto del primer mensaje, no los de este momento."""
+    if conversation.ticket_id is not None:
+        return
+    department_id = get_support_department_id()
+    if department_id is None:
+        raise SupportChatUnavailableError("No existe el departamento Sistemas.")
+    first = (
+        SupportMessageORM.query
+        .filter_by(conversation_id=conversation.id, kind=SupportMessageKind.USER)
+        .order_by(SupportMessageORM.id)
+        .first()
+    )
+    ticket = Ticket.create_ticket(
+        descripcion=first.body, username=conversation.opened_by.username,
+        sucursal_id=conversation.sucursal_id, sucursal_id_destino=conversation.sucursal_id,
+        departamento_id=department_id, criticidad=1, clasificacion_id=None, commit=False,
+    )
+    ticket.fecha_creacion = conversation.created_at
+    conversation.ticket = ticket
+
+
+def _sync_ticket(conversation) -> None:
+    """El ticket refleja la conversación; se llama al final de cada cambio."""
+    ticket = conversation.ticket
+    if ticket is None:
+        return
+    assigned = conversation.assigned_user
+    ticket.estado = TICKET_STATUS[conversation.state]
+    ticket.asignado_a = assigned.username if assigned else None
+    ticket.fecha_en_progreso = conversation.work_started_at
+    ticket.fecha_finalizado = conversation.resolved_at
+    ticket.notas_cierre = conversation.resolution_note
+    # 'pendiente_creador' solo cuando de verdad falta la sucursal.
+    ticket.estado_cierre = (
+        "pendiente_creador"
+        if conversation.close_requested_side == SupportSide.SUPPORT else None
+    )
+    ticket.motivo_rechazo_cierre = None
+    if conversation.classification_id is not None:
+        ticket.clasificacion_id = conversation.classification_id
+        node = db.session.get(CatalogoClasificacion, conversation.classification_id)
+        route = []
+        while node is not None:
+            route.insert(0, node.nombre)
+            node = node.padre
+        ticket.categoria, ticket.subcategoria, ticket.detalle = (
+            Ticket._resolver_textos_clasificacion(route)
+        )
+
+
+def _save(conversation) -> None:
+    _sync_ticket(conversation)
+    db.session.commit()
+
+
+def create_ticket_now(user, access: SupportChatAccess, conversation_id: int):
+    """Para lo que tardará: aparece en Tickets aunque la conversación siga abierta."""
+    _require_support(access)
+    conversation = _get_conversation(access, conversation_id, lock=True)
+    _require_no_close_in_progress(conversation)
+    if conversation.ticket_id is not None:
+        raise SupportChatConflictError(
+            f"Esta conversación ya tiene el ticket #{conversation.ticket_id}."
+        )
+    now = _now()
+    _create_ticket(conversation)
+    _start_work(conversation, user, now)
+    _add_system_message(
+        conversation, f"{user.username} creó el ticket #{conversation.ticket.id}", now,
+    )
+    _save(conversation)
+    return conversation
+
+
+def list_ticket_links(access: SupportChatAccess) -> list[dict]:
+    """Tickets que se atienden desde una conversación abierta."""
+    rows = db.session.query(
+        SupportConversationORM.ticket_id, SupportConversationORM.id,
+    ).filter(
+        SupportConversationORM.sucursal_id.in_(access.branch_ids),
+        SupportConversationORM.ticket_id.isnot(None),
+        SupportConversationORM.state != SupportState.CLOSED,
+    )
+    return [{"ticket_id": ticket_id, "conversation_id": row_id} for ticket_id, row_id in rows]
+
+
+def adopt_tickets_closed_outside() -> int:
+    """Con el chat apagado, Tickets puede cerrar uno del chat: la conversación lo sigue."""
+    rows = (
+        SupportConversationORM.query
+        .join(Ticket, Ticket.id == SupportConversationORM.ticket_id)
+        .filter(
+            SupportConversationORM.state != SupportState.CLOSED, Ticket.estado == "finalizado",
+        )
+        .with_for_update(of=SupportConversationORM)
+        .all()
+    )
+    for conversation in rows:
+        _clear_close_request(conversation)
+        conversation.state = SupportState.CLOSED
+        conversation.closed_at = conversation.ticket.fecha_finalizado or _now()
+        conversation.resolved_at = conversation.closed_at
+        conversation.resolution_note = conversation.ticket.notas_cierre
+    db.session.commit()
+    return len(rows)
 
 
 # ─── Consultas ───────────────────────────────────────────────
@@ -259,15 +373,14 @@ def list_conversations(access: SupportChatAccess, *, status: str) -> list[dict]:
         _require_support(access)
     query = (
         SupportConversationORM.query
-        .join(Ticket, Ticket.id == SupportConversationORM.ticket_id)
         .options(
-            joinedload(SupportConversationORM.ticket),
+            joinedload(SupportConversationORM.assigned_user),
             joinedload(SupportConversationORM.sucursal),
         )
         .filter(SupportConversationORM.sucursal_id.in_(access.branch_ids))
         .filter(
-            Ticket.estado != "finalizado" if status == FILTER_OPEN
-            else Ticket.estado == "finalizado"
+            SupportConversationORM.state != SupportState.CLOSED if status == FILTER_OPEN
+            else SupportConversationORM.state == SupportState.CLOSED
         )
     )
     if status == FILTER_UNCLASSIFIED:
@@ -275,7 +388,11 @@ def list_conversations(access: SupportChatAccess, *, status: str) -> list[dict]:
             SupportConversationORM.classification_status.in_(
                 SupportClassificationStatus.INCOMPLETE,
             ),
-            Ticket.notas_cierre.is_(None),
+            and_(
+                SupportConversationORM.classification_status
+                == SupportClassificationStatus.CONFIRMED,
+                SupportConversationORM.resolution_note.is_(None),
+            ),
         ))
     query = query.order_by(
         SupportConversationORM.last_activity_at.desc(),
@@ -303,14 +420,13 @@ def list_messages(access: SupportChatAccess, conversation_id: int, *, after_id: 
 
 
 def list_unread(user, access: SupportChatAccess) -> list[dict]:
-    """Asuntos abiertos con algo nuevo de la otra parte, para avisar a esta cuenta."""
+    """Asuntos con algo nuevo de la otra parte, para avisar a esta cuenta."""
     query = (
         db.session.query(
             SupportConversationORM.id, SupportConversationORM.subject, Sucursal.sucursal,
             func.count(SupportMessageORM.id), func.max(SupportMessageORM.id),
         )
         .join(SupportMessageORM, SupportMessageORM.conversation_id == SupportConversationORM.id)
-        .join(Ticket, Ticket.id == SupportConversationORM.ticket_id)
         .join(Sucursal, Sucursal.sucursal_id == SupportConversationORM.sucursal_id)
         .outerjoin(SupportReadMarkORM, and_(
             SupportReadMarkORM.conversation_id == SupportConversationORM.id,
@@ -318,7 +434,14 @@ def list_unread(user, access: SupportChatAccess) -> list[dict]:
         ))
         .filter(
             SupportConversationORM.sucursal_id.in_(access.branch_ids),
-            Ticket.estado != "finalizado",
+            or_(
+                SupportConversationORM.state != SupportState.CLOSED,
+                and_(
+                    SupportConversationORM.close_result == SupportCloseResult.DIRECT,
+                    SupportConversationORM.closed_at > _now() - DIRECT_CLOSE_NOTICE,
+                    access.side == SupportSide.BRANCH,
+                ),
+            ),
             SupportMessageORM.side == _other_side(access.side),
             SupportMessageORM.id > func.coalesce(SupportReadMarkORM.last_read_message_id, 0),
         )
@@ -326,8 +449,8 @@ def list_unread(user, access: SupportChatAccess) -> list[dict]:
     if access.is_support:
         # Lo que ya atiende un compañero no interrumpe a los demás.
         query = query.filter(or_(
-            Ticket.asignado_a.is_(None), Ticket.asignado_a == "",
-            Ticket.asignado_a == user.username,
+            SupportConversationORM.assigned_user_id.is_(None),
+            SupportConversationORM.assigned_user_id == user.id,
         ))
     rows = (
         query
@@ -395,7 +518,7 @@ def list_classifications() -> list[dict]:
         # El primer nivel repite el nombre del departamento.
         if len(path) > 1 and path[0].strip().casefold() == "sistemas":
             path = path[1:]
-        options.append({"id": row.id, "label": " / ".join(path)})
+        options.append({"id": row.id, "label": " / ".join(path), "path": path})
     return sorted(options, key=lambda option: option["label"].casefold())
 
 
@@ -428,54 +551,71 @@ def _suggest(text: str) -> int | None:
 
 
 def _set_classification(conversation, payload: dict) -> str:
-    """Aplica lo que eligió Sistemas y devuelve su nombre."""
-    if payload.get("not_support") is True:
-        ticket = conversation.ticket
-        ticket.clasificacion_id = None
-        ticket.categoria, ticket.subcategoria, ticket.detalle = NOT_SUPPORT_LABEL, None, None
-        conversation.classification_status = SupportClassificationStatus.NOT_SUPPORT
-        return NOT_SUPPORT_LABEL
-
+    """Aplica la categoría que eligió Sistemas y devuelve su nombre."""
     classification_id = payload.get("classification_id")
     option = next(
         (item for item in list_classifications() if item["id"] == classification_id), None,
     )
     if option is None:
         raise SupportChatError("Elige una clasificación de Sistemas.")
-    _assign_classification(conversation.ticket, option["id"])
+    conversation.classification_id = option["id"]
     conversation.classification_status = SupportClassificationStatus.CONFIRMED
     return option["label"]
 
 
-def _assign_classification(ticket: Ticket, classification_id: int) -> None:
-    ticket.clasificacion_id = classification_id
-    node = db.session.get(CatalogoClasificacion, classification_id)
-    route = []
-    while node is not None:
-        route.insert(0, node.nombre)
-        node = node.padre
-    ticket.categoria, ticket.subcategoria, ticket.detalle = (
-        Ticket._resolver_textos_clasificacion(route)
+def _apply_resolution(conversation, payload: dict) -> str:
+    """Lo que Sistemas decide al cerrar. Devuelve el texto para la conversación."""
+    note = payload.get("resolution_note")
+    if payload.get("not_support") is True:
+        if conversation.ticket_id is not None:
+            raise SupportChatConflictError(
+                "Esta conversación ya tiene ticket. Ciérrala como soporte."
+            )
+        reason = payload.get("reason")
+        if reason not in NOT_SUPPORT_LABELS:
+            raise SupportChatError("Elige por qué no fue un soporte.")
+        note = _single_line(
+            _text(note, field="El comentario", limit=MAX_NOTE_LENGTH)
+        ) if note else None
+        conversation.classification_id = None
+        conversation.classification_status = SupportClassificationStatus.NOT_SUPPORT
+        conversation.not_support_reason = reason
+        conversation.resolution_note = note
+        label = f"No fue soporte: {NOT_SUPPORT_LABELS[reason]}"
+        return f"{label}. {note}" if note else label
+
+    note = _single_line(_text(
+        note, field="Qué era y cómo se resolvió", limit=MAX_NOTE_LENGTH,
+    ))
+    label = _set_classification(conversation, payload)
+    conversation.resolution_note = note
+    return f"({label}): {note}"
+
+
+def _was_support(conversation) -> bool:
+    return (
+        conversation.classification_status == SupportClassificationStatus.CONFIRMED
+        and bool(conversation.resolution_note)
     )
 
 
 def classify_conversation(user, access: SupportChatAccess, conversation_id: int, payload: dict):
-    """Abierto: solo la categoría. Ya cerrado: también la línea que faltó."""
+    """Abierto: solo la categoría. Ya cerrado: la decisión completa que faltó."""
     _require_support(access)
     conversation = _get_conversation(access, conversation_id, lock=True)
-    state = conversation_state(conversation)
-    if state == STATE_PENDING_CLOSE:
-        raise SupportChatConflictError("El cierre ya está en espera de confirmación.")
-    if state == STATE_CLOSED:
+    if conversation.state == SupportState.CLOSED:
         if not _needs_classification(conversation):
             raise SupportChatConflictError("Este soporte ya está clasificado.")
         detail = _apply_resolution(conversation, payload)
-        _add_system_message(
-            conversation, f"{user.username} completó la clasificación {detail}", _now(),
-        )
+        event = f"{user.username} completó la clasificación. {detail}"
+        if _was_support(conversation) and conversation.ticket_id is None:
+            _create_ticket(conversation)
+            event += f" · Ticket #{conversation.ticket.id}"
+        _add_system_message(conversation, event, _now())
     else:
+        _require_no_close_in_progress(conversation)
         _set_classification(conversation, payload)
-    db.session.commit()
+    _save(conversation)
     return conversation
 
 
@@ -496,9 +636,6 @@ def create_conversation(user, access: SupportChatAccess, payload: dict) -> Suppo
     if previous is not None:
         return previous
 
-    department_id = get_support_department_id()
-    if department_id is None:
-        raise SupportChatUnavailableError("No existe el departamento Sistemas.")
     (branch_id,) = access.branch_ids
     branch = db.session.get(Sucursal, branch_id)
     if branch is None:
@@ -511,14 +648,8 @@ def create_conversation(user, access: SupportChatAccess, payload: dict) -> Suppo
         subject = subject[:MAX_SUBJECT_LENGTH - 1].rstrip() + "…"
     suggestion = _suggest(body)
     try:
-        ticket = Ticket.create_ticket(
-            descripcion=body, username=user.username,
-            sucursal_id=branch_id, sucursal_id_destino=branch_id,
-            departamento_id=department_id, criticidad=1, clasificacion_id=None,
-            commit=False,
-        )
         conversation = SupportConversationORM(
-            ticket_id=ticket.id, sucursal_id=branch_id, opened_by_user_id=user.id,
+            sucursal_id=branch_id, opened_by_user_id=user.id,
             client_id=client_id, subject=subject, created_at=now, last_activity_at=now,
             suggested_classification_id=suggestion,
         )
@@ -529,8 +660,6 @@ def create_conversation(user, access: SupportChatAccess, payload: dict) -> Suppo
             side=access.side, author_user_id=user.id, author_label=label,
             body=body, client_id=client_id, created_at=now,
         ))
-        db.session.flush()
-        _add_system_message(conversation, f"Se creó el ticket #{ticket.id} · Por clasificar", now)
         db.session.commit()
     except IntegrityError:
         # Dos envíos simultáneos del mismo mensaje: gana el primero.
@@ -567,7 +696,7 @@ def post_message(user, access: SupportChatAccess, conversation_id: int, payload:
     db.session.flush()
 
     if (
-        conversation_state(conversation) == STATE_PENDING_CLOSE
+        conversation.state == SupportState.PENDING_CLOSE
         and conversation.close_requested_side != access.side
     ):
         _reopen(conversation)
@@ -583,7 +712,7 @@ def post_message(user, access: SupportChatAccess, conversation_id: int, payload:
     ):
         # «Hola, ayuda» no dice nada; el siguiente mensaje quizá sí.
         conversation.suggested_classification_id = _suggest(body)
-    db.session.commit()
+    _save(conversation)
     return conversation
 
 
@@ -591,30 +720,28 @@ def take_conversation(user, access: SupportChatAccess, conversation_id: int):
     _require_support(access)
     conversation = _get_conversation(access, conversation_id, lock=True)
     _require_open(conversation)
-    if conversation.ticket.asignado_a:
+    if conversation.assigned_user is not None:
         raise SupportChatConflictError(
-            f"Este soporte ya lo atiende {conversation.ticket.asignado_a}."
+            f"Este soporte ya lo atiende {conversation.assigned_user.username}."
         )
     now = _now()
     _start_work(conversation, user, now)
     _add_system_message(conversation, f"{user.username} tomó el soporte", now)
-    db.session.commit()
+    _save(conversation)
     return conversation
 
 
 def register_video_call(user, access: SupportChatAccess, conversation_id: int):
     _require_support(access)
     conversation = _get_conversation(access, conversation_id, lock=True)
-    _require_open(conversation)
-    if conversation_state(conversation) == STATE_PENDING_CLOSE:
-        raise SupportChatConflictError("El cierre ya está en espera de confirmación.")
+    _require_no_close_in_progress(conversation)
     now = _now()
     _start_work(conversation, user, now)
     _mark_first_reply(conversation, now)
     _add_system_message(
         conversation, f"{user.username} registró: atendido por videollamada", now,
     )
-    db.session.commit()
+    _save(conversation)
     return conversation
 
 
@@ -623,26 +750,26 @@ def _require_support(access: SupportChatAccess) -> None:
         raise SupportChatError("Esta acción es de Sistemas.")
 
 
-def _apply_resolution(conversation, payload: dict) -> str:
-    note = _single_line(_text(
-        payload.get("resolution_note"), field="Qué era y cómo se resolvió", limit=MAX_NOTE_LENGTH,
-    ))
-    label = _set_classification(conversation, payload)
-    conversation.ticket.notas_cierre = note
-    return f"({label}): {note}"
-
-
 def request_close(user, access: SupportChatAccess, conversation_id: int, payload: dict):
     conversation = _get_conversation(access, conversation_id, lock=True)
-    _require_open(conversation)
-    if conversation_state(conversation) == STATE_PENDING_CLOSE:
-        raise SupportChatConflictError("El cierre ya está en espera de confirmación.")
-
+    _require_no_close_in_progress(conversation)
     now = _now()
     if access.is_support:
         detail = _apply_resolution(conversation, payload)
         _start_work(conversation, user, now)
         _mark_first_reply(conversation, now)
+        if conversation.classification_status == SupportClassificationStatus.NOT_SUPPORT:
+            # Sin arreglo que comprobar, no hay nada que la sucursal deba confirmar.
+            conversation.resolved_at = now
+            _finish(
+                conversation, result=SupportCloseResult.DIRECT, unconfirmed_side=None, now=now,
+            )
+            _add_system_message(
+                conversation, f"{user.username} cerró sin ticket. {detail}", now,
+                side=access.side,
+            )
+            _save(conversation)
+            return conversation
         event = f"Sistemas pidió cerrar {detail}"
     else:
         label = _author_label(
@@ -653,33 +780,33 @@ def request_close(user, access: SupportChatAccess, conversation_id: int, payload
     conversation.close_requested_side = access.side
     conversation.close_requested_at = now
     conversation.close_deadline_at = add_open_time(now, AUTO_CLOSE_AFTER)
-    ticket = conversation.ticket
-    ticket.estado = "por_validar"
-    # 'pendiente_creador' solo cuando de verdad falta la sucursal.
-    ticket.estado_cierre = "pendiente_creador" if access.is_support else None
-    ticket.fecha_finalizado = now
+    conversation.state = SupportState.PENDING_CLOSE
+    conversation.resolved_at = now
     _add_system_message(conversation, event, now, side=access.side)
-    db.session.commit()
+    _save(conversation)
     return conversation
 
 
 def _require_pending_for(conversation, access: SupportChatAccess) -> None:
     _require_open(conversation)
-    if conversation_state(conversation) != STATE_PENDING_CLOSE:
+    if conversation.state != SupportState.PENDING_CLOSE:
         raise SupportChatConflictError("Ya no hay un cierre por confirmar.")
     if conversation.close_requested_side == access.side:
         raise SupportChatConflictError("Falta la confirmación de la otra parte.")
 
 
 def _finish(conversation, *, result: str, unconfirmed_side: str | None, now: datetime) -> None:
-    ticket = conversation.ticket
-    ticket.estado = "finalizado"
-    ticket.estado_cierre = None
-    ticket.motivo_rechazo_cierre = None
+    conversation.state = SupportState.CLOSED
     conversation.closed_at = now
     conversation.close_result = result
     conversation.unconfirmed_side = unconfirmed_side
     _clear_close_request(conversation)
+    if _was_support(conversation):
+        _create_ticket(conversation)
+
+
+def _ticket_suffix(conversation) -> str:
+    return f" · Ticket #{conversation.ticket.id}" if conversation.ticket else ""
 
 
 def confirm_close(user, access: SupportChatAccess, conversation_id: int, payload: dict):
@@ -690,12 +817,13 @@ def confirm_close(user, access: SupportChatAccess, conversation_id: int, payload
         detail = _apply_resolution(conversation, payload)
         _start_work(conversation, user, now)
         _mark_first_reply(conversation, now)
-        # _start_work solo cambia tickets abiertos; el cierre queda abajo.
-        _add_system_message(conversation, f"Sistemas confirmó {detail}", now)
+        _add_system_message(conversation, f"Sistemas confirmó. {detail}", now)
         db.session.flush()
     _finish(conversation, result=SupportCloseResult.CONFIRMED, unconfirmed_side=None, now=now)
-    _add_system_message(conversation, "Cerrado y confirmado por ambas partes", now)
-    db.session.commit()
+    _add_system_message(
+        conversation, f"Cerrado y confirmado por ambas partes{_ticket_suffix(conversation)}", now,
+    )
+    _save(conversation)
     return conversation
 
 
@@ -710,7 +838,7 @@ def reject_close(user, access: SupportChatAccess, conversation_id: int, payload:
     _add_system_message(
         conversation, f"{label} indicó que sigue el problema", now, side=access.side,
     )
-    db.session.commit()
+    _save(conversation)
     return conversation
 
 
@@ -727,7 +855,7 @@ def _use_suggestion_on_auto_close(conversation) -> None:
     option = db.session.get(CatalogoClasificacion, suggestion)
     # Pudo desactivarse del catálogo después de sugerirla.
     if option is not None and option.activo:
-        _assign_classification(conversation.ticket, suggestion)
+        conversation.classification_id = suggestion
         conversation.classification_status = SupportClassificationStatus.SUGGESTED
 
 
@@ -736,10 +864,9 @@ def close_expired_conversations(*, now: datetime | None = None, limit: int = 100
     now = now or _now()
     ids = [row.id for row in (
         db.session.query(SupportConversationORM.id)
-        .join(Ticket, Ticket.id == SupportConversationORM.ticket_id)
         .filter(
             SupportConversationORM.close_deadline_at <= now,
-            Ticket.estado == "por_validar",
+            SupportConversationORM.state == SupportState.PENDING_CLOSE,
         )
         .order_by(SupportConversationORM.close_deadline_at)
         .limit(limit)
@@ -758,10 +885,9 @@ def close_expired_conversations(*, now: datetime | None = None, limit: int = 100
         if conversation is None:
             db.session.rollback()
             continue
-        db.session.refresh(conversation.ticket, with_for_update=True)
         # Alguien pudo contestar entre la búsqueda y el bloqueo.
         if (
-            conversation_state(conversation) != STATE_PENDING_CLOSE
+            conversation.state != SupportState.PENDING_CLOSE
             or conversation.close_deadline_at > now
         ):
             db.session.rollback()
@@ -773,8 +899,10 @@ def close_expired_conversations(*, now: datetime | None = None, limit: int = 100
             conversation, result=SupportCloseResult.AUTO, unconfirmed_side=missing, now=now,
         )
         _add_system_message(
-            conversation, f"Cerrado automáticamente. Sin confirmación de {name}", now,
+            conversation,
+            f"Cerrado automáticamente. Sin confirmación de {name}{_ticket_suffix(conversation)}",
+            now,
         )
-        db.session.commit()
+        _save(conversation)
         closed += 1
     return closed
