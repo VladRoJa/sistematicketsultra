@@ -13,6 +13,9 @@
         <button type="button" class="button button--primary" (click)="openNew()">Nuevo asunto</button>
       </ng-container>
 
+      <button *ngIf="access && canEnableDesktopAlerts" type="button" class="button"
+        (click)="enableDesktopAlerts()">Avisarme aunque esté en otra ventana</button>
+
       <div class="tabs" role="group" aria-label="Qué asuntos ver">
         <button type="button" [attr.aria-pressed]="filter === 'open'" (click)="setFilter('open')">Abiertos</button>
         <button type="button" [attr.aria-pressed]="filter === 'closed'" (click)="setFilter('closed')">Cerrados</button>
@@ -34,7 +37,10 @@
         <span>{{ item.last_activity_at | date: 'd/MM HH:mm' }}</span>
       </span>
       <strong>{{ item.subject }}</strong>
-      <span class="state" [attr.data-state]="item.state">{{ stateLabels[item.state] }}</span>
+      <span class="topic__tags">
+        <span class="state" [attr.data-state]="item.state">{{ stateLabels[item.state] }}</span>
+        <span *ngIf="(unreadCounts$ | async)?.get(item.id) as count" class="unread">{{ count }} sin leer</span>
+      </span>
     </button>
   </section>
 

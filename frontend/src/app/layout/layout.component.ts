@@ -30,6 +30,7 @@ import { canAccessContactCenter } from '../contact-center/contact-center-access.
 import { withCampaignV2MenuItem } from '../marketing-campaign-v2/marketing-campaign-v2-menu';
 import { withPurchaseRequisitionMenuItem } from '../purchase-requisitions/purchase-requisition-menu';
 import { withSupportChatMenuItem } from '../support-chat/support-chat-menu';
+import { SupportChatAlertComponent } from '../support-chat/support-chat-alert.component';
 import { SupportChatService } from '../support-chat/support-chat.service';
 import { SystemDailyCheckGateComponent } from '../system-daily-check/system-daily-check-gate.component';
 import { BackgroundDispatchDockComponent } from '../marketing-campaign-v2/background-dispatch-dock.component';
@@ -49,7 +50,8 @@ import { BackgroundDispatchDockComponent } from '../marketing-campaign-v2/backgr
     MatDialogModule,
     DragDropModule,
     SystemDailyCheckGateComponent,
-    BackgroundDispatchDockComponent
+    BackgroundDispatchDockComponent,
+    SupportChatAlertComponent
   ]
 })
 export class LayoutComponent implements OnInit, AfterViewInit, OnDestroy {
@@ -145,6 +147,7 @@ isMoreMenuActive(): boolean {
   puedeVerPlanning = false;
   puedeVerInternalDocuments = false;
   puedeVerOpenings = false;
+  puedeVerSupportChat = false;
 
   usuarioLabel = '';
   reporteBugFueArrastrado = false;
@@ -861,6 +864,7 @@ private habilitarPurchaseRequisitionsEnMenuSiAplica(): void {
 private habilitarSupportChatEnMenuSiAplica(): void {
   this.supportChat.getAccess().subscribe({
     next: (access) => {
+      this.puedeVerSupportChat = access.allowed;
       const nextMenuItems = access.allowed
         ? withSupportChatMenuItem(this.menuItems)
         : this.menuItems;

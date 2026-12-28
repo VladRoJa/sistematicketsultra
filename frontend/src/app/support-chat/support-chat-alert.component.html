@@ -1,0 +1,12 @@
+<div role="status" aria-live="polite">
+  <section *ngIf="visible" class="alert">
+    <div class="alert__text">
+      <strong>{{ title }}</strong>
+      <span>{{ unread[0].branch_name }} · {{ unread[0].subject }}</span>
+    </div>
+    <div class="alert__actions">
+      <button type="button" class="alert__open" (click)="open(unread[0].conversation_id)">Abrir chat</button>
+      <button type="button" (click)="dismiss()">Ahora no</button>
+    </div>
+  </section>
+</div>

@@ -60,6 +60,14 @@ export interface SupportClassification {
   label: string;
 }
 
+export interface SupportUnread {
+  conversation_id: number;
+  subject: string;
+  branch_name: string;
+  count: number;
+  last_message_id: number;
+}
+
 export interface SupportDraft {
   text: string;
   client_id: string;
@@ -91,6 +99,19 @@ export class SupportChatService {
     return this.http
       .get<{ conversations: SupportConversation[] }>(`${this.apiUrl}/conversations`, { params })
       .pipe(map(response => response.conversations));
+  }
+
+  /** Lo más reciente primero. */
+  getUnread(): Observable<SupportUnread[]> {
+    return this.http
+      .get<{ conversations: SupportUnread[] }>(`${this.apiUrl}/unread`)
+      .pipe(map(response => response.conversations));
+  }
+
+  markRead(conversationId: number, messageId: number): Observable<void> {
+    return this.http.post<void>(
+      `${this.conversationUrl(conversationId)}/read`, { message_id: messageId },
+    );
   }
 
   getMessages(conversationId: number, afterId: number): Observable<SupportMessagePage> {

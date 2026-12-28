@@ -72,6 +72,19 @@ def get_classifications(_user, _access):
     return jsonify({"classifications": service.list_classifications()}), 200
 
 
+@support_chat_bp.get("/unread")
+@_with_access
+def get_unread(user, access):
+    return jsonify({"conversations": service.list_unread(user, access)}), 200
+
+
+@support_chat_bp.post("/conversations/<int:conversation_id>/read")
+@_with_access
+def mark_read(user, access, conversation_id):
+    service.mark_read(user, access, conversation_id, _payload())
+    return "", 204
+
+
 @support_chat_bp.get("/conversations")
 @_with_access
 def get_conversations(_user, access):

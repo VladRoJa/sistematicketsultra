@@ -11,7 +11,8 @@ import logging
 import re
 from datetime import datetime, timezone
 
-from sqlalchemy import or_
+from sqlalchemy import and_, func, or_
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 
@@ -24,6 +25,7 @@ from app.models.support_chat import (
     SupportConversationORM,
     SupportMessageKind,
     SupportMessageORM,
+    SupportReadMarkORM,
     SupportSide,
 )
 from app.models.ticket_model import Ticket
@@ -186,10 +188,13 @@ def serialize_message(message: SupportMessageORM) -> dict:
     }
 
 
-def _add_system_message(conversation, body: str, now: datetime) -> None:
+def _add_system_message(
+    conversation, body: str, now: datetime, *, side: str | None = None,
+) -> None:
+    """``side`` indica quién lo provocó cuando la otra parte debe enterarse."""
     db.session.add(SupportMessageORM(
         conversation_id=conversation.id, kind=SupportMessageKind.SYSTEM,
-        body=body, created_at=now,
+        side=side, body=body, created_at=now,
     ))
     conversation.last_activity_at = now
 
@@ -295,6 +300,77 @@ def list_messages(access: SupportChatAccess, conversation_id: int, *, after_id: 
         "messages": [serialize_message(row) for row in rows[:MESSAGE_PAGE_SIZE]],
         "has_more": len(rows) > MESSAGE_PAGE_SIZE,
     }
+
+
+def list_unread(user, access: SupportChatAccess) -> list[dict]:
+    """Asuntos abiertos con algo nuevo de la otra parte, para avisar a esta cuenta."""
+    query = (
+        db.session.query(
+            SupportConversationORM.id, SupportConversationORM.subject, Sucursal.sucursal,
+            func.count(SupportMessageORM.id), func.max(SupportMessageORM.id),
+        )
+        .join(SupportMessageORM, SupportMessageORM.conversation_id == SupportConversationORM.id)
+        .join(Ticket, Ticket.id == SupportConversationORM.ticket_id)
+        .join(Sucursal, Sucursal.sucursal_id == SupportConversationORM.sucursal_id)
+        .outerjoin(SupportReadMarkORM, and_(
+            SupportReadMarkORM.conversation_id == SupportConversationORM.id,
+            SupportReadMarkORM.user_id == user.id,
+        ))
+        .filter(
+            SupportConversationORM.sucursal_id.in_(access.branch_ids),
+            Ticket.estado != "finalizado",
+            SupportMessageORM.side == _other_side(access.side),
+            SupportMessageORM.id > func.coalesce(SupportReadMarkORM.last_read_message_id, 0),
+        )
+    )
+    if access.is_support:
+        # Lo que ya atiende un compañero no interrumpe a los demás.
+        query = query.filter(or_(
+            Ticket.asignado_a.is_(None), Ticket.asignado_a == "",
+            Ticket.asignado_a == user.username,
+        ))
+    rows = (
+        query
+        .group_by(SupportConversationORM.id, SupportConversationORM.subject, Sucursal.sucursal)
+        .order_by(func.max(SupportMessageORM.id).desc())
+        .limit(CONVERSATION_LIMIT)
+    )
+    return [
+        {
+            "conversation_id": conversation_id, "subject": subject, "branch_name": branch_name,
+            "count": count, "last_message_id": last_message_id,
+        }
+        for conversation_id, subject, branch_name, count, last_message_id in rows
+    ]
+
+
+def mark_read(user, access: SupportChatAccess, conversation_id: int, payload: dict) -> None:
+    message_id = payload.get("message_id")
+    if type(message_id) is not int:
+        raise SupportChatError("message_id debe ser un número.")
+    conversation = _get_conversation(access, conversation_id, lock=False)
+    # Nunca más allá de lo que existe: ocultaría mensajes futuros.
+    last = (
+        db.session.query(func.max(SupportMessageORM.id))
+        .filter(
+            SupportMessageORM.conversation_id == conversation.id,
+            SupportMessageORM.id <= message_id,
+        )
+        .scalar()
+    )
+    if last is None:
+        return
+    statement = insert(SupportReadMarkORM).values(
+        user_id=user.id, conversation_id=conversation.id, last_read_message_id=last,
+    )
+    # Dos pestañas pueden avisar en desorden; la marca solo avanza.
+    db.session.execute(statement.on_conflict_do_update(
+        index_elements=["user_id", "conversation_id"],
+        set_={"last_read_message_id": func.greatest(
+            SupportReadMarkORM.last_read_message_id, statement.excluded.last_read_message_id,
+        )},
+    ))
+    db.session.commit()
 
 
 def list_classifications() -> list[dict]:
@@ -582,7 +658,7 @@ def request_close(user, access: SupportChatAccess, conversation_id: int, payload
     # 'pendiente_creador' solo cuando de verdad falta la sucursal.
     ticket.estado_cierre = "pendiente_creador" if access.is_support else None
     ticket.fecha_finalizado = now
-    _add_system_message(conversation, event, now)
+    _add_system_message(conversation, event, now, side=access.side)
     db.session.commit()
     return conversation
 
@@ -631,7 +707,9 @@ def reject_close(user, access: SupportChatAccess, conversation_id: int, payload:
     )
     now = _now()
     _reopen(conversation)
-    _add_system_message(conversation, f"{label} indicó que sigue el problema", now)
+    _add_system_message(
+        conversation, f"{label} indicó que sigue el problema", now, side=access.side,
+    )
     db.session.commit()
     return conversation
 

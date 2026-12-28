@@ -203,6 +203,18 @@ textarea:focus-visible {
   font-size: 13px;
 }
 
+.topic__tags {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.unread {
+  color: var(--ultra-orange-dark);
+  font-size: 13px;
+  font-weight: 700;
+}
+
 .state {
   padding: 2px 7px;
   border-radius: 5px;

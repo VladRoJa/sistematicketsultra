@@ -32,7 +32,7 @@ from app.models.catalogos import CatalogoClasificacion  # noqa: E402
 from app.models.departamento_model import Departamento  # noqa: E402
 from app.models.sucursal_model import Sucursal  # noqa: E402
 from app.models.support_chat import (  # noqa: E402
-    SupportConversationORM, SupportMessageORM,
+    SupportConversationORM, SupportMessageORM, SupportReadMarkORM,
 )
 from app.models.ticket_model import Ticket  # noqa: E402
 from app.models.user_model import UserORM  # noqa: E402
@@ -47,6 +47,7 @@ VERSIONS = Path(__file__).resolve().parents[2] / "migrations/versions"
 MIGRATIONS = (
     "supchat281226_add_support_chat.py",
     "supchatcat2812_add_support_chat_classification.py",
+    "supchatread28_add_support_read_marks.py",
 )
 CENTRO, NORTE, PLAYAS = 1, 2, 3
 SISTEMAS = 7
@@ -83,7 +84,7 @@ def flask_app():
         with db.engine.begin() as connection:
             connection.execute(text("DROP SCHEMA public CASCADE"))
             connection.execute(text("CREATE SCHEMA public"))
-        chat = {"support_messages", "support_conversations"}
+        chat = {"support_messages", "support_conversations", "support_read_marks"}
         needed = {
             "tickets", "users", "sucursales", "departamentos", "catalogo_clasificacion",
             "usuario_sucursal", "ticket_sucursales_alcance",
@@ -197,11 +198,11 @@ def test_migration_matches_models_and_goes_back():
                 {(tuple(f["constrained_columns"]), f["options"].get("ondelete"))
                  for f in inspector.get_foreign_keys(table)},
             )
-            for table in ("support_conversations", "support_messages")
+            for table in ("support_conversations", "support_messages", "support_read_marks")
         }
 
     migrated = shape()
-    tables = [SupportConversationORM.__table__, SupportMessageORM.__table__]
+    tables = [SupportConversationORM.__table__, SupportMessageORM.__table__, SupportReadMarkORM.__table__]
     with db.engine.begin() as connection:
         _run(connection, "downgrade")
         assert not inspect(connection).has_table("support_conversations")
@@ -502,6 +503,63 @@ def test_early_category_without_line_still_needs_the_line(call):
     _auto_close(conversation)
     (row,) = call(5, "GET", "/conversations?status=unclassified")[1]["conversations"]
     assert (row["classification_id"], row["classification_status"]) == (103, "CONFIRMED")
+
+
+def _unread(call, user_id):
+    status, data = call(user_id, "GET", "/unread")
+    assert status == 200
+    return [(row["conversation_id"], row["count"]) for row in data["conversations"]]
+
+
+def _read(call, user_id, conversation_id, message_id=None):
+    path = f"/conversations/{conversation_id}"
+    if message_id is None:
+        message_id = call(user_id, "GET", f"{path}/messages")[1]["messages"][-1]["id"]
+    return call(user_id, "POST", f"{path}/read", {"message_id": message_id})[0]
+
+
+def test_unread_is_per_account_and_only_from_the_other_side(call):
+    cid = _open(call)["id"]
+    assert (_unread(call, 1), _unread(call, 5), _unread(call, 6)) == ([], [(cid, 1)], [(cid, 1)])
+    assert _read(call, 5, cid) == 204
+    assert (_unread(call, 5), _unread(call, 6)) == ([], [(cid, 1)])
+    _say(call, 1, cid, "¿ya?")
+    assert _unread(call, 5) == [(cid, 1)]
+    _say(call, 5, cid, "voy")
+    # Gerente y recepción son cuentas distintas; otra sucursal no se entera.
+    assert (_unread(call, 1), _unread(call, 4), _unread(call, 2)) == ([(cid, 1)], [(cid, 1)], [])
+    assert call(2, "POST", f"/conversations/{cid}/read", {"message_id": 1})[0] == 404
+
+
+def test_taken_topic_only_notifies_who_attends(call):
+    cid = _open(call)["id"]
+    call(5, "POST", f"/conversations/{cid}/take")
+    _say(call, 1, cid, "sigue sin imprimir")
+    assert (_unread(call, 5), _unread(call, 6)) == ([(cid, 2)], [])
+
+
+def test_close_request_and_rejection_notify_the_other_side(call):
+    cid = _open(call)["id"]
+    base = f"/conversations/{cid}/close"
+    call(5, "POST", base, NOTE)
+    assert _unread(call, 1) == [(cid, 1)]
+    _read(call, 5, cid)
+    call(1, "POST", f"{base}/reject", {})
+    assert _unread(call, 5) == [(cid, 1)]
+    call(5, "POST", base, NOTE)
+    call(1, "POST", f"{base}/confirm", {})
+    assert (_unread(call, 1), _unread(call, 5)) == ([], [])
+
+
+def test_read_mark_only_advances_and_never_hides_future_messages(call):
+    cid = _open(call)["id"]
+    first = call(5, "GET", f"/conversations/{cid}/messages")[1]["messages"][0]["id"]
+    assert _read(call, 5, cid, 10 ** 9) == 204
+    assert _read(call, 5, cid, first) == 204
+    assert _unread(call, 5) == []
+    _say(call, 1, cid, "otra cosa")
+    assert _unread(call, 5) == [(cid, 1)]
+    assert _read(call, 5, cid, "x") == 400
 
 
 def test_wrong_branch_list_stops_startup():

@@ -2,10 +2,12 @@ import { CommonModule } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import { Component, ElementRef, OnDestroy, OnInit, ViewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { ActivatedRoute, Router } from '@angular/router';
 import { EMPTY, Observable, Subject, Subscription, timer } from 'rxjs';
 import { catchError, exhaustMap, filter, finalize, takeUntil } from 'rxjs/operators';
 
 import { AuthActivityService } from '../core/auth/auth-activity.service';
+import { SupportChatAlertsService } from './support-chat-alerts.service';
 import {
   SupportCategory,
   SupportChatAccess,
@@ -48,6 +50,7 @@ export class SupportChatComponent implements OnInit, OnDestroy {
 
   readonly stateLabels = STATE_LABELS;
   readonly notSupport = NOT_SUPPORT;
+  readonly unreadCounts$ = this.alerts.countByConversation$;
 
   access: SupportChatAccess | null = null;
   conversations: SupportConversation[] = [];
@@ -77,10 +80,15 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   private readonly destroyed = new Subject<void>();
   private messagesPolling?: Subscription;
   private draft: SupportDraft | null = null;
+  /** Asunto que pidió abrir un aviso. */
+  private requestedId: number | null = null;
 
   constructor(
     private readonly chat: SupportChatService,
     private readonly activity: AuthActivityService,
+    private readonly alerts: SupportChatAlertsService,
+    private readonly route: ActivatedRoute,
+    private readonly router: Router,
   ) {}
 
   ngOnInit(): void {
@@ -92,6 +100,7 @@ export class SupportChatComponent implements OnInit, OnDestroy {
           this.loadClassifications();
         }
         this.startListRefresh();
+        this.watchRequestedTopic();
       },
       error: error => {
         this.loadingList = false;
@@ -104,6 +113,17 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     this.messagesPolling?.unsubscribe();
     this.destroyed.next();
     this.destroyed.complete();
+  }
+
+  /** Solo se ofrece donde sirve: computadora, conexión segura y sin responder todavía. */
+  get canEnableDesktopAlerts(): boolean {
+    return window.isSecureContext && 'Notification' in window
+      && Notification.permission === 'default'
+      && !window.matchMedia('(pointer: coarse)').matches;
+  }
+
+  enableDesktopAlerts(): void {
+    void Notification.requestPermission();
   }
 
   get isSupport(): boolean {
@@ -174,7 +194,7 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   }
 
   isMine(message: SupportMessage): boolean {
-    return message.side === this.access?.side;
+    return message.kind === 'USER' && message.side === this.access?.side;
   }
 
   saveName(): void {
@@ -205,6 +225,7 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   }
 
   select(conversation: SupportConversation): void {
+    this.requestedId = null;
     const changed = this.selected?.id !== conversation.id;
     this.composingNew = false;
     this.mobileThread = true;
@@ -388,6 +409,7 @@ export class SupportChatComponent implements OnInit, OnDestroy {
             this.conversations = this.sort(rows);
             this.listError = '';
             this.loadingList = false;
+            this.openRequestedTopic();
           }
           observer.complete();
         },
@@ -415,6 +437,32 @@ export class SupportChatComponent implements OnInit, OnDestroy {
       .subscribe(page => this.applyPage(page));
   }
 
+  private watchRequestedTopic(): void {
+    this.route.queryParamMap.pipe(takeUntil(this.destroyed)).subscribe(params => {
+      const id = Number(params.get('asunto'));
+      if (!id) return;
+      this.requestedId = id;
+      if (this.filter === 'open') this.refreshList().subscribe();
+      else this.setFilter('open');
+      // Sin el parámetro, el siguiente aviso del mismo asunto vuelve a abrirlo.
+      void this.router.navigate([], { relativeTo: this.route, queryParams: {}, replaceUrl: true });
+    });
+  }
+
+  private openRequestedTopic(): void {
+    if (this.requestedId === null || this.filter !== 'open') return;
+    const topic = this.conversations.find(item => item.id === this.requestedId);
+    if (topic) this.select(topic);
+  }
+
+  /** Cuenta como leído solo si la persona tiene esta ventana al frente. */
+  private markRead(): void {
+    const last = this.messages[this.messages.length - 1];
+    if (this.selected && last && document.hasFocus() && this.canPoll()) {
+      this.alerts.markRead(this.selected.id, last.id);
+    }
+  }
+
   private applyPage(page: SupportMessagePage): void {
     this.loadingMessages = false;
     if (page.messages.length) {
@@ -423,6 +471,7 @@ export class SupportChatComponent implements OnInit, OnDestroy {
       if (stick) this.scrollToBottom();
     }
     this.applyConversation(page.conversation);
+    this.markRead();
     if (page.has_more) this.startMessagesRefresh(page.conversation.id);
   }
 

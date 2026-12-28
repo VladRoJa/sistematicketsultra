@@ -152,3 +152,17 @@ class SupportMessageORM(db.Model):
         db.CheckConstraint("length(trim(body)) > 0", name="ck_support_messages_body"),
         db.Index("ix_support_messages_conversation_id_id", "conversation_id", "id"),
     )
+
+
+class SupportReadMarkORM(db.Model):
+    """Hasta qué mensaje leyó cada cuenta. Solo sirve para los avisos."""
+    __tablename__ = "support_read_marks"
+
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True,
+    )
+    conversation_id = db.Column(
+        db.BigInteger, db.ForeignKey("support_conversations.id", ondelete="CASCADE"),
+        primary_key=True, autoincrement=False,
+    )
+    last_read_message_id = db.Column(db.BigInteger, nullable=False)
