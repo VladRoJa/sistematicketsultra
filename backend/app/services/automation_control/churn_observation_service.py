@@ -6,6 +6,7 @@ from datetime import date, datetime, timezone
 from typing import Any
 
 from app.extensions import db
+from app.services.marketing_churn_cohort_omission import valid_omission
 from app.models.marketing import (
     MarketingCampaignV2ORM as Campaign,
     MarketingCampaignV2ProviderCampaignORM as Batch,
@@ -127,9 +128,9 @@ def _read_start(start, session) -> dict:
     ).order_by(Audit.id).all()
     final = next((r for r in reversed(rows) if (r.details or {}).get("status") in
                   {"QUEUE_PHASE_FINISHED", "PREVIEW_COMPLETED"}), None)
-    audit_cohorts = [r.details["cohort"] for r in rows
-                     if (r.details or {}).get("status") == "COHORT"
-                     and isinstance(r.details.get("cohort"), dict)]
+    cohort_rows = [r for r in rows if (r.details or {}).get("status") == "COHORT"
+                   and isinstance(r.details.get("cohort"), dict)]
+    audit_cohorts = [r.details["cohort"] for r in cohort_rows]
     campaigns = session.query(Campaign).filter(
         Campaign.audience_definition_json["source_metadata"]["automation_job"].as_string() == JOB_KEY,
         Campaign.audience_definition_json["source_metadata"]["churn_sources"]["churn_run_id"].as_integer() == start.id,
@@ -198,10 +199,16 @@ def _read_start(start, session) -> dict:
     stats["cohorts_frozen"] = len(campaigns)
     # A failed/skipped cohort without a frozen campaign remains visible.
     actual_ids = set(original_ids)
-    stats["cohorts_blocked"] = sum(
-        c.get("campaign_id") not in actual_ids and c.get("status") != "PREVIEW_READY"
-        for c in audit_cohorts
-    )
+    stats["cohorts_blocked"] = 0
+    for cohort_row in cohort_rows:
+        c = cohort_row.details["cohort"]
+        if c.get("campaign_id") in actual_ids or c.get("status") == "PREVIEW_READY":
+            continue
+        if valid_omission(start, cohort_row, rows, campaigns):
+            stats["cohorts_omitted_authorized"] += 1
+            stats["recipients_omitted_authorized"] += c["recipients"]
+        else:
+            stats["cohorts_blocked"] += 1
     stats["cohorts_preview_ready"] = sum(c.get("status") == "PREVIEW_READY" for c in audit_cohorts)
     # Current paid active status after provider acceptance, not causal attribution.
     if accepted:

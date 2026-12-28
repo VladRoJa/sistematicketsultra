@@ -288,3 +288,63 @@ def test_observation_counts_only_replacement_provider_evidence(monkeypatch, repl
     assert result["counts"]["recipients_recovery_excluded"] == 1
     assert result["counts"].get("recipients_submitted", 0) == (1 if expected == "COMPLETED" else 0)
     assert result["counts"].get("cohorts_recovered", 0) == (1 if expected == "COMPLETED" else 0)
+
+
+def _omission_fixture():
+    from app.services.marketing_churn_cohort_omission import omission_details
+    start = NS(id=11, performed_by_user_id=47, created_at=datetime.now(timezone.utc),
+               details={"business_date": "2026-12-28", "mode": "SEND", "status": "STARTED"})
+    cohort = NS(id=12, performed_by_user_id=47, created_at=start.created_at,
+                details={"status": "COHORT", "start_run_id": 11,
+                         "cohort": {"branch": "INDEPENDENCIA", "stage": "B3", "recipients": 20,
+                                    "status": "TEMPLATE_APPROVAL_UNVERIFIED"}})
+    final = NS(id=13, created_at=start.created_at,
+               details={"status": "QUEUE_PHASE_FINISHED", "counts": {"cohorts": 1}})
+    decision = NS(id=14, performed_by_user_id=47, created_at=start.created_at,
+                  details=omission_details(start, cohort))
+    return start, cohort, final, decision
+
+
+def test_omission_requires_unfrozen_exact_cohort_and_authorized_operator():
+    from app.services.marketing_churn_cohort_omission import valid_omission
+    start, cohort, final, decision = _omission_fixture()
+    assert valid_omission(start, cohort, [decision], [])
+    assert not valid_omission(start, cohort, [], [])
+    assert not valid_omission(start, cohort, [decision, decision], [])
+    existing = NS(audience_definition_json={"source_metadata": {
+        "isolated_branch_key": "INDEPENDENCIA", "churn_stage": "B3"}})
+    assert not valid_omission(start, cohort, [decision], [existing])
+    decision.performed_by_user_id = 48
+    assert not valid_omission(start, cohort, [decision], [])
+    decision.performed_by_user_id = 47
+    decision.details["cohort"]["recipients"] = 19
+    assert not valid_omission(start, cohort, [decision], [])
+    start, cohort, final, decision = _omission_fixture()
+    cohort.details["cohort"]["campaign_id"] = 99
+    assert not valid_omission(start, cohort, [decision], [])
+
+
+@pytest.mark.parametrize("decision_state,expected", [
+    ("missing", "PARTIAL"), ("valid", "COMPLETED"), ("wrong_actor", "PARTIAL"),
+])
+def test_observation_omission_resolves_only_the_incidence_without_counting_acceptance(decision_state, expected):
+    from app.services.automation_control.churn_observation_service import _read_start
+    start, cohort, final, decision = _omission_fixture()
+    rows = [cohort, final]
+    if decision_state != "missing":
+        if decision_state == "wrong_actor":
+            decision.performed_by_user_id = 48
+        rows.append(decision)
+
+    class Query:
+        def __init__(self, rows): self.rows = rows
+        def filter(self, *args): return self
+        def order_by(self, *args): return self
+        def all(self): return self.rows
+
+    answers = iter([rows, []])
+    result = _read_start(start, NS(query=lambda *args: Query(next(answers))))
+    assert result["status_raw"] == expected
+    assert result["counts"].get("recipients_submitted", 0) == 0
+    assert result["counts"].get("recipients_omitted_authorized", 0) == (20 if expected == "COMPLETED" else 0)
+    assert result["counts"]["cohorts_blocked"] == (0 if expected == "COMPLETED" else 1)
