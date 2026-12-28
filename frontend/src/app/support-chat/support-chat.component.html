@@ -1,0 +1,147 @@
+<div class="chat" [class.chat--thread]="mobileThread">
+  <section class="topics" aria-label="Asuntos">
+    <header class="topics__header">
+      <h1>{{ title }}</h1>
+      <p *ngIf="isSupport && !showClosed && !loadingList" class="muted">{{ summary }}</p>
+
+      <ng-container *ngIf="access && !isSupport">
+        <label class="field">
+          Quién escribe
+          <input type="text" name="authorName" maxlength="60" autocomplete="off"
+            placeholder="Tu nombre" [(ngModel)]="authorName" (blur)="saveName()" />
+        </label>
+        <button type="button" class="button button--primary" (click)="openNew()">Nuevo asunto</button>
+      </ng-container>
+
+      <div class="tabs" role="group" aria-label="Qué asuntos ver">
+        <button type="button" [attr.aria-pressed]="!showClosed" (click)="setShowClosed(false)">Abiertos</button>
+        <button type="button" [attr.aria-pressed]="showClosed" (click)="setShowClosed(true)">Cerrados</button>
+      </div>
+    </header>
+
+    <p *ngIf="listError" class="error" role="alert">{{ listError }}</p>
+    <p *ngIf="loadingList" class="topics__note muted">Cargando…</p>
+    <p *ngIf="!loadingList && !listError && !conversations.length" class="topics__note muted">
+      {{ showClosed ? 'Todavía no hay soportes cerrados.' : 'No hay soportes abiertos.' }}
+    </p>
+
+    <button *ngFor="let item of conversations; trackBy: trackById" type="button" class="topic"
+      [attr.aria-current]="item.id === selected?.id ? 'true' : null" (click)="select(item)">
+      <span class="topic__meta">
+        <span>{{ item.branch_name }} · #{{ item.ticket_id }}</span>
+        <span>{{ item.last_activity_at | date: 'd/MM HH:mm' }}</span>
+      </span>
+      <strong>{{ item.subject }}</strong>
+      <span class="state" [attr.data-state]="item.state">{{ stateLabels[item.state] }}</span>
+    </button>
+  </section>
+
+  <section class="thread" aria-label="Conversación">
+    <button type="button" class="button thread__back" (click)="backToList()">Ver todos los asuntos</button>
+
+    <form *ngIf="composingNew" class="new-topic" (ngSubmit)="createConversation()">
+      <h2>¿Qué pasó?</h2>
+      <label class="field">
+        Cuéntale a Sistemas
+        <textarea name="newText" rows="5" maxlength="4000" [(ngModel)]="newText"
+          placeholder="Ejemplo: no abre el sistema de cobro"></textarea>
+      </label>
+      <p class="muted">Al enviarlo se crea el ticket. No tienes que elegir categoría.</p>
+      <p *ngIf="nameMissing" class="error">Escribe tu nombre en «Quién escribe» para poder enviar.</p>
+      <p *ngIf="actionError" class="error" role="alert">{{ actionError }}</p>
+      <div class="actions">
+        <button type="submit" class="button button--primary"
+          [disabled]="busy || nameMissing || !newText.trim()">Enviar a Sistemas</button>
+        <button type="button" class="button" (click)="backToList()">Cancelar</button>
+      </div>
+    </form>
+
+    <p *ngIf="!composingNew && !selected" class="thread__empty muted">Elige un asunto para ver la conversación.</p>
+
+    <ng-container *ngIf="selected as current">
+      <header class="thread__header">
+        <div class="thread__title">
+          <h2>{{ current.subject }}</h2>
+          <span class="muted">
+            Ticket #{{ current.ticket_id }} · {{ current.branch_name }} ·
+            {{ current.assigned_to ? 'Atiende ' + current.assigned_to : 'Sin responsable' }}
+          </span>
+        </div>
+        <div class="actions" *ngIf="canRequestClose">
+          <ng-container *ngIf="isSupport">
+            <button *ngIf="!current.assigned_to" type="button" class="button"
+              [disabled]="busy" (click)="take()">Tomar</button>
+            <button type="button" class="button" [disabled]="busy"
+              (click)="registerVideoCall()">Atendido por videollamada</button>
+          </ng-container>
+          <button type="button" class="button" [disabled]="busy || nameMissing"
+            (click)="requestClose()">Cerrar soporte</button>
+        </div>
+      </header>
+
+      <div #thread class="messages" role="log" aria-live="polite" tabindex="0">
+        <p *ngIf="loadingMessages" class="muted">Cargando…</p>
+        <article *ngFor="let message of messages; trackBy: trackById" class="message"
+          [class.message--mine]="isMine(message)" [class.message--system]="message.kind === 'SYSTEM'">
+          <span *ngIf="message.kind === 'USER'" class="message__meta">
+            <strong>{{ message.author }}</strong> {{ message.created_at | date: 'd/MM HH:mm' }}
+          </span>
+          <span class="message__body">{{ message.body }}</span>
+        </article>
+      </div>
+
+      <form *ngIf="resolutionOpen" class="panel" (ngSubmit)="submitResolution()">
+        <h3>Cerrar soporte</h3>
+        <label class="field">
+          Clasificación
+          <select name="classificationId" [(ngModel)]="classificationId">
+            <option [ngValue]="null" disabled>Elige una</option>
+            <option *ngFor="let option of classifications; trackBy: trackById" [ngValue]="option.id">{{ option.label }}</option>
+          </select>
+        </label>
+        <label class="field">
+          Qué era y cómo se resolvió (obligatorio)
+          <input type="text" name="resolutionNote" maxlength="500" autocomplete="off" [(ngModel)]="resolutionNote" />
+        </label>
+        <div class="actions">
+          <button type="submit" class="button button--primary" [disabled]="busy">
+            {{ current.state === 'PENDING_CLOSE' ? 'Confirmar cierre' : 'Pedir confirmación' }}
+          </button>
+          <button type="button" class="button" (click)="closeResolution()">Volver</button>
+        </div>
+      </form>
+
+      <div *ngIf="mustConfirm" class="panel">
+        <strong>{{ isSupport ? current.branch_name + ' dice que ya quedó' : '¿Quedó resuelto?' }}</strong>
+        <span class="muted">
+          Si no respondes antes del {{ current.close_deadline_at | date: 'd/MM, HH:mm' }}, se cierra solo
+          y queda registrado que faltó tu confirmación.
+        </span>
+        <div class="actions">
+          <button type="button" class="button button--primary" [disabled]="busy || nameMissing"
+            (click)="confirmClose()">Confirmar cierre</button>
+          <button type="button" class="button" [disabled]="busy || nameMissing"
+            (click)="rejectClose()">Sigue el problema</button>
+        </div>
+      </div>
+
+      <p *ngIf="waitingOther" class="waiting">
+        Esperando que confirme {{ otherSideName }}. Se cierra solo el
+        {{ current.close_deadline_at | date: 'd/MM, HH:mm' }}.
+      </p>
+
+      <p *ngIf="actionError" class="error thread__error" role="alert">{{ actionError }}</p>
+      <p *ngIf="nameMissing && !isClosed" class="error thread__error">
+        Escribe tu nombre en «Quién escribe» para poder contestar.
+      </p>
+
+      <form *ngIf="!isClosed && !resolutionOpen" class="composer" (ngSubmit)="send()">
+        <textarea name="messageText" rows="1" maxlength="4000" aria-label="Mensaje"
+          placeholder="Escribe un mensaje" [(ngModel)]="messageText"
+          (keydown.enter)="onComposerEnter($event)"></textarea>
+        <button type="submit" class="button button--primary"
+          [disabled]="busy || nameMissing || !messageText.trim()">Enviar</button>
+      </form>
+    </ng-container>
+  </section>
+</div>

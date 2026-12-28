@@ -181,6 +181,10 @@ class Config:
         "PERMISSIONS_PLANNING_CONFIGURE_MODEL_GRANTS_ENABLED", "false"
     ).strip().lower() == "true"
 
+    # Chat con Sistemas: sucursales del piloto, separadas por coma.
+    # Vacío = apagado en todas partes. No activar antes de aplicar la migración.
+    SUPPORT_CHAT_BRANCH_IDS = os.getenv("SUPPORT_CHAT_BRANCH_IDS", "").strip()
+
     # Base de datos
     SQLALCHEMY_DATABASE_URI = os.getenv("SQLALCHEMY_DATABASE_URI")
     SQLALCHEMY_TRACK_MODIFICATIONS = False

@@ -29,6 +29,7 @@ import { MarketingSalesFunnelAccessGuard } from './marketing-sales-funnel/market
 import { contactCenterAccessGuard } from './contact-center/contact-center-access.guard';
 import { sportsAnalysisAccessGuard } from './sports-analysis/sports-analysis-access.guard';
 import { purchaseRequisitionAccessGuard } from './purchase-requisitions/purchase-requisition-access.guard';
+import { supportChatAccessGuard } from './support-chat/support-chat-access.guard';
 import { systemDailyCheckBiAccessGuard } from './system-daily-check-bi/system-daily-check-bi-access.guard';
 import { automationControlAccessGuard } from './automation-control/automation-control-access.guard';
 
@@ -73,6 +74,13 @@ const applicationRoutes: Routes = [
             loadComponent: () =>
               import('./purchase-requisitions/purchase-requisitions.component')
                 .then(m => m.PurchaseRequisitionsComponent),
+          },
+          {
+            path: 'chat-sistemas',
+            canActivate: [supportChatAccessGuard],
+            loadComponent: () =>
+              import('./support-chat/support-chat.component')
+                .then(m => m.SupportChatComponent),
           },
         ],
       },

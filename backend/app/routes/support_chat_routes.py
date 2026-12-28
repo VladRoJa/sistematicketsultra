@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+from functools import wraps
+
+from flask import Blueprint, jsonify, request
+from flask_jwt_extended import get_jwt_identity, jwt_required
+
+from app.extensions import db
+from app.models.sucursal_model import Sucursal
+from app.models.user_model import UserORM
+from app.services import support_chat_service as service
+from app.utils.scope_utils import normalize_role
+from app.utils.support_chat_access import ROLE_RECEPTION, get_support_chat_access
+
+
+support_chat_bp = Blueprint("support_chat", __name__)
+
+
+@support_chat_bp.errorhandler(service.SupportChatError)
+def _handle_chat_error(exc):
+    db.session.rollback()
+    return jsonify({"mensaje": str(exc)}), exc.status_code
+
+
+def _with_access(view):
+    @wraps(view)
+    @jwt_required()
+    def wrapper(*args, **kwargs):
+        user = UserORM.get_by_id(get_jwt_identity())
+        access = get_support_chat_access(user)
+        if access is None:
+            return jsonify({"mensaje": "No tienes acceso al chat con Sistemas."}), 403
+        return view(user, access, *args, **kwargs)
+    return wrapper
+
+
+def _payload() -> dict:
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise service.SupportChatError("El cuerpo de la solicitud no es válido.")
+    return data
+
+
+def _conversation_response(conversation, status: int = 200):
+    return jsonify({"conversation": service.serialize_conversation(conversation)}), status
+
+
+@support_chat_bp.get("/access")
+@jwt_required()
+def get_access():
+    user = UserORM.get_by_id(get_jwt_identity())
+    access = get_support_chat_access(user)
+    if access is None:
+        return jsonify({"allowed": False}), 200
+    branch_name = None
+    if not access.is_support:
+        (branch_id,) = access.branch_ids
+        branch = db.session.get(Sucursal, branch_id)
+        branch_name = branch.sucursal if branch else None
+    return jsonify({
+        "allowed": True,
+        "side": access.side,
+        "branch_name": branch_name,
+        "username": user.username,
+        "name_required": normalize_role(user.rol) == ROLE_RECEPTION,
+    }), 200
+
+
+@support_chat_bp.get("/classifications")
+@_with_access
+def get_classifications(_user, _access):
+    return jsonify({"classifications": service.list_classifications()}), 200
+
+
+@support_chat_bp.get("/conversations")
+@_with_access
+def get_conversations(_user, access):
+    closed = request.args.get("status", "open")
+    if closed not in {"open", "closed"}:
+        raise service.SupportChatError("status debe ser open o closed.")
+    rows = service.list_conversations(access, closed=closed == "closed")
+    return jsonify({"conversations": rows}), 200
+
+
+@support_chat_bp.post("/conversations")
+@_with_access
+def create_conversation(user, access):
+    return _conversation_response(service.create_conversation(user, access, _payload()), 201)
+
+
+@support_chat_bp.get("/conversations/<int:conversation_id>/messages")
+@_with_access
+def get_messages(_user, access, conversation_id):
+    try:
+        after_id = int(request.args.get("after_id", "0"))
+    except ValueError as exc:
+        raise service.SupportChatError("after_id debe ser un número.") from exc
+    return jsonify(service.list_messages(access, conversation_id, after_id=after_id)), 200
+
+
+@support_chat_bp.post("/conversations/<int:conversation_id>/messages")
+@_with_access
+def create_message(user, access, conversation_id):
+    return _conversation_response(
+        service.post_message(user, access, conversation_id, _payload()), 201,
+    )
+
+
+@support_chat_bp.post("/conversations/<int:conversation_id>/take")
+@_with_access
+def take(user, access, conversation_id):
+    return _conversation_response(service.take_conversation(user, access, conversation_id))
+
+
+@support_chat_bp.post("/conversations/<int:conversation_id>/video-call")
+@_with_access
+def video_call(user, access, conversation_id):
+    return _conversation_response(service.register_video_call(user, access, conversation_id))
+
+
+@support_chat_bp.post("/conversations/<int:conversation_id>/close")
+@_with_access
+def close(user, access, conversation_id):
+    return _conversation_response(
+        service.request_close(user, access, conversation_id, _payload()),
+    )
+
+
+@support_chat_bp.post("/conversations/<int:conversation_id>/close/confirm")
+@_with_access
+def confirm(user, access, conversation_id):
+    return _conversation_response(
+        service.confirm_close(user, access, conversation_id, _payload()),
+    )
+
+
+@support_chat_bp.post("/conversations/<int:conversation_id>/close/reject")
+@_with_access
+def reject(user, access, conversation_id):
+    return _conversation_response(
+        service.reject_close(user, access, conversation_id, _payload()),
+    )

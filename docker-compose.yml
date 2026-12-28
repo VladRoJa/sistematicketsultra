@@ -212,6 +212,25 @@ services:
     profiles:
       - maintenance
     
+  support-chat-auto-close:
+    build:
+      context: ./backend
+    depends_on:
+      - db
+    env_file:
+      - .env.docker
+    environment:
+      APP_ENV: "prod"
+      SUPPORT_CHAT_AUTO_CLOSE_POLL_SECONDS: "60"
+    command: python -m app.services.support_chat_auto_close_worker
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    networks:
+      - backend-net
+    profiles:
+      - maintenance
+
   routine-control-scheduler:
     build:
       context: ./backend

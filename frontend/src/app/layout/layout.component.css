@@ -429,6 +429,27 @@
   }
 }
 
+/* El chat ocupa justo lo que deja libre el header, también en celular: los
+   mensajes tienen su propio scroll y el cuadro para escribir queda a la vista. */
+:host:has(app-support-chat) {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+}
+
+.suite-main-content:has(app-support-chat) {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+/* Taparía el botón Enviar; en esta pantalla ya se reporta a Sistemas. */
+:host:has(app-support-chat) .boton-reporte-error {
+  display: none;
+}
+
 /* ==========================================================================
    Alerta flotante de tickets por validar
    ========================================================================== */

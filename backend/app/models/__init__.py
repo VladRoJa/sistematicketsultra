@@ -13,6 +13,7 @@ from .ticket_model import Ticket
 from .ticket_sucursal_alcance import TicketSucursalAlcanceORM
 from .ticket_attachment import TicketAttachmentORM
 from .ticket_aparato import TicketAparatoORM
+from .support_chat import SupportConversationORM, SupportMessageORM
 from .user_model import UserORM
 from .auth_refresh_session import AuthRefreshSessionORM
 from .google_ads_oauth import GoogleAdsOAuthCredentialORM
@@ -237,6 +238,8 @@ __all__ = [
     "TicketSucursalAlcanceORM",
     "TicketAttachmentORM",
     "TicketAparatoORM",
+    "SupportConversationORM",
+    "SupportMessageORM",
     "UserORM",
     "AuthRefreshSessionORM",
     "GoogleAdsOAuthCredentialORM",
