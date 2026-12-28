@@ -42,6 +42,7 @@ def run_loop(*, app, poll_seconds: int = 5) -> None:
     identity = uuid4().hex
     LOG.info("Background dispatch worker ready (id=%s)", identity)
     while not STOP:
+        processed = False
         try:
             if _enabled(app.config):
                 expire_stale_running(session=db.session)
@@ -56,13 +57,14 @@ def run_loop(*, app, poll_seconds: int = 5) -> None:
                         provider_factory=lambda: _provider_factory(app),
                         should_terminate=lambda: STOP,
                     )
+                    processed = True
         except Exception as exc:
             db.session.rollback()
             # Avoid logging provider payloads, recipient PII or credentials.
             LOG.error("Background dispatch cycle blocked: %s", type(exc).__name__)
         finally:
             db.session.remove()
-        if not STOP:
+        if not STOP and not processed:
             time.sleep(poll_seconds)
     LOG.info("Background dispatch worker stopped")
 
