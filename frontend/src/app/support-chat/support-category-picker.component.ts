@@ -42,6 +42,8 @@ export class SupportCategoryPickerComponent implements OnChanges {
       return;
     }
     this.goTo([...this.route, choice.name]);
+    // Con una sola opción no hay nada que elegir.
+    if (this.choices.length === 1) this.choose(this.choices[0]);
   }
 
   /** Conserva los primeros ``depth`` niveles. */

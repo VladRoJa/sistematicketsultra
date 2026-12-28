@@ -143,7 +143,8 @@
           <div class="field" role="group" aria-label="Categoría">
             Categoría
             <app-support-category-picker [options]="classifications"
-              [(value)]="classificationId"></app-support-category-picker>
+              [value]="classificationId"
+              (valueChange)="classificationId = $event; actionError = ''"></app-support-category-picker>
           </div>
           <p *ngIf="suggestion && classificationId === suggestion.id" class="muted">Sugerida por asuntos parecidos. Cámbiala si no es.</p>
         </ng-container>
