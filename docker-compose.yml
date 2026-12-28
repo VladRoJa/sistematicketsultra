@@ -212,6 +212,24 @@ services:
     profiles:
       - maintenance
     
+  support-chat-worker:
+    build:
+      context: ./backend
+    depends_on:
+      - db
+    env_file:
+      - .env.docker
+    environment:
+      APP_ENV: "prod"
+    command: python -m app.services.support_chat_worker
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    networks:
+      - backend-net
+    profiles:
+      - maintenance
+
   routine-control-scheduler:
     build:
       context: ./backend

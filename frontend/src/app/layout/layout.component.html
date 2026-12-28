@@ -134,6 +134,7 @@
 
 <app-system-daily-check-gate *ngIf="!esProveedorFunnel"></app-system-daily-check-gate>
 <app-campaign-v2-background-dock *ngIf="!esProveedorFunnel"></app-campaign-v2-background-dock>
+<app-support-chat-alert *ngIf="puedeVerSupportChat" [pushKey]="supportChatPushKey"></app-support-chat-alert>
 
 
 <!-- ==========================================================================

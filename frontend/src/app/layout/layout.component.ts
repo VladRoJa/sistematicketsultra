@@ -29,6 +29,10 @@ import { canAccessTrackRegionalOperational } from '../warehouse/track-intelligen
 import { canAccessContactCenter } from '../contact-center/contact-center-access.guard';
 import { withCampaignV2MenuItem } from '../marketing-campaign-v2/marketing-campaign-v2-menu';
 import { withPurchaseRequisitionMenuItem } from '../purchase-requisitions/purchase-requisition-menu';
+import { withSupportChatMenuItem } from '../support-chat/support-chat-menu';
+import { SupportChatAlertComponent } from '../support-chat/support-chat-alert.component';
+import { SupportChatPushService } from '../support-chat/support-chat-push.service';
+import { SupportChatService } from '../support-chat/support-chat.service';
 import { SystemDailyCheckGateComponent } from '../system-daily-check/system-daily-check-gate.component';
 import { BackgroundDispatchDockComponent } from '../marketing-campaign-v2/background-dispatch-dock.component';
 
@@ -47,7 +51,8 @@ import { BackgroundDispatchDockComponent } from '../marketing-campaign-v2/backgr
     MatDialogModule,
     DragDropModule,
     SystemDailyCheckGateComponent,
-    BackgroundDispatchDockComponent
+    BackgroundDispatchDockComponent,
+    SupportChatAlertComponent
   ]
 })
 export class LayoutComponent implements OnInit, AfterViewInit, OnDestroy {
@@ -143,6 +148,8 @@ isMoreMenuActive(): boolean {
   puedeVerPlanning = false;
   puedeVerInternalDocuments = false;
   puedeVerOpenings = false;
+  puedeVerSupportChat = false;
+  supportChatPushKey: string | null = null;
 
   usuarioLabel = '';
   reporteBugFueArrastrado = false;
@@ -258,6 +265,8 @@ isMoreMenuActive(): boolean {
     private ticketService: TicketService,
     private refrescoService: RefrescoService,
     private automationControlService: AutomationControlService,
+    private supportChat: SupportChatService,
+    private supportChatPush: SupportChatPushService,
   ) {}
 
 ngOnInit(): void {
@@ -624,6 +633,7 @@ this.habilitarControlEnMenuSiAplica(menuControl);
 this.habilitarSistemasEnMenuSiAplica(menuSistemas);
 this.habilitarContactCenterEnMenuSiAplica(menuContactCenter);
 this.habilitarPurchaseRequisitionsEnMenuSiAplica();
+this.habilitarSupportChatEnMenuSiAplica();
 this.habilitarMaintenancePlannerEnMenu();
 this.habilitarMantenimientoComprasEnMenuSiAplica();
 
@@ -852,6 +862,27 @@ private habilitarPurchaseRequisitionsEnMenuSiAplica(): void {
         // Backend-authoritative: 401/403 no publica Requisiciones.
       },
     });
+}
+
+private habilitarSupportChatEnMenuSiAplica(): void {
+  this.supportChat.getAccess().subscribe({
+    next: (access) => {
+      this.supportChatPushKey = access.push_public_key ?? null;
+      this.puedeVerSupportChat = access.allowed;
+      const nextMenuItems = access.allowed
+        ? withSupportChatMenuItem(this.menuItems)
+        : this.menuItems;
+      if (nextMenuItems === this.menuItems) {
+        return;
+      }
+
+      this.menuItems = nextMenuItems;
+      this.sincronizarMenuConRutaActual();
+    },
+    error: () => {
+      // El backend es la autoridad: sin respuesta válida no se publica el chat.
+    },
+  });
 }
 
 private habilitarMantenimientoComprasEnMenuSiAplica(): void {
@@ -1347,6 +1378,7 @@ private verificarRolUsuario(): void {
   }
 
   cerrarSesion(): void {
+    this.supportChatPush.forget();
     this.authService.logout();
   }
 

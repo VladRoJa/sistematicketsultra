@@ -56,9 +56,11 @@ from app.routes.google_ads_readonly_routes import google_ads_readonly_bp
 from app.routes.google_ads_m6_continuity_routes import google_ads_m6_continuity_bp
 from app.maintenance_planner import maintenance_planner_bp
 from app.control_center import control_center_bp
+from app.routes.support_chat_routes import support_chat_bp
 from app.utils.maintenance_ticket_update_guard import (
     register_maintenance_ticket_update_guard,
 )
+from app.utils.support_chat_ticket_guard import register_support_chat_ticket_guard
 
 
 def create_app():
@@ -85,6 +87,7 @@ def create_app():
     from app.services.funnel_provider_access import register_funnel_provider_guard
     register_funnel_provider_guard(app)
     register_maintenance_ticket_update_guard(app)
+    register_support_chat_ticket_guard(app)
 
     # ──────────────────────────────────────
     # Runtime hooks internos de Warehouse
@@ -181,6 +184,7 @@ def create_app():
         url_prefix="/api/system-daily-checks/bi",
     )
     app.register_blueprint(control_center_bp, url_prefix="/api/control")
+    app.register_blueprint(support_chat_bp, url_prefix="/api/support-chat")
     app.register_blueprint(
         google_ads_oauth_bp,
         url_prefix="/api/integrations/google-ads/oauth",
