@@ -85,7 +85,7 @@ td button{white-space:nowrap}.detail-head{display:flex;justify-content:space-bet
 /* Última ejecución observada por job: no equivale a frescura del dataset. */
 .run-result{display:inline-flex;align-items:center;border:1px solid #cbd5e1;
   border-radius:5px;padding:3px 8px;font-weight:700;color:#475569;background:#f8fafc;
-  white-space:nowrap}
+  max-width:360px;white-space:normal;overflow-wrap:anywhere}
 .run-result-completed{color:#166534;border-color:#86efac;background:#f0fdf4}
 .run-result-error{color:#991b1b;border-color:#fca5a5;background:#fef2f2}
 .run-result-partial{color:#92400e;border-color:#fcd34d;background:#fffbeb}

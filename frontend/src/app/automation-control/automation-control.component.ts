@@ -414,6 +414,7 @@ export class AutomationControlComponent implements OnInit,OnDestroy {
       const suffix=[
         recovered?recovered+' grupos recuperados':'',
         counts?.recipients_recovery_excluded?counts.recipients_recovery_excluded+' excluidos al revalidar':'',
+        counts?.recipients_omitted_authorized?counts.recipients_omitted_authorized+' omitidos por decisión autorizada':'',
         review?review+' grupos por revisar':'',
         pending?pending+' pendientes':'',
         counts?.excluded_branch_recipients?counts.excluded_branch_recipients+' excluidos por cobertura':'',
