@@ -129,14 +129,14 @@ def _plan(campaign_id, *, context, session):
         raise RecoveryBlocked("CHURN_RECOVERY_ORIGINAL_AUDIT_INVALID")
     batches = session.query(Batch).filter(Batch.campaign_v2_id == campaign_id).all()
     jobs = session.query(Job).filter(Job.campaign_v2_id == campaign_id).order_by(Job.id).all()
-    if (len(batches) != 1 or not jobs or
-            not any(j.stop_reason_code == "START_DEADLINE_EXPIRED" for j in jobs)
-            and not any(j.stop_reason_code == "NO_ATTEMPT_VERIFIED" for j in jobs)):
+    if len(batches) != 1 or not jobs:
         raise RecoveryBlocked("CHURN_RECOVERY_NO_EXPIRED_JOB")
     child = batches[0]
+    expired_seen = False
     for job in jobs:
         events = session.query(Event.event_kind, Event.reason_code).filter(Event.job_id == job.id).order_by(Event.event_no).all()
         kinds = [e[0] for e in events]
+        expired_seen |= any(e[1] == "START_DEADLINE_EXPIRED" for e in events)
         if (job.last_accepted_child_id is not None or job.status not in {"REVIEW_REQUIRED", "STOPPED"}
                 or kinds not in (["ENQUEUED", "REVIEW_REQUIRED"], ["ENQUEUED", "STARTED", "REVIEW_REQUIRED"],
                                  ["ENQUEUED", "REVIEW_REQUIRED", "STOPPED"],
@@ -145,6 +145,8 @@ def _plan(campaign_id, *, context, session):
                 and job.stop_reason_code not in {"NO_ATTEMPT_VERIFIED", "UNEXPECTED_WORKER_FAILURE",
                                                 "MONTHLY_EXPIRED_SNAPSHOT_CHANGED"}):
             raise RecoveryBlocked("CHURN_RECOVERY_JOB_HISTORY_UNSAFE")
+    if not expired_seen:
+        raise RecoveryBlocked("CHURN_RECOVERY_NO_EXPIRED_JOB")
     latest = jobs[-1]
     if latest.status == "STOPPED" and latest.stop_reason_code != "NO_ATTEMPT_VERIFIED":
         raise RecoveryBlocked("CHURN_RECOVERY_STOP_UNVERIFIED")
