@@ -184,6 +184,10 @@ class Config:
     # Chat con Sistemas: sucursales del piloto, separadas por coma.
     # Vacío = apagado en todas partes. No activar antes de aplicar la migración.
     SUPPORT_CHAT_BRANCH_IDS = os.getenv("SUPPORT_CHAT_BRANCH_IDS", "").strip()
+    # Llave privada de los avisos al celular (python -m app.utils.web_push).
+    # Vacía = sin avisos. Cambiarla obliga a activar de nuevo cada equipo.
+    SUPPORT_CHAT_PUSH_PRIVATE_KEY = os.getenv("SUPPORT_CHAT_PUSH_PRIVATE_KEY", "").strip()
+    SUPPORT_CHAT_PUSH_CONTACT = "https://suiteultragym.com"
 
     # Base de datos
     SQLALCHEMY_DATABASE_URI = os.getenv("SQLALCHEMY_DATABASE_URI")

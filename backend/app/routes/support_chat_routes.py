@@ -8,6 +8,7 @@ from flask_jwt_extended import get_jwt_identity, jwt_required
 from app.extensions import db
 from app.models.sucursal_model import Sucursal
 from app.models.user_model import UserORM
+from app.services import support_chat_push as push
 from app.services import support_chat_service as service
 from app.utils.scope_utils import normalize_role
 from app.utils.support_chat_access import ROLE_RECEPTION, get_support_chat_access
@@ -57,8 +58,10 @@ def get_access():
         (branch_id,) = access.branch_ids
         branch = db.session.get(Sucursal, branch_id)
         branch_name = branch.sucursal if branch else None
+    push_key = push.get_push_key()
     return jsonify({
         "allowed": True,
+        "push_public_key": push_key.public if push_key else None,
         "side": access.side,
         "branch_name": branch_name,
         "username": user.username,
@@ -70,6 +73,19 @@ def get_access():
 @_with_access
 def get_classifications(_user, _access):
     return jsonify({"classifications": service.list_classifications()}), 200
+
+
+@support_chat_bp.post("/devices")
+@_with_access
+def register_device(user, _access):
+    return jsonify({"delivered": push.register_device(user, _payload())}), 200
+
+
+@support_chat_bp.post("/devices/remove")
+@_with_access
+def remove_device(user, _access):
+    push.remove_device(user, _payload())
+    return "", 204
 
 
 @support_chat_bp.get("/unread")

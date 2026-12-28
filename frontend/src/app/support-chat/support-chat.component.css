@@ -83,6 +83,29 @@ h3 {
   cursor: not-allowed;
 }
 
+.push {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.push .button {
+  width: 100%;
+}
+
+.link {
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ultra-gray-900);
+  font: inherit;
+  font-size: 13px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .field {
   display: flex;
   flex-direction: column;
@@ -108,6 +131,7 @@ textarea {
 }
 
 .button:focus-visible,
+.link:focus-visible,
 .topic:focus-visible,
 .tabs button:focus-visible,
 .messages:focus-visible,

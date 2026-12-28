@@ -8,6 +8,7 @@ import { catchError, exhaustMap, filter, finalize, takeUntil } from 'rxjs/operat
 
 import { AuthActivityService } from '../core/auth/auth-activity.service';
 import { SupportChatAlertsService } from './support-chat-alerts.service';
+import { SupportChatPushService } from './support-chat-push.service';
 import {
   SupportCategory,
   SupportChatAccess,
@@ -87,6 +88,7 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     private readonly chat: SupportChatService,
     private readonly activity: AuthActivityService,
     private readonly alerts: SupportChatAlertsService,
+    readonly push: SupportChatPushService,
     private readonly route: ActivatedRoute,
     private readonly router: Router,
   ) {}
@@ -113,17 +115,6 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     this.messagesPolling?.unsubscribe();
     this.destroyed.next();
     this.destroyed.complete();
-  }
-
-  /** Solo se ofrece donde sirve: computadora, conexión segura y sin responder todavía. */
-  get canEnableDesktopAlerts(): boolean {
-    return window.isSecureContext && 'Notification' in window
-      && Notification.permission === 'default'
-      && !window.matchMedia('(pointer: coarse)').matches;
-  }
-
-  enableDesktopAlerts(): void {
-    void Notification.requestPermission();
   }
 
   get isSupport(): boolean {

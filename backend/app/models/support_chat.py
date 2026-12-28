@@ -63,6 +63,8 @@ class SupportConversationORM(db.Model):
     close_requested_at = db.Column(db.DateTime(timezone=True), nullable=True)
     close_deadline_at = db.Column(db.DateTime(timezone=True), nullable=True)
 
+    # Segundo aviso a Sistemas porque nadie lo tomó; se manda una vez.
+    unattended_alert_at = db.Column(db.DateTime(timezone=True), nullable=True)
     closed_at = db.Column(db.DateTime(timezone=True), nullable=True)
     close_result = db.Column(db.String(12), nullable=True)
     unconfirmed_side = db.Column(db.String(10), nullable=True)
@@ -166,3 +168,24 @@ class SupportReadMarkORM(db.Model):
         primary_key=True, autoincrement=False,
     )
     last_read_message_id = db.Column(db.BigInteger, nullable=False)
+
+
+class SupportPushDeviceORM(db.Model):
+    """Navegador o celular que pidió avisos. El endpoint lo asigna Google, Apple, etc."""
+    __tablename__ = "support_push_devices"
+
+    id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
+    user_id = db.Column(
+        db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False,
+    )
+    endpoint = db.Column(db.Text, nullable=False)
+    p256dh = db.Column(db.String(120), nullable=False)
+    auth = db.Column(db.String(40), nullable=False)
+    # Último mensaje avisado en este equipo; un envío fallido no lo avanza.
+    last_message_id = db.Column(db.BigInteger, nullable=False)
+    created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=_utc_now)
+
+    __table_args__ = (
+        db.UniqueConstraint("endpoint", name="uq_support_push_devices_endpoint"),
+        db.Index("ix_support_push_devices_user_id", "user_id"),
+    )

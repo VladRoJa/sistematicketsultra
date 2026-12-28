@@ -17,6 +17,8 @@ export interface SupportChatAccess {
   branch_name?: string | null;
   username?: string;
   name_required?: boolean;
+  /** null: la suite no tiene avisos fuera de la página. */
+  push_public_key?: string | null;
 }
 
 export interface SupportConversation {
@@ -68,6 +70,13 @@ export interface SupportUnread {
   last_message_id: number;
 }
 
+export interface SupportPushDevice {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  confirm: boolean;
+}
+
 export interface SupportDraft {
   text: string;
   client_id: string;
@@ -99,6 +108,16 @@ export class SupportChatService {
     return this.http
       .get<{ conversations: SupportConversation[] }>(`${this.apiUrl}/conversations`, { params })
       .pipe(map(response => response.conversations));
+  }
+
+  registerDevice(device: SupportPushDevice): Observable<boolean> {
+    return this.http
+      .post<{ delivered: boolean }>(`${this.apiUrl}/devices`, device)
+      .pipe(map(response => response.delivered));
+  }
+
+  removeDevice(endpoint: string): Observable<void> {
+    return this.http.post<void>(`${this.apiUrl}/devices/remove`, { endpoint });
   }
 
   /** Lo más reciente primero. */

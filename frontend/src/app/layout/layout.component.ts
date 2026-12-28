@@ -31,6 +31,7 @@ import { withCampaignV2MenuItem } from '../marketing-campaign-v2/marketing-campa
 import { withPurchaseRequisitionMenuItem } from '../purchase-requisitions/purchase-requisition-menu';
 import { withSupportChatMenuItem } from '../support-chat/support-chat-menu';
 import { SupportChatAlertComponent } from '../support-chat/support-chat-alert.component';
+import { SupportChatPushService } from '../support-chat/support-chat-push.service';
 import { SupportChatService } from '../support-chat/support-chat.service';
 import { SystemDailyCheckGateComponent } from '../system-daily-check/system-daily-check-gate.component';
 import { BackgroundDispatchDockComponent } from '../marketing-campaign-v2/background-dispatch-dock.component';
@@ -148,6 +149,7 @@ isMoreMenuActive(): boolean {
   puedeVerInternalDocuments = false;
   puedeVerOpenings = false;
   puedeVerSupportChat = false;
+  supportChatPushKey: string | null = null;
 
   usuarioLabel = '';
   reporteBugFueArrastrado = false;
@@ -264,6 +266,7 @@ isMoreMenuActive(): boolean {
     private refrescoService: RefrescoService,
     private automationControlService: AutomationControlService,
     private supportChat: SupportChatService,
+    private supportChatPush: SupportChatPushService,
   ) {}
 
 ngOnInit(): void {
@@ -864,6 +867,7 @@ private habilitarPurchaseRequisitionsEnMenuSiAplica(): void {
 private habilitarSupportChatEnMenuSiAplica(): void {
   this.supportChat.getAccess().subscribe({
     next: (access) => {
+      this.supportChatPushKey = access.push_public_key ?? null;
       this.puedeVerSupportChat = access.allowed;
       const nextMenuItems = access.allowed
         ? withSupportChatMenuItem(this.menuItems)
@@ -1374,6 +1378,7 @@ private verificarRolUsuario(): void {
   }
 
   cerrarSesion(): void {
+    this.supportChatPush.forget();
     this.authService.logout();
   }
 

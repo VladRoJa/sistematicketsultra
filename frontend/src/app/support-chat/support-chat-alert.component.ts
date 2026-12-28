@@ -1,6 +1,6 @@
 import { CommonModule } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
-import { Component, NgZone, OnDestroy, OnInit } from '@angular/core';
+import { Component, Input, NgZone, OnDestroy, OnInit } from '@angular/core';
 import { Router } from '@angular/router';
 import { EMPTY, Subject, timer } from 'rxjs';
 import { catchError, exhaustMap, filter, takeUntil } from 'rxjs/operators';
@@ -8,13 +8,14 @@ import { catchError, exhaustMap, filter, takeUntil } from 'rxjs/operators';
 import { AuthActivityService } from '../core/auth/auth-activity.service';
 import { SessionService } from '../core/auth/session.service';
 import { SupportChatAlertsService } from './support-chat-alerts.service';
+import { SupportChatPushService } from './support-chat-push.service';
 import { SUPPORT_CHAT_MENU_ITEM } from './support-chat-menu';
 import { SupportChatService, SupportUnread } from './support-chat.service';
 
 const REFRESH_MS = 15000;
 const ALERTED_STORAGE_PREFIX = 'suite.supportChat.alerted.';
 
-/** Avisa de mensajes nuevos en cualquier pantalla, también con la pestaña en segundo plano. */
+/** Avisa de mensajes nuevos en cualquier pantalla de la suite abierta. */
 @Component({
   selector: 'app-support-chat-alert',
   standalone: true,
@@ -23,6 +24,8 @@ const ALERTED_STORAGE_PREFIX = 'suite.supportChat.alerted.';
   styleUrls: ['./support-chat-alert.component.css'],
 })
 export class SupportChatAlertComponent implements OnInit, OnDestroy {
+  @Input() pushKey: string | null = null;
+
   unread: SupportUnread[] = [];
 
   private dismissedUpTo = 0;
@@ -30,10 +33,16 @@ export class SupportChatAlertComponent implements OnInit, OnDestroy {
   private readonly baseTitle = document.title;
   private readonly destroyed = new Subject<void>();
   private readonly storageKey: string;
+  /** Tocaron un aviso con la suite ya abierta. */
+  private readonly onWorkerMessage = (event: MessageEvent): void => {
+    if (event.data?.type !== 'support-chat-open') return;
+    this.zone.run(() => this.open(event.data.conversationId));
+  };
 
   constructor(
     private readonly chat: SupportChatService,
     private readonly alerts: SupportChatAlertsService,
+    private readonly push: SupportChatPushService,
     private readonly activity: AuthActivityService,
     private readonly router: Router,
     private readonly zone: NgZone,
@@ -43,6 +52,8 @@ export class SupportChatAlertComponent implements OnInit, OnDestroy {
   }
 
   ngOnInit(): void {
+    void this.push.start(this.pushKey);
+    navigator.serviceWorker?.addEventListener('message', this.onWorkerMessage);
     const forbidden = new Subject<void>();
     this.alerts.unread$.pipe(takeUntil(this.destroyed)).subscribe(rows => this.show(rows));
     timer(0, REFRESH_MS)
@@ -64,6 +75,7 @@ export class SupportChatAlertComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    navigator.serviceWorker?.removeEventListener('message', this.onWorkerMessage);
     this.destroyed.next();
     this.destroyed.complete();
     this.alerts.clear();
@@ -89,9 +101,9 @@ export class SupportChatAlertComponent implements OnInit, OnDestroy {
     this.dismissedUpTo = this.newest;
   }
 
-  open(conversationId: number): void {
+  open(conversationId: number | null): void {
     void this.router.navigate([SUPPORT_CHAT_MENU_ITEM.path], {
-      queryParams: { asunto: conversationId },
+      queryParams: conversationId ? { asunto: conversationId } : {},
     });
   }
 
@@ -109,24 +121,6 @@ export class SupportChatAlertComponent implements OnInit, OnDestroy {
     if (this.newest <= Number(localStorage.getItem(this.storageKey) ?? 0)) return;
     localStorage.setItem(this.storageKey, String(this.newest));
     this.playSound();
-    if (!document.hasFocus()) this.notifyDesktop(this.unread[0]);
-  }
-
-  private notifyDesktop(row: SupportUnread): void {
-    if (!('Notification' in window) || Notification.permission !== 'granted') return;
-    try {
-      // Solo el asunto: el contenido no debe quedar a la vista en una pantalla compartida.
-      const notification = new Notification(`${row.branch_name} · Chat con Sistemas`, {
-        body: row.subject, tag: `support-chat-${row.conversation_id}`,
-      });
-      notification.onclick = () => this.zone.run(() => {
-        window.focus();
-        notification.close();
-        this.open(row.conversation_id);
-      });
-    } catch {
-      // Los navegadores de celular no permiten este tipo de aviso.
-    }
   }
 
   private playSound(): void {

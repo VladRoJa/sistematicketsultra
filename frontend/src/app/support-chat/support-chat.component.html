@@ -13,8 +13,25 @@
         <button type="button" class="button button--primary" (click)="openNew()">Nuevo asunto</button>
       </ng-container>
 
-      <button *ngIf="access && canEnableDesktopAlerts" type="button" class="button"
-        (click)="enableDesktopAlerts()">Avisarme aunque esté en otra ventana</button>
+      <div *ngIf="access && push.state !== 'unavailable'" class="push" role="status">
+        <button *ngIf="push.state === 'off'" type="button" class="button" [disabled]="push.busy"
+          (click)="push.enable()">
+          {{ push.isPhone ? 'Avisarme en este celular' : 'Avisarme en esta computadora' }}
+        </button>
+        <ng-container *ngIf="push.state === 'on'">
+          <span class="muted">
+            {{ push.testSent ? 'Listo. Te mandamos un aviso de prueba.' : 'Avisos activados en este equipo.' }}
+          </span>
+          <button type="button" class="link" [disabled]="push.busy" (click)="push.disable()">Desactivar</button>
+        </ng-container>
+        <span *ngIf="push.state === 'blocked'" class="muted">
+          Los avisos están bloqueados. Permite las notificaciones de esta página en tu navegador y recarga.
+        </span>
+        <span *ngIf="push.state === 'ios-install'" class="muted">
+          Para recibir avisos en iPhone: toca Compartir, elige «Agregar a inicio» y abre la suite desde ese ícono.
+        </span>
+        <span *ngIf="push.error" class="error" role="alert">{{ push.error }}</span>
+      </div>
 
       <div class="tabs" role="group" aria-label="Qué asuntos ver">
         <button type="button" [attr.aria-pressed]="filter === 'open'" (click)="setFilter('open')">Abiertos</button>

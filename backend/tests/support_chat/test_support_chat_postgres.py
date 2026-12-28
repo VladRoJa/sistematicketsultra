@@ -32,13 +32,15 @@ from app.models.catalogos import CatalogoClasificacion  # noqa: E402
 from app.models.departamento_model import Departamento  # noqa: E402
 from app.models.sucursal_model import Sucursal  # noqa: E402
 from app.models.support_chat import (  # noqa: E402
-    SupportConversationORM, SupportMessageORM, SupportReadMarkORM,
+    SupportConversationORM, SupportMessageORM, SupportPushDeviceORM, SupportReadMarkORM,
 )
 from app.models.ticket_model import Ticket  # noqa: E402
 from app.models.user_model import UserORM  # noqa: E402
 from app.routes.support_chat_routes import support_chat_bp  # noqa: E402
 from app.routes.ticket_routes import ticket_bp  # noqa: E402
+from app.services import support_chat_push  # noqa: E402
 from app.services.support_chat_service import close_expired_conversations  # noqa: E402
+from app.utils import web_push  # noqa: E402
 from app.utils.support_chat_ticket_guard import (  # noqa: E402
     register_support_chat_ticket_guard,
 )
@@ -48,6 +50,7 @@ MIGRATIONS = (
     "supchat281226_add_support_chat.py",
     "supchatcat2812_add_support_chat_classification.py",
     "supchatread28_add_support_read_marks.py",
+    "supchatpush28_add_support_push_devices.py",
 )
 CENTRO, NORTE, PLAYAS = 1, 2, 3
 SISTEMAS = 7
@@ -84,7 +87,10 @@ def flask_app():
         with db.engine.begin() as connection:
             connection.execute(text("DROP SCHEMA public CASCADE"))
             connection.execute(text("CREATE SCHEMA public"))
-        chat = {"support_messages", "support_conversations", "support_read_marks"}
+        chat = {
+            "support_messages", "support_conversations", "support_read_marks",
+            "support_push_devices",
+        }
         needed = {
             "tickets", "users", "sucursales", "departamentos", "catalogo_clasificacion",
             "usuario_sucursal", "ticket_sucursales_alcance",
@@ -198,11 +204,16 @@ def test_migration_matches_models_and_goes_back():
                 {(tuple(f["constrained_columns"]), f["options"].get("ondelete"))
                  for f in inspector.get_foreign_keys(table)},
             )
-            for table in ("support_conversations", "support_messages", "support_read_marks")
+            for table in (
+                "support_conversations", "support_messages", "support_read_marks",
+                "support_push_devices",
+            )
         }
 
     migrated = shape()
-    tables = [SupportConversationORM.__table__, SupportMessageORM.__table__, SupportReadMarkORM.__table__]
+    tables = [model.__table__ for model in (
+        SupportConversationORM, SupportMessageORM, SupportReadMarkORM, SupportPushDeviceORM,
+    )]
     with db.engine.begin() as connection:
         _run(connection, "downgrade")
         assert not inspect(connection).has_table("support_conversations")
@@ -560,6 +571,145 @@ def test_read_mark_only_advances_and_never_hides_future_messages(call):
     _say(call, 1, cid, "otra cosa")
     assert _unread(call, 5) == [(cid, 1)]
     assert _read(call, 5, cid, "x") == 400
+
+
+PUSH_KEY = "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw"
+DEVICE_KEYS = {
+    "p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+    "auth": "BTBZMqHH6r4Tts7J_aSIgg",
+}
+
+
+@pytest.fixture
+def phones(flask_app, monkeypatch):
+    """Teléfonos simulados: ``inbox`` guarda (equipo, título, texto)."""
+    class Phones:
+        inbox, broken, gone = [], set(), set()
+
+        def take(self):
+            received, self.inbox = self.inbox, []
+            return received
+
+        def tick(self, *, minutes=0):
+            db.session.remove()
+            now = datetime.now(timezone.utc) + timedelta(minutes=minutes, seconds=3)
+            key = support_chat_push.get_push_key()
+            support_chat_push.send_new_message_alerts(key, now=now)
+            support_chat_push.send_unattended_alerts(key, now=now)
+            db.session.remove()
+            return self.take()
+
+    fake = Phones()
+
+    def send(device, payload, **_options):
+        name = device.endpoint.rsplit("/", 1)[1]
+        if name in fake.broken:
+            raise web_push.PushDeliveryError("sin red")
+        if name in fake.gone:
+            raise web_push.DeviceGoneError
+        fake.inbox.append((name, payload["title"], payload["body"]))
+
+    monkeypatch.setattr(web_push, "send", send)
+    monkeypatch.setitem(flask_app.config, "SUPPORT_CHAT_PUSH_PRIVATE_KEY", PUSH_KEY)
+    monkeypatch.setitem(flask_app.config, "SUPPORT_CHAT_PUSH_CONTACT", "https://example.com")
+    return fake
+
+
+def _device(call, user_id, name, **extra):
+    return call(user_id, "POST", "/devices", {
+        "endpoint": f"https://fcm.googleapis.com/fcm/send/{name}", **DEVICE_KEYS, **extra,
+    })
+
+
+def test_push_off_without_key_or_for_unknown_servers(flask_app, call, phones, monkeypatch):
+    assert call(5, "GET", "/access")[1]["push_public_key"]
+    body = {**DEVICE_KEYS, "endpoint": "https://backend:5000/x"}
+    assert call(5, "POST", "/devices", body)[0] == 400
+    assert _device(call, 9, "x")[0] == 403
+    for value in ("", "mal"):
+        monkeypatch.setitem(flask_app.config, "SUPPORT_CHAT_PUSH_PRIVATE_KEY", value)
+        assert call(5, "GET", "/access")[1]["push_public_key"] is None
+        assert _device(call, 5, "x")[0] == 400
+
+
+def test_push_reaches_support_and_then_only_who_attends(call, phones):
+    old = _open(call, text_="Asunto viejo")
+    assert _device(call, 5, "uno", confirm=True)[1] == {"delivered": True}
+    assert phones.take() == [("uno", "Avisos activados", "Aquí te llegarán los mensajes del chat con Sistemas.")]
+    _device(call, 6, "dos")
+    _device(call, 1, "gerente")
+    assert phones.tick() == []
+
+    cid = _open(call, text_="Sin internet")["id"]
+    assert phones.tick() == [
+        ("uno", "Centro · Mensaje nuevo", "Sin internet"),
+        ("dos", "Centro · Mensaje nuevo", "Sin internet"),
+    ]
+    assert phones.tick() == []
+    _say(call, 5, cid, "voy")
+    assert phones.tick() == [("gerente", "Centro · Mensaje nuevo", "Sin internet")]
+    _say(call, 1, cid, "gracias")
+    assert [row[0] for row in phones.tick()] == ["uno"]
+    assert old["id"] != cid
+
+
+def test_push_skips_what_was_already_read(call, phones):
+    _device(call, 5, "uno")
+    cid = _open(call)["id"]
+    _read(call, 5, cid)
+    assert phones.tick() == []
+
+
+def test_failed_push_is_retried_and_dead_phone_is_removed(call, phones):
+    _device(call, 5, "uno")
+    _device(call, 6, "dos")
+    _open(call)
+    phones.broken, phones.gone = {"uno"}, {"dos"}
+    assert phones.tick() == []
+    phones.broken, phones.gone = set(), set()
+    assert [row[0] for row in phones.tick()] == ["uno"]
+    assert SupportPushDeviceORM.query.count() == 1
+
+
+def test_unattended_topic_is_repeated_once_to_all_support(call, phones):
+    _device(call, 5, "uno")
+    _device(call, 6, "dos")
+    _device(call, 1, "gerente")
+    waiting = _open(call, text_="Nadie contesta")
+    taken = _open(call, text_="Ya lo vieron")
+    call(5, "POST", f"/conversations/{taken['id']}/take")
+    # Haberlo leído no es atenderlo.
+    _read(call, 5, waiting["id"])
+    phones.tick()
+    assert phones.tick(minutes=4) == []
+    assert phones.tick(minutes=5) == [
+        ("uno", "Sin atender · Centro", "Nadie contesta"),
+        ("dos", "Sin atender · Centro", "Nadie contesta"),
+    ]
+    assert phones.tick(minutes=6) == []
+
+
+def test_device_follows_the_last_account_and_can_be_removed(flask_app, call, phones):
+    _device(call, 5, "uno")
+    _device(call, 6, "uno")
+    assert [row.user_id for row in SupportPushDeviceORM.query] == [6]
+    db.session.remove()
+    endpoint = {"endpoint": "https://fcm.googleapis.com/fcm/send/uno"}
+    # Otra cuenta no puede apagar un equipo ajeno.
+    call(5, "POST", "/devices/remove", endpoint)
+    _open(call)
+    assert len(phones.tick()) == 1
+    assert call(6, "POST", "/devices/remove", endpoint)[0] == 204
+    _open(call)
+    assert phones.tick() == []
+
+
+def test_push_stops_when_the_account_loses_access(call, phones):
+    _device(call, 5, "uno")
+    db.session.get(UserORM, 5).rol = "LECTOR_GLOBAL"
+    db.session.commit()
+    _open(call)
+    assert phones.tick() == []
 
 
 def test_wrong_branch_list_stops_startup():
