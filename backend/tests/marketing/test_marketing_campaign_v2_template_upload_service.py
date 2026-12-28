@@ -289,3 +289,24 @@ def test_rejects_variable_at_start(session,message,start):
 def test_accepts_literal_opening_punctuation_before_first_field():
     checked=service.validate_template(_request(message="¡Ana, vuelve hoy!",fields=[{"start":1,"end":4}]))
     assert checked["fields"][0]["example"]=="Ana"
+
+
+def test_uncertain_managed_save_is_only_reviewed_and_preserves_initial_evidence(session, monkeypatch):
+    monkeypatch.setattr(service, "resolve_dispatch_channel_binding",
+                        lambda **_: SimpleNamespace(provider_channel_id="channel-1"))
+    upload_id = service.create_upload(_request(
+        branch_ids=[1], catalog={"purpose": "ACTIVE_MEMBERS", "sources": ["first_name"]},
+    ), None, actor_id=47, session=session).id
+    assert service.claim_next_branch(session)[0] == upload_id
+    detail = "No se pudo confirmar el guardado. Se consultará la aprobación sin repetir la carga."
+    service.finish_branch(session, upload_id, 1, service.IN_REVIEW, detail)
+    assert service.claim_next_branch(session) is None
+    assert session.query(MarketingCampaignV2TemplateORM).count() == 0
+    assert service.claim_due_review(session)[0] == upload_id
+    service.finish_review(session, upload_id, 1, service.APPROVED, "Aprobación confirmada")
+    assert session.query(MarketingCampaignV2TemplateORM).one().compatible_channel_ids_json == ["channel-1"]
+    branch = service.upload_history(session=session)[0]["branches"][0]
+    assert branch["status"] == service.APPROVED
+    assert branch["initial_review_detail"] == detail
+    assert service.claim_next_branch(session) is None
+    assert service.claim_due_review(session) is None
