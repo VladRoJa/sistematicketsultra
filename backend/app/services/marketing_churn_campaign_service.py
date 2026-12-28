@@ -24,6 +24,23 @@ JOB_KEY = "reports.churn_mensual_iventas"
 CAMPAIGN_PREFIX = "RECUPERACION CHURN"
 
 
+RECOVERY_AUDIT_ACTION = "CHURN_RECOVERY_RUN"
+
+
+def churn_campaign_name(meta: dict) -> str:
+    base = f"{CAMPAIGN_PREFIX} - {meta.get('business_date')} - {meta.get('isolated_branch_key')} - {meta.get('churn_stage')}"
+    recovery = meta.get("churn_recovery")
+    if recovery is None:
+        return base
+    if (not isinstance(recovery, dict)
+            or type(recovery.get("source_campaign_id")) is not int
+            or recovery["source_campaign_id"] <= 0
+            or type(recovery.get("source_job_id")) is not int
+            or recovery["source_job_id"] <= 0):
+        raise ChurnCampaignConflict("Invalid recovery identity")
+    return f"{base} - RECOVERY {recovery['source_campaign_id']}"
+
+
 class ChurnCampaignConflict(ValueError):
     pass
 
