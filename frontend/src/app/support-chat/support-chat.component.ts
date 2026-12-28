@@ -305,9 +305,9 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     if (!this.selected) return;
     const body = this.resolutionBody();
     if (!body) {
-      this.actionError = this.wasSupport
-        ? 'Elige una categoría y escribe una línea para poder cerrar.'
-        : 'Elige por qué no fue un soporte.';
+      this.actionError = !this.wasSupport ? 'Elige por qué no fue un soporte.'
+        : this.classificationId === null ? 'Falta tocar una categoría de la lista.'
+        : 'Escribe qué era y cómo se resolvió.';
       return;
     }
     const { id, state } = this.selected;

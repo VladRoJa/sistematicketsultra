@@ -69,6 +69,22 @@ button:focus-visible,
   background: var(--ultra-gray-100);
 }
 
+.hint {
+  margin: 0 0 6px;
+  color: var(--ultra-gray-700);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.mark {
+  flex: none;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  border: 2px solid var(--ultra-gray-400);
+  border-radius: 50%;
+}
+
 .more {
   color: var(--ultra-gray-700);
   font-size: 22px;

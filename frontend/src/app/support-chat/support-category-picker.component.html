@@ -12,10 +12,12 @@
       <strong *ngIf="last">{{ name }}</strong>
     </ng-container>
   </nav>
+  <p class="hint">Toca una opción:</p>
   <div #list class="choices" role="group" tabindex="-1"
     [attr.aria-label]="route.length ? 'Opciones de ' + route[route.length - 1] : 'Categorías'">
     <button *ngFor="let choice of choices" type="button" class="choice" (click)="choose(choice)">
       <span>{{ choice.name }}</span>
+      <span *ngIf="choice.id !== null" class="mark" aria-hidden="true"></span>
       <span *ngIf="choice.id === null" class="more" aria-label="ver opciones">›</span>
     </button>
   </div>
