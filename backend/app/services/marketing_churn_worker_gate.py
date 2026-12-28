@@ -18,6 +18,9 @@ from app.services.marketing_churn_eligibility import KPI_POLICY
 from app.services.marketing_churn_template_plan import inspect_template_cohorts
 from app.services.marketing_campaign_v2_dispatch_branch_service import CampaignV2DispatchBranchResolver
 from app.services.marketing_phone import normalize_phone
+from app.services.marketing_churn_campaign_service import churn_campaign_name, RECOVERY_AUDIT_ACTION
+from app.models.marketing_campaign_v2_background_job import MarketingCampaignV2BackgroundJobORM as Job
+from app.models.marketing import MarketingCampaignV2ProviderCampaignORM as Batch
 
 
 def verify_churn_worker_claim(*, campaign: Any, child: Any, actor_id: int,
@@ -33,20 +36,38 @@ def verify_churn_worker_claim(*, campaign: Any, child: Any, actor_id: int,
             or campaign.source != "EXCEL_IMPORT" or campaign.created_by_user_id != actor_id
             or meta.get("business_date") != day.isoformat()
             or branch not in settings.branches
-            or campaign.name != f"RECUPERACION CHURN - {day.isoformat()} - {branch} - {stage}"
+            or campaign.name != churn_campaign_name(meta)
             or child.sucursal_canon != branch or child.campaign_v2_id != campaign.id
             or settings.template_ids.get(stage) != child.template_id
             or meta.get("template_id_at_freeze") != child.template_id):
         raise ChurnOperationalBlocked("CHURN_WORKER_AUTHORIZATION_INVALID")
     run = session.get(Audit, frozen.get("churn_run_id"))
     data = (run.details or {}) if run is not None else {}
-    if (run is None or run.action != "CHURN_WEEKLY_RUN" or run.performed_by_user_id != actor_id
-            or data.get("source") != "reports_scheduler" or data.get("job_key") != meta["automation_job"]
+    recovery = meta.get("churn_recovery")
+    expected_action = RECOVERY_AUDIT_ACTION if recovery else "CHURN_WEEKLY_RUN"
+    expected_source = "churn_recovery" if recovery else "reports_scheduler"
+    if (run is None or run.action != expected_action or run.performed_by_user_id != actor_id
+            or data.get("source") != expected_source or data.get("job_key") != meta["automation_job"]
             or data.get("business_date") != day.isoformat() or data.get("mode") != "SEND"
             or data.get("status") != "STARTED" or data.get("sources") != {
                 k:v for k,v in frozen.items() if k != "churn_run_id"
             }):
         raise ChurnOperationalBlocked("CHURN_RUN_EVIDENCE_INVALID")
+    if recovery:
+        old_job = session.get(Job, recovery["source_job_id"])
+        old_batches = session.query(Batch).filter(
+            Batch.campaign_v2_id == recovery["source_campaign_id"]
+        ).all()
+        if (settings.pilot_limit or recovery["source_campaign_id"] == campaign.id
+                or data.get("recovery") != recovery
+                or data.get("recovered_campaign_id") != campaign.id
+                or old_job is None or old_job.campaign_v2_id != recovery["source_campaign_id"]
+                or old_job.status != "STOPPED" or old_job.stop_reason_code != "NO_ATTEMPT_VERIFIED"
+                or old_job.last_accepted_child_id is not None or len(old_batches) != 1
+                or any(b.status != "READY" or b.submit_started_at is not None
+                       or b.submitted_at is not None or b.provider_campaign_id is not None
+                       for b in old_batches)):
+            raise ChurnOperationalBlocked("CHURN_RECOVERY_EVIDENCE_INVALID")
     if settings.pilot_limit:
         if frozen.get("pilot_limit") != settings.pilot_limit or stage not in {"A1", "B1"}:
             raise ChurnOperationalBlocked("PILOT_AUTHORIZATION_INVALID")
