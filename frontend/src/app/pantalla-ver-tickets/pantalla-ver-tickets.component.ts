@@ -11,6 +11,7 @@ import { RefrescoService } from '../services/refresco.service';
 import * as FiltrosGenericos from './helpers/filtros-genericos';
 import { HttpHeaders } from '@angular/common/http';
 import { ActivatedRoute, Router } from '@angular/router';
+import { SupportChatService } from '../support-chat/support-chat.service';
 import { finalize, Subscription } from 'rxjs';
 
 
@@ -357,6 +358,8 @@ export class PantallaVerTicketsComponent implements OnInit, OnDestroy {
   @ViewChild('triggerFiltroDetalle') triggerFiltroDetalle: any;
   @ViewChild('triggerFiltroInventario') triggerFiltroInventario: any;
   usuarioActual: string = '';
+  /** Tickets que se atienden desde el chat, con su conversación. */
+  private chatPorTicket = new Map<number, number>();
 
   constructor(
     public ticketService: TicketService,
@@ -372,6 +375,7 @@ export class PantallaVerTicketsComponent implements OnInit, OnDestroy {
     private maintenanceCoordinationService: MaintenanceCoordinationService,
     private route: ActivatedRoute,
     private router: Router,
+    private supportChat: SupportChatService,
   ) {}
 ngAfterViewInit(): void {
   const triggers = [
@@ -414,6 +418,7 @@ async ngOnInit() {
   // 👇 NUEVO: setear usuarioActual a partir de this.user
   this.usuarioActual = (this.user?.username || '').trim().toUpperCase();
   this.cargarContextoCoordinacionMantenimiento();
+  this.cargarTicketsDelChat();
 
   if (this.puedeDescargarReporteMantenimiento) {
     this.cargarRegionesReporteMantenimiento();
@@ -2741,7 +2746,26 @@ private esTicketBiVlad(ticket: Ticket): boolean {
     .some(name => String(name || '').trim().toLowerCase() === 'bi vlad');
 }
 
+private cargarTicketsDelChat(): void {
+  this.supportChat.getTicketLinks().subscribe({
+    next: links => {
+      this.chatPorTicket = new Map(links.map(link => [link.ticket_id, link.conversation_id]));
+    },
+    // Sin esta lista los tickets se ven igual; el servidor protege los del chat.
+    error: () => undefined,
+  });
+}
+
+chatDelTicket(ticket: Ticket): number | null {
+  return this.chatPorTicket.get(ticket?.id) ?? null;
+}
+
+abrirChat(conversationId: number): void {
+  void this.router.navigate(['/main/chat-sistemas'], { queryParams: { asunto: conversationId } });
+}
+
 private puedeGestionarOperativamente(ticket: Ticket): boolean {
+  if (this.chatDelTicket(ticket) !== null) return false;
   if (this.getUserMaintenanceRole() === 'COORDINADOR_MANTENIMIENTO'
       && !this.esTicketMantenimiento(ticket)) return false;
   if (!this.esTicketBiVlad(ticket)) return true;
@@ -3130,6 +3154,7 @@ private ticketPerteneceASucursalDelUsuario(ticket: Ticket): boolean {
 }
 
 puedeMostrarBotonesValidarCierre(ticket: Ticket): boolean {
+  if (this.chatDelTicket(ticket) !== null) return false;
   if (!ticket?.id) return false;
 
   const estado = (ticket.estado || '').toString().trim().toLowerCase();

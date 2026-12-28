@@ -75,6 +75,14 @@ def get_classifications(_user, _access):
     return jsonify({"classifications": service.list_classifications()}), 200
 
 
+@support_chat_bp.get("/ticket-links")
+@jwt_required()
+def get_ticket_links():
+    # La pantalla de Tickets la consulta con cualquier usuario: sin chat, lista vacía.
+    access = get_support_chat_access(UserORM.get_by_id(get_jwt_identity()))
+    return jsonify({"links": service.list_ticket_links(access) if access else []}), 200
+
+
 @support_chat_bp.post("/devices")
 @_with_access
 def register_device(user, _access):
@@ -139,6 +147,14 @@ def create_message(user, access, conversation_id):
 @_with_access
 def take(user, access, conversation_id):
     return _conversation_response(service.take_conversation(user, access, conversation_id))
+
+
+@support_chat_bp.post("/conversations/<int:conversation_id>/ticket")
+@_with_access
+def create_ticket(user, access, conversation_id):
+    return _conversation_response(
+        service.create_ticket_now(user, access, conversation_id), 201,
+    )
 
 
 @support_chat_bp.post("/conversations/<int:conversation_id>/video-call")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from enum import Enum
 import logging
 
 from flask import current_app
@@ -13,8 +14,8 @@ from app.models.support_chat import (
     SupportConversationORM,
     SupportMessageORM,
     SupportPushDeviceORM,
+    SupportState,
 )
-from app.models.ticket_model import Ticket
 from app.models.user_model import UserORM
 from app.services.support_chat_service import SupportChatError, list_unread
 from app.utils import web_push
@@ -29,6 +30,17 @@ UNATTENDED_LIMIT = timedelta(hours=1)
 # Un mensaje puede tardar en guardarse después de otro con número mayor.
 SETTLE_TIME = timedelta(seconds=2)
 PUSH_TTL_SECONDS = 4 * 60 * 60
+RETRY_AFTER = timedelta(minutes=1)
+
+# Del proceso que envía: si se reinicia, lo peor es repetir un aviso.
+_retry_at: dict[int, datetime] = {}
+_unattended_sent: dict[int, set[int]] = {}
+
+
+class Delivery(Enum):
+    SENT = "sent"
+    GONE = "gone"
+    LATER = "later"
 
 
 def get_push_key() -> web_push.PushKey | None:
@@ -43,8 +55,10 @@ def get_push_key() -> web_push.PushKey | None:
         return None
 
 
-def _send(device, key, *, title: str, body: str, conversation_id: int | None) -> None:
-    topic = f"chat-{conversation_id}" if conversation_id else "chat-listo"
+def _send(
+    device, key, *, title: str, body: str, conversation_id: int | None, topic: str,
+) -> None:
+    """Dos avisos con el mismo ``topic`` se reemplazan; con otro, se ven por separado."""
     web_push.send(
         device,
         {"title": title, "body": body, "conversation_id": conversation_id, "tag": topic},
@@ -87,6 +101,7 @@ def register_device(user, payload: dict) -> bool:
         _send(
             device, key, title="Avisos activados",
             body="Aquí te llegarán los mensajes del chat con Sistemas.", conversation_id=None,
+            topic="chat-listo",
         )
     except (web_push.DeviceGoneError, web_push.PushDeliveryError) as exc:
         LOGGER.warning("No salió el aviso de prueba del chat: %s", exc or "equipo dado de baja")
@@ -115,21 +130,27 @@ def _devices_with_access():
             yield device, user, access
 
 
-def _deliver(device, key, **notice) -> bool:
+def _deliver(device, key, now: datetime, **notice) -> Delivery:
+    if _retry_at.get(device.id, now) > now:
+        return Delivery.LATER
     try:
         _send(device, key, **notice)
-        return True
+        _retry_at.pop(device.id, None)
+        return Delivery.SENT
     except web_push.DeviceGoneError:
         db.session.delete(device)
         db.session.commit()
+        return Delivery.GONE
     except web_push.PushDeliveryError as exc:
+        _retry_at[device.id] = now + RETRY_AFTER
         LOGGER.warning("Aviso del chat sin entregar, equipo=%s: %s", device.id, exc)
-    return False
+        return Delivery.LATER
 
 
 def send_new_message_alerts(key: web_push.PushKey, *, now: datetime | None = None) -> int:
-    """Avisa lo que cada cuenta no ha leído. Lo que falla se intenta en la siguiente vuelta."""
-    settled = (now or datetime.now(timezone.utc)) - SETTLE_TIME
+    """Avisa lo que cada cuenta no ha leído. Lo que falla se intenta un minuto después."""
+    now = now or datetime.now(timezone.utc)
+    settled = now - SETTLE_TIME
     newest = db.session.query(func.max(SupportMessageORM.id)).filter(
         SupportMessageORM.created_at <= settled,
     ).scalar()
@@ -145,10 +166,10 @@ def send_new_message_alerts(key: web_push.PushKey, *, now: datetime | None = Non
         ]
         for row in reversed(rows):
             title = "Mensaje nuevo" if row["count"] == 1 else f"{row['count']} mensajes sin leer"
-            if not _deliver(
-                device, key, title=f"{row['branch_name']} · {title}", body=row["subject"],
-                conversation_id=row["conversation_id"],
-            ):
+            if _deliver(
+                device, key, now, title=f"{row['branch_name']} · {title}", body=row["subject"],
+                conversation_id=row["conversation_id"], topic=f"chat-{row['conversation_id']}",
+            ) is not Delivery.SENT:
                 break
             device.last_message_id = row["last_message_id"]
             db.session.commit()
@@ -160,31 +181,42 @@ def send_new_message_alerts(key: web_push.PushKey, *, now: datetime | None = Non
 
 
 def send_unattended_alerts(key: web_push.PushKey, *, now: datetime | None = None) -> int:
-    """Segundo aviso a todo Sistemas, una sola vez, si nadie ha tomado el asunto."""
+    """Segundo aviso a todo Sistemas si nadie ha tomado el asunto: uno por equipo."""
     now = now or datetime.now(timezone.utc)
     rows = (
         SupportConversationORM.query
-        .join(Ticket, Ticket.id == SupportConversationORM.ticket_id)
         .filter(
             SupportConversationORM.sucursal_id.in_(enabled_branch_ids()),
             SupportConversationORM.unattended_alert_at.is_(None),
             SupportConversationORM.created_at <= now - UNATTENDED_AFTER,
             SupportConversationORM.created_at > now - UNATTENDED_LIMIT,
-            Ticket.estado == "abierto",
-            func.coalesce(Ticket.asignado_a, "") == "",
+            SupportConversationORM.state == SupportState.NEW,
+            SupportConversationORM.assigned_user_id.is_(None),
         )
         .order_by(SupportConversationORM.id)
         .all()
     )
+    sent = 0
     for conversation in rows:
         notice = {
             "title": f"Sin atender · {conversation.sucursal.sucursal}",
             "body": conversation.subject, "conversation_id": conversation.id,
+            "topic": f"chat-{conversation.id}-espera",
         }
-        # Se marca antes: repetirlo cada vuelta sería peor que perder uno.
-        conversation.unattended_alert_at = now
-        db.session.commit()
+        done = _unattended_sent.setdefault(conversation.id, set())
+        complete = True
         for device, _user, access in list(_devices_with_access()):
-            if access.is_support:
-                _deliver(device, key, **notice)
-    return len(rows)
+            device_id = device.id
+            if not access.is_support or device_id in done:
+                continue
+            result = _deliver(device, key, now, **notice)
+            if result is Delivery.LATER:
+                complete = False
+                continue
+            done.add(device_id)
+            sent += result is Delivery.SENT
+        if complete:
+            conversation.unattended_alert_at = now
+            db.session.commit()
+            _unattended_sent.pop(conversation.id, None)
+    return sent

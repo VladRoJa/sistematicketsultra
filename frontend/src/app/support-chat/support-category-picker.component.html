@@ -1,0 +1,22 @@
+<div *ngIf="selected as category; else levels" class="selected">
+  <span>{{ category.label }}</span>
+  <button type="button" class="link" (click)="change()">Cambiar</button>
+</div>
+
+<ng-template #levels>
+  <nav *ngIf="route.length" class="route" aria-label="Niveles elegidos">
+    <button type="button" class="link" (click)="back(0)">Todas</button>
+    <ng-container *ngFor="let name of route; let level = index; let last = last">
+      <span aria-hidden="true">/</span>
+      <button *ngIf="!last" type="button" class="link" (click)="back(level + 1)">{{ name }}</button>
+      <strong *ngIf="last">{{ name }}</strong>
+    </ng-container>
+  </nav>
+  <div #list class="choices" role="group" tabindex="-1"
+    [attr.aria-label]="route.length ? 'Opciones de ' + route[route.length - 1] : 'Categorías'">
+    <button *ngFor="let choice of choices" type="button" class="choice" (click)="choose(choice)">
+      <span>{{ choice.name }}</span>
+      <span *ngIf="choice.id === null" class="more" aria-label="ver opciones">›</span>
+    </button>
+  </div>
+</ng-template>
