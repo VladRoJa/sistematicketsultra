@@ -120,3 +120,61 @@ def test_pilot_import_only_explicit_non_monday_first_stage():
     assert build_churn_import(**args, pilot=True)[1]["1001"][1] == "6861000001"
     with pytest.raises(ChurnCampaignConflict):
         build_churn_import(**{**args, "stage":"A2"}, pilot=True)
+
+
+def test_recovery_selection_excludes_reactivated_and_preserves_stage():
+    from app.services.marketing_churn_recovery import _selection_reason
+    from app.services.marketing_churn_sequence import CADENCE_LAST_MONDAY
+    row = NS(status="LINKED", business_date=DAY, member_id="1001",
+             episode_id=1, segment="A", branch_key="A", stage=1)
+    args = dict(contact=row, recipient=NS(phone_mx10="6861000001"),
+                candidate=entry().candidate, episode=episode(),
+                pause=NS(member_ids=frozenset()), prior=[], day=DAY,
+                settings=NS(cadence=CADENCE_LAST_MONDAY))
+    assert _selection_reason(**args) == "ELIGIBLE"
+    assert _selection_reason(**{**args, "candidate": None}) == "NO_LONGER_ELIGIBLE"
+    assert _selection_reason(**{**args, "pause": NS(member_ids=frozenset({"1001"}))}) == "PAUSE_EXCLUDED"
+    assert _selection_reason(**{**args, "candidate": entry(segment="B").candidate}) == "COHORT_CHANGED"
+
+
+def test_recovery_transfers_single_reservation_and_audits_original_link():
+    from app.services.marketing_churn_recovery import _transfer_reservations, RecoveryBlocked
+    c = NS(id=3, member_id="1001", campaign_id=101, recipient_id=201, status="LINKED")
+    excluded = NS(id=4, member_id="1002", campaign_id=101, recipient_id=202, status="LINKED")
+    row = NS(id=301, member_id="1001", phone_mx10="6861000001")
+    recovered = NS(id=102, recipients=[row])
+    args = dict(selected=[(c, entry())], excluded=[(excluded, "NO_LONGER_ELIGIBLE")],
+                expected_rows={"1001": (entry(), "6861000001")}, recovered=recovered)
+    row.phone_mx10 = "6861000002"
+    with pytest.raises(RecoveryBlocked):
+        _transfer_reservations(**args)
+    assert c.campaign_id == 101 and excluded.status == "LINKED"
+    row.phone_mx10 = "6861000001"
+    assert _transfer_reservations(**args) == [
+        {"contact_id": 3, "original_recipient_id": 201, "recovered_recipient_id": 301}]
+    assert (c.campaign_id, c.recipient_id, c.status) == (102, 301, "LINKED")
+    assert row.socios_vencidos_cartera_id == 1
+    assert excluded.status == "NOT_SENT" and excluded.recipient_id == 202
+
+
+def test_recovered_campaign_acceptance_requires_derived_identity():
+    from app.services.marketing_churn_campaign_service import churn_campaign_name
+    args = evidence()
+    meta = args["campaign"].audience_definition_json["source_metadata"]
+    meta["churn_recovery"] = {"source_campaign_id": 99, "source_job_id": 56}
+    assert classify_cohort_evidence(**args) == "REVIEW_REQUIRED"
+    args["campaign"].name = churn_campaign_name(meta)
+    assert classify_cohort_evidence(**args) == "SUBMITTED"
+    meta["churn_recovery"]["source_job_id"] = "invalid"
+    assert classify_cohort_evidence(**args) == "REVIEW_REQUIRED"
+
+
+def test_worker_preserves_only_known_churn_block_reason():
+    from app.services.marketing_campaign_v2_background_worker_service import _governed_reason
+    from app.services.marketing_campaign_v2_governed_dispatch_service import GovernedDispatchConflict
+    from app.services.marketing_churn_operational_gates import ChurnOperationalBlocked
+    exc = GovernedDispatchConflict("generic")
+    exc.__cause__ = ChurnOperationalBlocked("MONTHLY_EXPIRED_SNAPSHOT_CHANGED")
+    assert _governed_reason(exc) == "MONTHLY_EXPIRED_SNAPSHOT_CHANGED"
+    exc.__cause__ = ChurnOperationalBlocked("untrusted arbitrary text")
+    assert _governed_reason(exc) == "GOVERNED_DISPATCH_CONFLICT"
