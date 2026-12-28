@@ -44,9 +44,25 @@ export type ObservationState = 'completed' | 'replaced' | 'running' | 'partial' 
 export function classifyObservationRuns(runs: readonly { status_raw: string }[]): ObservationState {
   const status = (runs[0]?.status_raw ?? '').trim().toLowerCase();
   if (status === 'running') { return 'running'; }
-  if (status === 'partial') { return 'partial'; }
-  if (['failed', 'error', 'timed_out'].includes(status)) { return 'error'; }
+  if (['partial', 'partial_failed', 'completed_with_errors'].includes(status)) { return 'partial'; }
+  if (['failed', 'error', 'failure', 'timed_out'].includes(status)) { return 'error'; }
   if (['completed', 'success', 'succeeded'].includes(status)) { return 'completed'; }
   if (status === 'replaced') { return 'replaced'; }
   return 'unknown';
+}
+
+
+/** Job history is not operational health. Use the same verified snapshot as the floating alert. */
+export function hasRunFailure(status: string): boolean {
+  return ['FAILED','ERROR','FAILURE','TIMED_OUT','PARTIAL','PARTIAL_FAILED','COMPLETED_WITH_ERRORS']
+    .includes(status.trim().toUpperCase());
+}
+export function isHistoricalRunFailure(jobKey: string, run: {
+  status_raw: string; finished_at_utc?: string|null; observed_at_utc?: string|null; started_at_utc?: string|null;
+}, summary: {checked_at_utc: string; issues: readonly {key: string}[]}|null): boolean {
+  if (!hasRunFailure(run.status_raw)) return false;
+  if (jobKey === 'gasca.sms_dispatch') return true;
+  const observed = run.finished_at_utc || run.observed_at_utc || run.started_at_utc;
+  return !!observed && !!summary && Date.parse(observed) <= Date.parse(summary.checked_at_utc) &&
+    !summary.issues.some(issue => issue.key === 'job:' + jobKey);
 }

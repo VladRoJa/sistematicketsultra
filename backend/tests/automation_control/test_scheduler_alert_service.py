@@ -149,3 +149,18 @@ def test_alert_endpoint_is_get_only_with_jwt_and_admicorp_permissions():
         assert response.status_code == 200
         assert response.get_json()["issue_count"] == 0
         assert client.post(url, headers=headers).status_code == 405
+
+
+def test_reconciled_churn_no_longer_alerts_but_unresolved_churn_does():
+    key = "reports.churn_mensual_iventas"
+    with patch.object(alerts, "has_completion_marker_source", return_value=False):
+        # This domain exposes actual reconciled runs, not completion-only markers.
+        for status, expected in [("COMPLETED", 0), ("PARTIAL", 1)]:
+            with (
+                patch.object(alerts, "read_worker_health", return_value={"workers": [_worker()]}),
+                patch.object(alerts, "read_pulse_health", return_value={"state": "HEALTHY"}),
+                patch.object(alerts, "get_job_catalog", return_value=[SimpleNamespace(key=key, label=key)]),
+                patch.object(alerts, "has_run_source", return_value=True),
+                patch.object(alerts, "list_job_runs", return_value={"rows": [_run(status)]}),
+            ):
+                assert alerts.read_scheduler_alert_summary(NOW)["issue_count"] == expected

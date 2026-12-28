@@ -178,3 +178,113 @@ def test_worker_preserves_only_known_churn_block_reason():
     assert _governed_reason(exc) == "MONTHLY_EXPIRED_SNAPSHOT_CHANGED"
     exc.__cause__ = ChurnOperationalBlocked("untrusted arbitrary text")
     assert _governed_reason(exc) == "GOVERNED_DISPATCH_CONFLICT"
+
+
+def _observation_recovery_fixture():
+    from app.services.automation_control.churn_observation_service import JOB_KEY
+    identity = {"source_campaign_id": 101, "source_job_id": 81}
+    meta = {"automation_job": JOB_KEY, "business_date": "2026-11-30",
+            "isolated_branch_key": "A", "churn_stage": "A1"}
+    original = NS(id=101, audience_definition_json={"source_metadata": meta})
+    replacement = NS(id=102, audience_definition_json={"source_metadata": {
+        **meta, "churn_recovery": identity, "churn_sources": {"churn_run_id": 501}}})
+    audit = NS(id=501, details={"recovery": identity, "status": "STARTED",
+        "recovered_campaign_id": 102,
+        "transferred": [{"contact_id": 1, "original_recipient_id": 201, "recovered_recipient_id": 301}],
+        "excluded": [{"contact_id": 2, "recipient_id": 202, "reason": "NO_LONGER_ELIGIBLE"}]})
+    return dict(original=original, recovered=replacement, audit=audit,
+        jobs={101: [NS(id=81, status="STOPPED", stop_reason_code="NO_ATTEMPT_VERIFIED",
+                       last_accepted_child_id=None)]},
+        batches={101: [NS(status="READY", submit_started_at=None, submitted_at=None,
+                         provider_campaign_id=None, submitted_by_user_id=None,
+                         error_code=None, support_ref=None, provider_response_json=None,
+                         retry_history_json=None, retry_attempt_count=0, recipient_count=2)]},
+        contacts={101: [NS(id=2, member_id="1002", status="NOT_SENT", recipient_id=202)],
+                  102: [NS(id=1, member_id="1001", status="SUBMITTED", recipient_id=301)]},
+        recipients={101: [NS(id=201, member_id="1001"), NS(id=202, member_id="1002")],
+                    102: [NS(id=301, member_id="1001")]})
+
+
+def test_observation_recognizes_exact_recovery_and_exclusions():
+    from app.services.automation_control.churn_observation_service import _linked_recovery
+    data = _observation_recovery_fixture()
+    assert _linked_recovery(**data) == ("REPLACED", data["contacts"][102], 1)
+
+
+def test_observation_recovery_rejects_incomplete_transfer_or_original_attempt():
+    from app.services.automation_control.churn_observation_service import _linked_recovery
+    data = _observation_recovery_fixture()
+    data["audit"].details["excluded"] = []
+    assert _linked_recovery(**data) is None
+    data = _observation_recovery_fixture()
+    data["batches"][101][0].submit_started_at = datetime.now(timezone.utc)
+    assert _linked_recovery(**data) is None
+    data = _observation_recovery_fixture()
+    data["recovered"].audience_definition_json["source_metadata"]["churn_sources"]["churn_run_id"] = 999
+    assert _linked_recovery(**data) is None
+    data = _observation_recovery_fixture()
+    data["contacts"][102][0].member_id = "different"
+    assert _linked_recovery(**data) is None
+
+
+def test_observation_recognizes_governed_no_eligible_recovery():
+    from app.services.automation_control.churn_observation_service import _linked_recovery
+    data = _observation_recovery_fixture()
+    data["recovered"] = None
+    data["audit"].details.update(status="NO_ELIGIBLE", recovered_campaign_id=None, transferred=[])
+    data["audit"].details["excluded"].append({"contact_id": 1, "recipient_id": 201,
+                                               "reason": "NO_LONGER_ELIGIBLE"})
+    data["contacts"][101].append(NS(id=1, member_id="1001", status="NOT_SENT", recipient_id=201))
+    assert _linked_recovery(**data) == ("EXCLUDED", [], 2)
+
+
+@pytest.mark.parametrize("replacement_evidence,job_status,expected", [
+    ("SUBMITTED", "COMPLETED", "COMPLETED"),
+    ("LINKED", "QUEUED", "RUNNING"),
+    ("NOT_SENT", "REVIEW_REQUIRED", "PARTIAL"),
+    ("REVIEW_REQUIRED", "COMPLETED", "PARTIAL"),
+])
+def test_observation_counts_only_replacement_provider_evidence(monkeypatch, replacement_evidence, job_status, expected):
+    from app.services.automation_control import churn_observation_service as obs
+    from app.services import marketing_churn_contact_evidence as evidence
+    data = _observation_recovery_fixture()
+    original, recovered, audit = data["original"], data["recovered"], data["audit"]
+    audit.details["business_date"] = "2026-11-30"
+    start = NS(id=500, details={"business_date": "2026-11-30", "mode": "SEND"},
+               created_at=datetime.now(timezone.utc))
+    final = NS(details={"status": "QUEUE_PHASE_FINISHED", "counts": {"cohorts": 1}},
+               created_at=start.created_at)
+    data["batches"][102] = [NS(campaign_v2_id=102, submitted_at=start.created_at)]
+    data["jobs"][102] = [NS(id=82, campaign_v2_id=102, status=job_status)]
+    for cid, rows in data["batches"].items():
+        for row in rows:
+            row.campaign_v2_id = cid
+    for cid, rows in data["jobs"].items():
+        for row in rows:
+            row.campaign_v2_id = cid
+    for mapping in (data["contacts"], data["recipients"]):
+        for cid, rows in mapping.items():
+            for row in rows:
+                row.campaign_id = cid
+
+    class Query:
+        def __init__(self, rows): self.rows = rows
+        def filter(self, *args): return self
+        def order_by(self, *args): return self
+        def all(self): return self.rows
+        def first(self): return next(iter(self.rows), None)
+
+    responses = iter([[final], [original], [audit], [recovered],
+                      sum(data["contacts"].values(), []), sum(data["recipients"].values(), []),
+                      sum(data["batches"].values(), []), sum(data["jobs"].values(), []), []])
+    session = NS(query=lambda *args: Query(next(responses)))
+    def classify(**kwargs):
+        assert kwargs["campaign"].id == 102
+        return replacement_evidence
+    monkeypatch.setattr(evidence, "classify_cohort_evidence", classify)
+    result = obs._read_start(start, session)
+    assert result["status_raw"] == expected
+    assert result["counts"]["cohorts_frozen"] == 1
+    assert result["counts"]["recipients_recovery_excluded"] == 1
+    assert result["counts"].get("recipients_submitted", 0) == (1 if expected == "COMPLETED" else 0)
+    assert result["counts"].get("cohorts_recovered", 0) == (1 if expected == "COMPLETED" else 0)

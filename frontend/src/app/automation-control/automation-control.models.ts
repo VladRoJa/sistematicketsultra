@@ -20,6 +20,9 @@ export interface Run {
     branches_skipped?:number; branches_review?:number;
     branches_missing?:number; recipients_submitted?:number;
     members_paid_active_after_acceptance?:number;
+    cohorts_recovered?:number; recipients_recovered?:number; recipients_recovery_excluded?:number;
+    excluded_branch_recipients?:number;
+    cohorts_review?:number; cohorts_blocked?:number; cohorts_not_sent?:number; cohorts_pending?:number;
     groups_expected?:number; groups_submitted?:number; groups_pending?:number;
     groups_review?:number; groups_not_sent?:number; recipients_prepared?:number;
     potential_recipients?:number; recipients_held?:number; recipients_omitted?:number;

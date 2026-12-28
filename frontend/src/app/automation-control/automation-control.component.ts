@@ -9,8 +9,8 @@ import { catchError, forkJoin, from, map, mergeMap, of, Subject, takeUntil } fro
 import { AutomationControlService } from './automation-control.service';
 import { DataFreshnessService, DatasetFreshness, FreshnessDatasetKey } from '../shared/data-freshness-indicator/data-freshness.service';
 import { DataFreshnessIndicatorComponent } from '../shared/data-freshness-indicator/data-freshness-indicator.component';
-import { classifyObservationRuns, classifyReferenceHour, currentTijuanaClock, ObservationState, ReferenceState } from './automation-control-timeline-display';
-import { Job, Run, Summary, Dataset, TimelineWorker, TimelineJob, TimelineObservation, WorkerHealth, WorkerLiveness, EffectiveJobSchedule, GascaSmsQueueTelemetry, GascaSmsPulseTelemetry, GascaSmsPulseState } from './automation-control.models';
+import { classifyObservationRuns, hasRunFailure, isHistoricalRunFailure, classifyReferenceHour, currentTijuanaClock, ObservationState, ReferenceState } from './automation-control-timeline-display';
+import { Job, Run, Summary, Dataset, TimelineWorker, TimelineJob, TimelineObservation, WorkerHealth, WorkerLiveness, EffectiveJobSchedule, GascaSmsQueueTelemetry, GascaSmsPulseTelemetry, GascaSmsPulseState, SchedulerAlertSummary } from './automation-control.models';
 
 @Component({ selector:'app-automation-control',standalone:true,imports:[CommonModule,FormsModule,MatDialogModule,MatIconModule,DataFreshnessIndicatorComponent],
   templateUrl:'./automation-control.component.html',styleUrls:['./automation-control.component.css'] })
@@ -25,6 +25,7 @@ export class AutomationControlComponent implements OnInit,OnDestroy {
   smsQueueUnavailable=false;
   smsPulse:GascaSmsPulseTelemetry|null=null;
   smsPulseUnavailable=false;
+  alertSummary:SchedulerAlertSummary|null=null;
   effectiveSchedules:EffectiveJobSchedule[]=[];
   configUnavailable=false;
   healthUnavailable=false;
@@ -132,7 +133,15 @@ export class AutomationControlComponent implements OnInit,OnDestroy {
     const c=run.counts;
     if(run.evidence_type==='RETENTION_PREVIEW_ONLY')return 'PREVIEW: '+(c?.capacity_reviewed_recipients??0)+' prevalidados; sin envios';
     if(run.evidence_type==='RETENTION_BLOCKED_ATTEMPT')return 'Bloqueado: '+(run.retention?.reason_code??'Revisar');
-    return (c?.groups_submitted??0)+'/'+(c?.groups_expected??0)+' grupos aceptados; '+(c?.recipients_submitted??0)+' socios';
+    const base=(c?.groups_submitted??0)+'/'+(c?.groups_expected??0)+' grupos aceptados; '+(c?.recipients_submitted??0)+' socios';
+    if(run.status_raw!=='PARTIAL')return base;
+    const detail=[
+      c?.groups_review?(c.groups_review+' grupos por revisar'):'',
+      c?.groups_not_sent?(c.groups_not_sent+' grupos no enviados'):'',
+      c?.branches_omitted?(c.branches_omitted+' sucursales omitidas'):'',
+      c?.recipients_held?(c.recipients_held+' socios retenidos'):'',
+    ].filter(Boolean).join(' · ');
+    return base+' · '+(detail||'Parcial');
   }
   effectiveDetail(jobKey:string):string {
     const entry=this.effectiveJob(jobKey);
@@ -215,6 +224,7 @@ export class AutomationControlComponent implements OnInit,OnDestroy {
     this.loadTimeline();
     this.sequence++;this.latestRunSequence++;this.loading=true;this.error='';
     forkJoin({summary:this.api.summary(),jobs:this.api.jobs(),datasets:this.api.datasets(),
+      alerts:this.api.alertSummary().pipe(catchError(() => of(null))),
       health:this.api.workerHealth().pipe(catchError(() => of(null))),
       sms:this.api.smsQueue().pipe(catchError(() => of(null))),
       pulse:this.api.smsPulse().pipe(catchError(() => of(null))),
@@ -222,8 +232,9 @@ export class AutomationControlComponent implements OnInit,OnDestroy {
       funnel:this.freshnessApi.get('marketing.sales_funnel','GLOBAL').pipe(catchError(() => of(null))),
       track:this.freshnessApi.get('track.daily','GLOBAL').pipe(catchError(() => of(null)))})
       .pipe(takeUntil(this.destroyed$)).subscribe({
-        next:({summary,jobs,datasets,health,schedules,funnel,track,sms,pulse})=>{
+        next:({summary,jobs,datasets,health,schedules,funnel,track,sms,pulse,alerts})=>{
           this.summary=summary;this.jobs=jobs.jobs;this.datasets=datasets.datasets;this.loading=false;
+          this.alertSummary=alerts;
           this.smsQueue=sms;this.smsQueueUnavailable=!sms;
           this.smsPulse=pulse;this.smsPulseUnavailable=!pulse;
           this.loadLatestRuns(this.jobs);
@@ -237,7 +248,7 @@ export class AutomationControlComponent implements OnInit,OnDestroy {
           const selected=this.jobs.find(j=>j.key===this.selected?.key);
           if(selected){this.select(selected);} else{this.close();}
         },
-        error:()=>{this.loading=false;this.summary=null;this.jobs=[];this.datasets=[];this.smsQueue=null;this.smsPulse=null;this.close();
+        error:()=>{this.loading=false;this.summary=null;this.jobs=[];this.datasets=[];this.smsQueue=null;this.smsPulse=null;this.alertSummary=null;this.close();
           this.error='No se pudo cargar Control de Automatizaciones.';}
       });
   }
@@ -367,6 +378,7 @@ export class AutomationControlComponent implements OnInit,OnDestroy {
   }
   latestRunState(job:Job):ObservationState {
     const run=this.latestRun(job);
+    if(this.latestRunIsHistorical(job))return 'replaced';
     if(job.key==='gasca.sms_dispatch'&&run){
       const status=run.status_raw.toLowerCase();
       if(status==='sent')return 'completed';
@@ -386,16 +398,28 @@ export class AutomationControlComponent implements OnInit,OnDestroy {
       if(status==='sent')return 'SMS enviado';
       if(status==='pending')return 'En cola';
       if(['gasca_searching','ready_to_send','sms_sending'].includes(status))return 'Procesando';
-      if(status==='failed')return 'Falló';
+      if(status==='failed')return 'Última solicitud fallida';
       return 'No enviado (regla Gasca)';
     }
     // El audit de reportes solo acredita finalizaciones, no captura fallos.
     if(job.run_history_coverage==='COMPLETION_MARKERS_ONLY')return 'Finalización observada';
-    if(this.isRetention(job))return this.retentionRunLabel(run);
+    const historical=this.latestRunIsHistorical(job)?'Histórico · ':'';
+    if(this.isRetention(job))return historical+this.retentionRunLabel(run);
     if(job.key==='reports.churn_mensual_iventas'){
-      if(run.evidence_type==='CHURN_PREVIEW_ONLY')return 'Simulacion ? sin envios';
+      if(run.evidence_type==='CHURN_PREVIEW_ONLY')return historical+'Simulación · sin envíos';
       const counts=run.counts;
-      return (counts?.recipients_submitted??0)+' aceptados ? '+(counts?.members_paid_active_after_acceptance??0)+' activos observados';
+      const recovered=counts?.cohorts_recovered??0;
+      const review=(counts?.cohorts_review??0)+(counts?.cohorts_blocked??0)+(counts?.cohorts_not_sent??0);
+      const pending=counts?.cohorts_pending??0;
+      const suffix=[
+        recovered?recovered+' grupos recuperados':'',
+        counts?.recipients_recovery_excluded?counts.recipients_recovery_excluded+' excluidos al revalidar':'',
+        review?review+' grupos por revisar':'',
+        pending?pending+' pendientes':'',
+        counts?.excluded_branch_recipients?counts.excluded_branch_recipients+' excluidos por cobertura':'',
+      ].filter(Boolean).map(detail=>' · '+detail).join('');
+      const prefix=historical+(run.status_raw==='COMPLETED'&&recovered?'Recuperado · ':run.status_raw==='PARTIAL'?'Parcial · ':'');
+      return prefix+(counts?.recipients_submitted??0)+' aceptados · '+(counts?.members_paid_active_after_acceptance??0)+' activos observados'+suffix;
     }
     if(job.key==='reports.cobranza_iventas_multibranch'){
       const counts=run.counts;
@@ -403,7 +427,7 @@ export class AutomationControlComponent implements OnInit,OnDestroy {
       const total=counts?.branches_expected??counts?.branches_observed??0;
       if(this.latestRunState(job)==='completed')return accepted+'/'+total+' aceptadas';
       if(this.latestRunState(job)==='running')return 'En proceso · '+accepted+'/'+total;
-      return 'Revisar · '+accepted+'/'+total;
+      return historical+'Revisar · '+accepted+'/'+total;
     }
     if (job.key === 'reports.iventas_activity' && run.status_raw === 'COMPLETED') {
       return run.evidence_type === 'IVENTAS_EMAIL_SENT' ? 'Aceptado por SMTP' : 'Reporte generado';
@@ -412,7 +436,7 @@ export class AutomationControlComponent implements OnInit,OnDestroy {
       completed:'OK',replaced:'Sustituida',running:'Ejecutando',
       partial:'Parcial',error:'FALLÓ',unknown:'No verificable',
     };
-    return labels[this.latestRunState(job)];
+    return historical?historical+run.status_raw:labels[this.latestRunState(job)];
   }
   isCobranzaMultibranch(job:Job|null):boolean {
     return job?.key==='reports.cobranza_iventas_multibranch';
@@ -426,11 +450,17 @@ export class AutomationControlComponent implements OnInit,OnDestroy {
     };
     return labels[status]??'No verificable';
   }
-  latestRunIsFailure(job:Job):boolean {
+  private latestRunHasFailure(job:Job):boolean {
     const run=this.latestRun(job);
     return job.run_history_coverage==='DOMAIN_RUNS' &&
-      !!run && ['FAILED','ERROR','TIMED_OUT','PARTIAL'].includes(
-        run.status_raw.trim().toUpperCase());
+      !!run && hasRunFailure(run.status_raw);
+  }
+  latestRunIsHistorical(job:Job):boolean {
+    const run=this.latestRun(job);
+    return this.latestRunHasFailure(job)&&!!run&&isHistoricalRunFailure(job.key,run,this.alertSummary);
+  }
+  latestRunIsFailure(job:Job):boolean {
+    return this.latestRunHasFailure(job)&&!this.latestRunIsHistorical(job);
   }
   openLatestFailure(job:Job):void {
     const run=this.latestRun(job);

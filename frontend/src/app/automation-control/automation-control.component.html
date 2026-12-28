@@ -110,13 +110,16 @@
           </td>
           <td class="auto-actions">
             <button type="button" (click)="select(job)">Historial</button>
-            <button type="button" (click)="openLastError(job)"
-              title="Busca la última falla atribuible. No garantiza log disponible.">Ver último error</button>
+            <button type="button" *ngIf="latestRunIsFailure(job)" (click)="openLastError(job)"
+              title="Consulta la última falla atribuible.">Ver último error</button>
           </td>
         </tr><tr *ngIf="!visibleJobs.length"><td colspan="5">Sin resultados.</td></tr></tbody>
       </table></div></section>
       <section class="panel" *ngIf="selected"><div class="detail-head"><h2>{{selected.label}}</h2>
-        <button type="button" (click)="close()">Cerrar</button></div>
+        <div class="auto-actions">
+          <button type="button" (click)="openLastError(selected)">Último fallo registrado</button>
+          <button type="button" (click)="close()">Cerrar</button>
+        </div></div>
         <p>{{selected.key}} · {{selected.priority_policy}}</p>
         <p *ngIf="loadingRuns" role="status">Cargando ejecuciones…</p>
         <p *ngIf="runsError" role="alert" class="alert">{{runsError}}</p>
