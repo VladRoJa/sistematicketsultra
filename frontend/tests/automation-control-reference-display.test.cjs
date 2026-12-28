@@ -66,3 +66,19 @@ assert.match(indicatorTs, /this\.state \? 'Sin certificar' : 'Sin verificar'/);
 assert.match(automationTs, /funnel:this\.freshnessApi\.get\('marketing\.sales_funnel','GLOBAL'\)/);
 assert.match(automationTs, /track:this\.freshnessApi\.get\('track\.daily','GLOBAL'\)/);
 console.log('Automation dataset SLA cards: 11 assertions PASS');
+
+
+const { isHistoricalRunFailure, hasRunFailure } = loaded.exports;
+const failedRun = {status_raw:'PARTIAL', observed_at_utc:'2026-12-16T18:00:00Z'};
+const clearSummary = {checked_at_utc:'2026-12-28T18:00:00Z', issues:[]};
+const activeSummary = {...clearSummary, issues:[{key:'job:reports.churn_mensual_iventas'}]};
+assert.equal(hasRunFailure('TIMED_OUT'), true);
+assert.equal(isHistoricalRunFailure('reports.churn_mensual_iventas', failedRun, clearSummary), true);
+assert.equal(isHistoricalRunFailure('reports.churn_mensual_iventas', failedRun, activeSummary), false);
+assert.equal(isHistoricalRunFailure('reports.churn_mensual_iventas', failedRun, null), false);
+assert.equal(isHistoricalRunFailure('reports.churn_mensual_iventas',
+  {...failedRun, observed_at_utc:'2026-12-28T18:01:00Z'}, clearSummary), false);
+assert.equal(isHistoricalRunFailure('gasca.sms_dispatch', {...failedRun, status_raw:'FAILED'}, null), true);
+assert.equal(isHistoricalRunFailure('gasca.sms_dispatch', {...failedRun, status_raw:'COMPLETED'}, null), false);
+assert.match(automationHtml, /Último fallo registrado/);
+console.log('Automation incident versus history: 8 assertions PASS');

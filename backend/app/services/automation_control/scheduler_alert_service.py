@@ -17,7 +17,7 @@ from app.services.automation_control.job_read_service import (
 from app.services.automation_control.worker_health_service import read_worker_health
 
 RECENT_FAILURE_WINDOW = timedelta(hours=36)
-FAILURE_STATUSES = frozenset({"FAILED", "ERROR", "FAILURE"})
+FAILURE_STATUSES = frozenset({"FAILED", "ERROR", "FAILURE", "TIMED_OUT"})
 DEGRADED_STATUSES = frozenset({"PARTIAL", "PARTIAL_FAILED", "COMPLETED_WITH_ERRORS"})
 WORKER_CRITICAL = frozenset({"UNREACHABLE"})
 WORKER_WARNING = frozenset({"DEGRADED"})

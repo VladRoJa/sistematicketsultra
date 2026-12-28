@@ -41,6 +41,80 @@ def _group(rows, key):
     return result
 
 
+def _linked_recovery(*, original, audit, recovered, contacts, recipients, batches, jobs):
+    """Return a recovery only when the persisted transfer covers the original audience.
+
+    An unfinished or rejected replacement still requires review. Never count both
+    the original and the replacement as accepted, or infer acceptance from a job.
+    """
+    data = audit.details or {}
+    src = (original.audience_definition_json or {}).get("source_metadata") or {}
+    identity = data.get("recovery") or {}
+    cid = original.id
+    old_jobs = jobs.get(cid, [])
+    old_batches = batches.get(cid, [])
+    latest = max(old_jobs, key=lambda j: j.id) if old_jobs else None
+    if (identity.get("source_campaign_id") != cid or not latest
+            or identity.get("source_job_id") != latest.id
+            or latest.status != "STOPPED" or latest.stop_reason_code != "NO_ATTEMPT_VERIFIED"
+            or any(j.last_accepted_child_id is not None or j.status != "STOPPED" for j in old_jobs)
+            or len(old_batches) != 1):
+        return None
+    child = old_batches[0]
+    if (child.status != "READY" or child.submit_started_at is not None
+            or child.submitted_at is not None or child.provider_campaign_id is not None
+            or child.submitted_by_user_id is not None or child.error_code is not None
+            or child.support_ref is not None or child.provider_response_json
+            or child.retry_history_json or int(child.retry_attempt_count or 0)):
+        return None
+    original_rows = {r.id: r for r in recipients.get(cid, [])}
+    excluded = data.get("excluded") or []
+    transferred = data.get("transferred") or []
+    if (not isinstance(excluded, list) or not isinstance(transferred, list)
+            or any(not isinstance(x, dict) for x in excluded + transferred)):
+        return None
+    original_ids = [x.get("recipient_id") for x in excluded] + [x.get("original_recipient_id") for x in transferred]
+    contact_ids = [x.get("contact_id") for x in excluded + transferred]
+    if (not original_rows or len(original_ids) != len(original_rows)
+            or set(original_ids) != set(original_rows) or len(set(contact_ids)) != len(contact_ids)
+            or any(type(i) is not int for i in contact_ids)
+            or len(original_rows) != child.recipient_count):
+        return None
+    excluded_contacts = {c.id: c for c in contacts.get(cid, [])}
+    if set(excluded_contacts) != {x.get("contact_id") for x in excluded}:
+        return None
+    for x in excluded:
+        c = excluded_contacts[x["contact_id"]]
+        if (not x.get("reason") or c.status != "NOT_SENT" or c.recipient_id != x["recipient_id"]
+                or c.member_id != original_rows[c.recipient_id].member_id):
+            return None
+    if not transferred:
+        if data.get("status") == "NO_ELIGIBLE" and not recovered and not data.get("recovered_campaign_id"):
+            return ("EXCLUDED", [], len(excluded))
+        return None
+    if not recovered or data.get("status") != "STARTED" or recovered.id != data.get("recovered_campaign_id"):
+        return None
+    meta = (recovered.audience_definition_json or {}).get("source_metadata") or {}
+    if (meta.get("churn_recovery") != identity
+            or (meta.get("churn_sources") or {}).get("churn_run_id") != audit.id
+            or any(meta.get(k) != src.get(k) for k in
+                   ("automation_job", "business_date", "isolated_branch_key", "churn_stage"))):
+        return None
+    new_contacts = {c.id: c for c in contacts.get(recovered.id, [])}
+    new_rows = {r.id: r for r in recipients.get(recovered.id, [])}
+    if (set(new_contacts) != {x.get("contact_id") for x in transferred}
+            or len(new_rows) != len(transferred)
+            or set(new_rows) != {x.get("recovered_recipient_id") for x in transferred}):
+        return None
+    for x in transferred:
+        c = new_contacts[x["contact_id"]]
+        if (c.recipient_id != x["recovered_recipient_id"]
+                or c.member_id != original_rows[x["original_recipient_id"]].member_id
+                or c.member_id != new_rows[c.recipient_id].member_id):
+            return None
+    return ("REPLACED", list(new_contacts.values()), len(excluded))
+
+
 def _read_start(start, session) -> dict:
     from app.services.marketing_churn_contact_evidence import classify_cohort_evidence
     data = start.details or {}
@@ -60,7 +134,21 @@ def _read_start(start, session) -> dict:
         Campaign.audience_definition_json["source_metadata"]["automation_job"].as_string() == JOB_KEY,
         Campaign.audience_definition_json["source_metadata"]["churn_sources"]["churn_run_id"].as_integer() == start.id,
     ).all() if mode == "SEND" else []
-    ids = [c.id for c in campaigns]
+    original_ids = [c.id for c in campaigns]
+    recoveries = session.query(Audit).filter(
+        Audit.action == "CHURN_RECOVERY_RUN",
+        Audit.details["source"].as_string() == "churn_recovery",
+        Audit.details["job_key"].as_string() == JOB_KEY,
+        Audit.details["business_date"].as_string() == day,
+        Audit.details["mode"].as_string() == "SEND",
+        Audit.details["recovery"]["source_campaign_id"].as_integer().in_(original_ids),
+    ).all() if original_ids else []
+    recovery_by_source = _group(recoveries, lambda r: r.details["recovery"]["source_campaign_id"])
+    replacement_ids = {r.details.get("recovered_campaign_id") for r in recoveries
+                       if type(r.details.get("recovered_campaign_id")) is int}
+    replacements = {c.id: c for c in session.query(Campaign).filter(
+        Campaign.id.in_(replacement_ids)).all()} if replacement_ids else {}
+    ids = original_ids + list(replacement_ids)
     contacts = _group(session.query(Contact).filter(Contact.campaign_id.in_(ids)).all(), lambda r:r.campaign_id) if ids else {}
     recipients = _group(session.query(Recipient).filter(Recipient.campaign_id.in_(ids)).all(), lambda r:r.campaign_id) if ids else {}
     batches = _group(session.query(Batch).filter(Batch.campaign_v2_id.in_(ids)).all(), lambda r:r.campaign_v2_id) if ids else {}
@@ -70,6 +158,24 @@ def _read_start(start, session) -> dict:
     for campaign in campaigns:
         cid = campaign.id
         members = contacts.get(cid, [])
+        recovery_rows = recovery_by_source.get(cid, [])
+        recovered = False
+        if recovery_rows:
+            audit = recovery_rows[0]
+            replacement = replacements.get(audit.details.get("recovered_campaign_id"))
+            link = _linked_recovery(original=campaign, audit=audit, recovered=replacement,
+                                    contacts=contacts, recipients=recipients, batches=batches, jobs=jobs) if len(recovery_rows) == 1 else None
+            if link is None:
+                stats["cohorts_review"] += 1
+                continue
+            kind, members, excluded = link
+            stats["recipients_recovery_excluded"] += excluded
+            if kind == "EXCLUDED":
+                stats["cohorts_recovered"] += 1
+                continue
+            campaign = replacement
+            cid = campaign.id
+            recovered = True
         evidence = classify_cohort_evidence(campaign=campaign, contacts=members,
                                             recipients=recipients.get(cid, []), batches=batches.get(cid, []))
         raw_jobs = jobs.get(cid, [])
@@ -77,6 +183,9 @@ def _read_start(start, session) -> dict:
         if evidence == "SUBMITTED":
             stats["cohorts_submitted"] += 1
             stats["recipients_submitted"] += len(members)
+            if recovered:
+                stats["cohorts_recovered"] += 1
+                stats["recipients_recovered"] += len(members)
             stamp = batches[cid][0].submitted_at
             for member in members:
                 accepted[member.member_id] = stamp
@@ -88,7 +197,7 @@ def _read_start(start, session) -> dict:
             stats["cohorts_review"] += 1
     stats["cohorts_frozen"] = len(campaigns)
     # A failed/skipped cohort without a frozen campaign remains visible.
-    actual_ids = set(ids)
+    actual_ids = set(original_ids)
     stats["cohorts_blocked"] = sum(
         c.get("campaign_id") not in actual_ids and c.get("status") != "PREVIEW_READY"
         for c in audit_cohorts
