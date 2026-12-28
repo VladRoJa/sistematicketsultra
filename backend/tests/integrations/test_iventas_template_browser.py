@@ -257,3 +257,32 @@ def test_real_chromium_refuses_different_prefix_even_with_same_example():
             with pytest.raises(adapter.TemplateBrowserError):
                 adapter._select_editor_text(editor, {"start":9,"end":18,"example":"123456789"},
                                             message="Original 123456789")
+
+
+@pytest.mark.parametrize(("managed", "fail_at", "expected"), [
+    (True, 3, "IN_REVIEW"),   # final save attempted
+    (False, 3, "VERIFY"),     # unmanaged templates cannot publish to the catalog
+    (True, 1, "ERROR"),       # never reached save
+])
+@pytest.mark.parametrize("error_type", [adapter.PlaywrightTimeoutError, adapter.TemplateBrowserError])
+def test_uncertain_save_schedules_read_only_review_only_for_managed_upload(
+    monkeypatch, managed, fail_at, expected, error_type,
+):
+    browser = Mock()
+    page = browser.new_context.return_value.new_page.return_value
+    page.get_by_text.return_value.first.is_visible.return_value = False
+    monkeypatch.setattr(adapter, "_login", Mock())
+    monkeypatch.setattr(adapter, "_open_inventory", Mock())
+    monkeypatch.setattr(adapter, "_select_category", Mock())
+    monkeypatch.setattr(adapter, "_require_iventas_url", Mock())
+    proceed = Mock()
+    proceed.side_effect = [None] * (fail_at - 1) + [error_type("Synthetic timeout")]
+    monkeypatch.setattr(adapter, "_continue", proceed)
+    template = {"name": "qa", "category": "MARKETING", "message": "Hola",
+                "fields": [], "buttons": [], **({"catalog": {"purpose": "REACTIVATION"}} if managed else {})}
+    status, detail = adapter.upload_template(browser, None, template, None, None)
+    assert status == expected
+    assert proceed.call_count == fail_at  # no second save or replay
+    if expected == "IN_REVIEW":
+        assert "sin repetir la carga" in detail
+    browser.new_context.return_value.close.assert_called_once()

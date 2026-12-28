@@ -232,6 +232,7 @@ def finish_branch(session, upload_id: int, branch_id: int, status: str, detail: 
         raise ValueError("La sucursal no coincide con la carga en proceso.")
     result = {**branch, "status": status, "detail": detail}
     if status == IN_REVIEW:
+        result["initial_review_detail"] = detail
         result["review_at"] = datetime.now(timezone.utc).isoformat()
     row.branches = [result if target is branch else target for target in row.branches]
     _update_batch_state(row)

@@ -248,6 +248,13 @@ def read_template_approval(browser, login, template: dict, channel_id: str) -> t
             pass
 
 
+def _unconfirmed_save(template: dict, detail: str) -> tuple[str, str]:
+    """A managed upload with a save attempt may be checked, never submitted again."""
+    if template.get("catalog"):
+        return "IN_REVIEW", f"{detail} Se consultará la aprobación sin repetir la carga."
+    return "VERIFY", detail
+
+
 def upload_template(browser, login, template: dict, image: bytes | None, image_type: str | None) -> tuple[str, str]:
     """Use a fresh browser context for a single account and a single submission."""
     context = browser.new_context()
@@ -322,12 +329,12 @@ def upload_template(browser, login, template: dict, image: bytes | None, image_t
                 if row.get_by_text(state, exact=True).is_visible():
                     result = "IN_REVIEW" if template.get("catalog") else "SUBMITTED"
                     return result, f"Estado en iVentas: {state}."
-        return "VERIFY", "La plantilla aparece en iVentas. Verifica su categoría y estado."
+        return _unconfirmed_save(template, "La plantilla aparece en iVentas. Verifica su categoría y estado.")
     except TemplateBrowserError as error:
-        return "VERIFY" if save_attempted else "ERROR", str(error)
+        return _unconfirmed_save(template, str(error)) if save_attempted else ("ERROR", str(error))
     except PlaywrightError:
         if save_attempted:
-            return "VERIFY", "No se pudo confirmar el guardado. Consulta iVentas antes de repetir la carga."
+            return _unconfirmed_save(template, "No se pudo confirmar el guardado. Consulta iVentas antes de repetir la carga.")
         return "ERROR", "iVentas no mostró el paso esperado antes de guardar."
     finally:
         try:
