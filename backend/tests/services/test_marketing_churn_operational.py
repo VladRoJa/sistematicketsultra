@@ -74,6 +74,7 @@ def test_operational_preview_and_send_reuse_exact_planned_cohorts(monkeypatch):
     configure(monkeypatch,"PREVIEW")
     session = Mock()
     monkeypatch.setattr(job,"_require_actor",lambda *a:None)
+    monkeypatch.setattr(job,"_wait_for_dispatch_capacity",lambda *a:True)
     monkeypatch.setattr(job,"_audit_query",lambda *a:NS(first=lambda:None))
     monkeypatch.setattr(job,"dependency_ready_branches",lambda **kw:{"A"})
     monkeypatch.setattr(job,"refresh_monthly_expired_sources",lambda **kw:[3,4])
@@ -364,6 +365,7 @@ def test_operational_pilot_uses_only_approved_sources_and_recipient_limit(monkey
     monkeypatch.setenv("CHURN_IVENTAS_PILOT_EXPIRED_SNAPSHOT_IDS","3,4")
     session = Mock()
     monkeypatch.setattr(job,"_require_actor",lambda *a:None)
+    monkeypatch.setattr(job,"_wait_for_dispatch_capacity",lambda *a:True)
     monkeypatch.setattr(job,"_audit_query",lambda *a:NS(first=lambda:None))
     monkeypatch.setattr(job,"dependency_ready_branches",lambda **kw:{"A"})
     refresh = Mock(side_effect=AssertionError("Pilot cannot refresh approved sources"))
@@ -403,3 +405,18 @@ def test_operational_pilot_uses_only_approved_sources_and_recipient_limit(monkey
     assert freeze.call_args.kwargs["sources"]["pilot_limit"]==2
     assert queue.call_args.kwargs["expected_branch"]=="A"
     refresh.assert_not_called()
+
+
+def test_dispatch_backpressure_releases_db_transaction_and_times_out(monkeypatch):
+    from app.warehouse.jobs import churn_monthly_iventas_job as job
+    from types import SimpleNamespace as NS
+    counts = iter([20, 19])
+    rollbacks, sleeps = [], []
+    query = NS(filter=lambda *a: NS(count=lambda: next(counts)))
+    session = NS(query=lambda *a: query, rollback=lambda: rollbacks.append(True))
+    monkeypatch.setattr(job.time, "monotonic", lambda: 0)
+    monkeypatch.setattr(job.time, "sleep", sleeps.append)
+    assert job._wait_for_dispatch_capacity(session)
+    assert len(rollbacks) == 2 and sleeps == [3]
+    query = NS(filter=lambda *a: NS(count=lambda: 20))
+    assert not job._wait_for_dispatch_capacity(session, timeout_seconds=0)
