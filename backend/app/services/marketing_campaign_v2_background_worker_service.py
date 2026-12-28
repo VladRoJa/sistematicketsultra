@@ -24,7 +24,7 @@ from app.services.marketing_access import (
 from app.services.marketing_campaign_v2_confirmed_rejection import confirmed_rejected_child
 from app.services.marketing_campaign_v2_dispatch_approval_service import CampaignV2ApprovalConflictError
 from app.services.marketing_campaign_v2_governed_dispatch_service import (
-    BackgroundDispatchClaim, BackgroundDispatchStoppedBeforeClaim,
+    BackgroundDispatchClaim, BackgroundDispatchStoppedBeforeClaim, GovernedDispatchConflict,
     execute_governed_child,
 )
 
@@ -61,6 +61,28 @@ _APPROVAL_CONFLICT_CODES = {
 
 def _approval_reason(exc: CampaignV2ApprovalConflictError) -> str:
     return _APPROVAL_CONFLICT_CODES.get(str(exc), "APPROVAL_CONFLICT_OTHER")
+
+
+def _governed_reason(exc: GovernedDispatchConflict) -> str:
+    # Only known internal reason codes; never persist arbitrary exception text.
+    from app.services.marketing_churn_operational_gates import ChurnOperationalBlocked
+    allowed = {
+        "MONTHLY_EXPIRED_SNAPSHOT_CHANGED", "CURRENT_ACTIVE_SNAPSHOT_CHANGED",
+        "KPI_REFERENCE_CHANGED", "KPI_CLASSIFICATION_CHANGED",
+        "CHURN_AUDIENCE_CHANGED", "CHURN_LEDGER_MISMATCH",
+        "CHURN_RUN_EVIDENCE_INVALID", "CHURN_RECOVERY_EVIDENCE_INVALID",
+        "CHURN_WORKER_AUTHORIZATION_INVALID", "CHURN_TEMPLATE_CHANGED",
+        "COLLECTION_NOT_ACCEPTED", "BRANCH_SOURCES_UNVERIFIED",
+        "CURRENT_ACTIVE_REFRESH_REQUIRED",
+    }
+    cause = exc.__cause__
+    for _ in range(5):
+        if cause is None:
+            break
+        if isinstance(cause, ChurnOperationalBlocked) and str(cause) in allowed:
+            return str(cause)
+        cause = cause.__cause__
+    return "GOVERNED_DISPATCH_CONFLICT"
 
 
 def _now(value: datetime | None = None) -> datetime:
@@ -393,6 +415,8 @@ def process_claimed_job(*, session: Any, job_id: int, worker_id: str,
         # D2c rejects pre-HTTP on a changed manifest/quota; leave the
         # mandate quarantined and record a non-sensitive, actionable reason.
         _fail_closed(session, job_id, worker_id, generation, _approval_reason(exc))
+    except GovernedDispatchConflict as exc:
+        _fail_closed(session, job_id, worker_id, generation, _governed_reason(exc))
     except Exception:
         _fail_closed(session, job_id, worker_id, generation, "UNEXPECTED_WORKER_FAILURE")
         raise
