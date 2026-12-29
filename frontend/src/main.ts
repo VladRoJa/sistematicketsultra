@@ -13,6 +13,10 @@ import { MatNativeDateModule } from '@angular/material/core';
 import { importProvidersFrom } from '@angular/core';
 import { JwtHelperService, JWT_OPTIONS } from '@auth0/angular-jwt';
 
+// El QR del chat usa una dirección sin «#»: hay lectores que quitan lo que va después.
+const phoneCode = location.pathname.match(/^\/foto-chat\/([^/]+)\/?$/);
+if (phoneCode) history.replaceState(null, '', `/#/foto-chat/${phoneCode[1]}`);
+
 bootstrapApplication(AppComponent, {
   providers: [
     provideAnimations(),

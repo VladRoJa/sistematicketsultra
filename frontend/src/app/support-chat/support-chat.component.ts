@@ -216,7 +216,7 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     if (!id) return;
     this.actionError = '';
     this.phoneCodeRequest?.unsubscribe();
-    const page = `${location.origin}/#/foto-chat/`;
+    const page = `${location.origin}/foto-chat/`;
     this.phoneCodeRequest = this.chat.createPhoneCode(id, page, this.authorName.trim()).pipe(
       switchMap(code => {
         this.phoneCode = code.image;
