@@ -1,0 +1,65 @@
+:host {
+  display: block;
+  min-height: 100vh;
+  background: var(--ultra-bg);
+  color: var(--ultra-gray-900);
+  font-size: 16px;
+  line-height: 1.4;
+}
+
+main {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 28px 20px;
+}
+
+h1,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-size: 22px;
+  font-weight: 900;
+}
+
+.topic {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.send {
+  min-height: 48px;
+  border: 0;
+  border-radius: var(--ultra-radius-sm);
+  background: var(--ultra-orange-dark);
+  color: var(--ultra-surface);
+  font: inherit;
+  font-weight: 700;
+}
+
+.send:disabled {
+  background: var(--ultra-gray-200);
+  color: var(--ultra-gray-700);
+}
+
+.send:focus-visible {
+  outline: 3px solid var(--ultra-blue);
+  outline-offset: 1px;
+}
+
+.done {
+  padding: 12px 14px;
+  border-radius: var(--ultra-radius-sm);
+  background: var(--ultra-blue-soft);
+}
+
+.error {
+  color: #b91c1c;
+  font-weight: 500;
+}

@@ -1,0 +1,17 @@
+<main>
+  <h1>Mandar foto a Sistemas</h1>
+  <p *ngIf="topic" class="topic"><strong>{{ topic.subject }}</strong>{{ topic.branch_name }}</p>
+
+  <ng-container *ngIf="topic && !finished">
+    <app-support-file-picker [files]="files" [isPhone]="true" [disabled]="percent !== null"
+      (picked)="add($event)" (removed)="remove($event)"></app-support-file-picker>
+    <button *ngIf="files.length" type="button" class="send" [disabled]="percent !== null" (click)="send()">
+      {{ percent === null ? 'Enviar' : 'Subiendo ' + percent + '%' }}
+    </button>
+  </ng-container>
+
+  <p *ngIf="sent" role="status" class="done">
+    Listo, ya se ve en la computadora. Puedes mandar otra o cerrar esta página.
+  </p>
+  <p *ngIf="error" role="alert" class="error">{{ error }}</p>
+</main>

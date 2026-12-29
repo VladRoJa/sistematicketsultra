@@ -9,6 +9,7 @@ from app.extensions import db
 from app.models.sucursal_model import Sucursal
 from app.models.user_model import UserORM
 from app.services import support_chat_files as files
+from app.services import support_chat_phone as phone
 from app.services import support_chat_push as push
 from app.services import support_chat_service as service
 from app.utils.scope_utils import normalize_role
@@ -41,6 +42,13 @@ def _payload() -> dict:
     if not isinstance(data, dict):
         raise service.SupportChatError("El cuerpo de la solicitud no es válido.")
     return data
+
+
+def _upload():
+    upload = request.files.get("file")
+    if upload is None:
+        raise service.SupportChatError("Falta el archivo.")
+    return upload.stream
 
 
 def _conversation_response(conversation, status: int = 200):
@@ -147,12 +155,27 @@ def create_message(user, access, conversation_id):
 @support_chat_bp.post("/conversations/<int:conversation_id>/files")
 @_with_access
 def create_file_message(user, access, conversation_id):
-    upload = request.files.get("file")
-    if upload is None:
-        raise service.SupportChatError("Falta el archivo.")
     return _conversation_response(
-        files.post_file(user, access, conversation_id, request.form.to_dict(), upload.stream), 201,
+        files.post_file(user, access, conversation_id, request.form.to_dict(), _upload()), 201,
     )
+
+
+@support_chat_bp.post("/conversations/<int:conversation_id>/phone-code")
+@_with_access
+def create_phone_code(user, access, conversation_id):
+    return jsonify(phone.create_code(user, access, conversation_id, _payload())), 201
+
+
+# Sin sesión: el celular se identifica con el código del QR.
+@support_chat_bp.post("/phone/topic")
+def get_phone_topic():
+    return jsonify(phone.get_topic(_payload().get("token"))), 200
+
+
+@support_chat_bp.post("/phone/files")
+def create_phone_file():
+    phone.post_file(request.form.to_dict(), _upload())
+    return "", 204
 
 
 @support_chat_bp.get("/files/<int:message_id>")

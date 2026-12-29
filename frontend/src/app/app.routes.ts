@@ -41,6 +41,11 @@ const applicationRoutes: Routes = [
   { path: '', redirectTo: 'login', pathMatch: 'full' },
   { path: 'login', component: LoginComponent },
   {
+    path: 'foto-chat/:codigo',
+    loadComponent: () => import('./support-chat/support-phone-upload.component')
+      .then(m => m.SupportPhoneUploadComponent),
+  },
+  {
     path: 'admin',
     component: AdminPanelComponent,
   },

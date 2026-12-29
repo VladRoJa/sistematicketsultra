@@ -121,7 +121,7 @@ def _other_side(side: str) -> str:
     return SupportSide.BRANCH if side == SupportSide.SUPPORT else SupportSide.SUPPORT
 
 
-def _author_label(user, access: SupportChatAccess, branch_name: str, declared_name) -> str:
+def author_label(user, access: SupportChatAccess, branch_name: str, declared_name) -> str:
     if access.is_support:
         return f"{user.username} · Sistemas"
 
@@ -228,8 +228,10 @@ def _require_open(conversation) -> None:
         raise SupportChatConflictError("Este soporte ya está cerrado. Abre un asunto nuevo.")
 
 
-def require_open_conversation(access: SupportChatAccess, conversation_id: int) -> None:
-    _require_open(_get_conversation(access, conversation_id, lock=False))
+def require_open_conversation(access: SupportChatAccess, conversation_id: int):
+    conversation = _get_conversation(access, conversation_id, lock=False)
+    _require_open(conversation)
+    return conversation
 
 
 def _require_no_close_in_progress(conversation) -> None:
@@ -652,7 +654,7 @@ def create_conversation(user, access: SupportChatAccess, payload: dict) -> Suppo
     branch = db.session.get(Sucursal, branch_id)
     if branch is None:
         raise SupportChatUnavailableError("La sucursal del chat no existe.")
-    label = _author_label(user, access, branch.sucursal, payload.get("author_name"))
+    label = author_label(user, access, branch.sucursal, payload.get("author_name"))
 
     now = _now()
     subject = _single_line(body)
@@ -700,7 +702,7 @@ def post_message(
         db.session.rollback()
         return conversation
     _require_open(conversation)
-    label = _author_label(
+    label = author_label(
         user, access, conversation.sucursal.sucursal, payload.get("author_name"),
     )
 
@@ -791,7 +793,7 @@ def request_close(user, access: SupportChatAccess, conversation_id: int, payload
             return conversation
         event = f"Sistemas pidió cerrar {detail}"
     else:
-        label = _author_label(
+        label = author_label(
             user, access, conversation.sucursal.sucursal, payload.get("author_name"),
         )
         event = f"{label} pidió cerrar el soporte"
@@ -849,7 +851,7 @@ def confirm_close(user, access: SupportChatAccess, conversation_id: int, payload
 def reject_close(user, access: SupportChatAccess, conversation_id: int, payload: dict):
     conversation = _get_conversation(access, conversation_id, lock=True)
     _require_pending_for(conversation, access)
-    label = _author_label(
+    label = author_label(
         user, access, conversation.sucursal.sucursal, payload.get("author_name"),
     )
     now = _now()

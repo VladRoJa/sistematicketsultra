@@ -40,7 +40,7 @@ from app.models.ticket_model import Ticket  # noqa: E402
 from app.models.user_model import UserORM  # noqa: E402
 from app.routes.support_chat_routes import support_chat_bp  # noqa: E402
 from app.routes.ticket_routes import ticket_bp  # noqa: E402
-from app.services import support_chat_files, support_chat_push  # noqa: E402
+from app.services import support_chat_files, support_chat_phone, support_chat_push  # noqa: E402
 from app.services.support_chat_service import (  # noqa: E402
     adopt_tickets_closed_outside, close_expired_conversations,
 )
@@ -82,6 +82,7 @@ def flask_app():
     app_ = Flask(__name__)
     app_.config.update(
         SQLALCHEMY_DATABASE_URI=URL, JWT_SECRET_KEY="solo-para-pruebas-" * 3,
+        SECRET_KEY="otra-solo-para-pruebas",
         SUPPORT_CHAT_BRANCH_IDS=f"{CENTRO},{NORTE}", TESTING=True,
     )
     db.init_app(app_)
@@ -971,6 +972,74 @@ def test_files_are_deleted_a_week_after_closing(flask_app, call, media):
     assert message["attachment"]["deleted"]
     assert _download(flask_app, 1, message["id"]).status_code == 404
     assert _upload(flask_app, 1, cid, _photo())[0] == 409
+
+
+@pytest.fixture
+def scan(call, monkeypatch):
+    """Genera el QR y devuelve lo que leería la cámara."""
+    seen = []
+    make = support_chat_phone.qrcode.make
+    monkeypatch.setattr(
+        support_chat_phone.qrcode, "make",
+        lambda data, **options: seen.append(data) or make(data, **options),
+    )
+
+    def _scan(user_id, conversation_id, **extra):
+        page = "https://suite.test/#/foto-chat/"
+        status, data = call(user_id, "POST", f"/conversations/{conversation_id}/phone-code", {
+            "page": page, **extra,
+        })
+        assert status == 201, data
+        assert data["image"].startswith("data:image/svg+xml;base64,")
+        assert seen[-1].startswith(page)
+        return seen[-1][len(page):]
+    return _scan
+
+
+def _phone(flask_app, token, content=None):
+    client = flask_app.test_client()
+    if content is None:
+        response = client.post("/api/support-chat/phone/topic", json={"token": token})
+    else:
+        response = client.post("/api/support-chat/phone/files", data={
+            "file": (io.BytesIO(content), "x.jpg"), "client_id": _cid(), "token": token,
+        })
+    db.session.remove()
+    return response.status_code, response.get_json(silent=True)
+
+
+def test_phone_without_session_sends_to_one_topic(flask_app, call, media, scan):
+    cid = _open(call, 4, author_name="Ana")["id"]
+    assert call(4, "POST", f"/conversations/{cid}/phone-code", {"page": "https://x/"})[0] == 400
+    assert call(2, "POST", f"/conversations/{cid}/phone-code", {"page": "https://x/"})[0] == 404
+    token = scan(4, cid, author_name="Ana")
+    assert _phone(flask_app, token) == (
+        200, {"subject": "No imprime la recepción", "branch_name": "Centro"},
+    )
+    assert _phone(flask_app, token, _photo())[0] == 204
+    message = _last(call, 5, cid)
+    assert (message["author"], message["attachment"]["kind"]) == ("Ana · Recepción Centro", "IMAGE")
+    assert _phone(flask_app, token, b"<html>")[0] == 400
+
+    call(5, "POST", f"/conversations/{cid}/close", {"not_support": True, "reason": "QUERY"})
+    assert _phone(flask_app, token)[0] == 409
+    assert _phone(flask_app, token, _photo())[0] == 409
+
+
+def test_phone_code_expires_and_cannot_be_forged(flask_app, call, media, scan, monkeypatch):
+    cid = _open(call)["id"]
+    token = scan(1, cid)
+    for wrong in (None, "", token[:-2], create_access_token(identity="1")):
+        assert _phone(flask_app, wrong)[0] == 410
+    db.session.get(UserORM, 1).rol = "LECTOR_GLOBAL"
+    db.session.commit()
+    assert _phone(flask_app, token)[0] == 410
+    db.session.get(UserORM, 1).rol = "GERENTE"
+    db.session.commit()
+    assert _phone(flask_app, token)[0] == 200
+    monkeypatch.setattr(support_chat_phone, "CODE_SECONDS", -1)
+    assert _phone(flask_app, token)[0] == 410
+    assert _phone(flask_app, token, _photo())[0] == 410
 
 
 def test_wrong_branch_list_stops_startup():

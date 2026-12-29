@@ -13,7 +13,9 @@ export class SupportFilePickerComponent {
   @Input() files: File[] = [];
   @Input() isPhone = false;
   @Input() disabled = false;
+  @Input() offerPhone = false;
   @Output() readonly picked = new EventEmitter<File[]>();
+  @Output() readonly phoneRequested = new EventEmitter<void>();
   @Output() readonly removed = new EventEmitter<number>();
 
   onPick(event: Event): void {

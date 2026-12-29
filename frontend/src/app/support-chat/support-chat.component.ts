@@ -10,6 +10,7 @@ import { AuthActivityService } from '../core/auth/auth-activity.service';
 import { SupportAttachmentComponent } from './support-attachment.component';
 import { SupportCategoryPickerComponent } from './support-category-picker.component';
 import { SupportChatAlertsService } from './support-chat-alerts.service';
+import { addFiles, fileClientId, newClientId } from './support-chat-files';
 import { SupportChatPushService } from './support-chat-push.service';
 import { SupportFilePickerComponent } from './support-file-picker.component';
 import {
@@ -28,9 +29,6 @@ import {
 
 const MESSAGES_REFRESH_MS = 5000;
 const LIST_REFRESH_MS = 15000;
-const MAX_FILES = 5;
-const MAX_IMAGE_MB = 20;
-const MAX_VIDEO_MB = 50;
 const NAME_STORAGE_PREFIX = 'suite.supportChat.name.';
 const GENERIC_ERROR = 'No se pudo completar. Revisa tu conexión e inténtalo de nuevo.';
 
@@ -84,6 +82,8 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   messageText = '';
   files: File[] = [];
   uploadPercent: number | null = null;
+  /** QR para mandar la foto desde un celular sin sesión. */
+  phoneCode: string | null = null;
   /** null: Sistemas todavía no dice si fue un soporte. */
   wasSupport: boolean | null = null;
   notSupportReason: SupportNotSupportReason | null = null;
@@ -93,8 +93,7 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   private readonly destroyed = new Subject<void>();
   private messagesPolling?: Subscription;
   private draft: SupportDraft | null = null;
-  /** Reintentar un archivo conserva su identificador: el servidor no lo duplica. */
-  private readonly fileIds = new WeakMap<File, string>();
+  private phoneCodeRequest?: Subscription;
   /** Asunto que pidió abrir un aviso. */
   private requestedId: number | null = null;
 
@@ -126,6 +125,7 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.closePhoneCode();
     this.messagesPolling?.unsubscribe();
     this.destroyed.next();
     this.destroyed.complete();
@@ -203,35 +203,34 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   }
 
   async addFiles(added: File[]): Promise<void> {
-    this.actionError = '';
     const topic = this.selected?.id;
-    for (const file of added) {
-      const isVideo = file.type.startsWith('video/');
-      const limit = isVideo ? MAX_VIDEO_MB : MAX_IMAGE_MB;
-      if (!isVideo && !file.type.startsWith('image/')) {
-        this.actionError = 'Solo se pueden mandar fotos o videos.';
-      } else if (file.size > limit * 1024 ** 2) {
-        this.actionError = `${isVideo ? 'El video' : 'La foto'} pesa más de ${limit} MB.`
-          + (isVideo ? ' Manda uno más corto.' : '');
-      } else if (this.files.length >= MAX_FILES) {
-        this.actionError = `Puedes mandar hasta ${MAX_FILES} archivos a la vez.`;
-      } else {
-        const copy = await this.copyFile(file);
-        // Mientras se leía pudo abrir otro asunto.
-        if (this.selected?.id !== topic) return;
-        if (copy) this.files = [...this.files, copy];
-        else this.actionError = `No se pudo leer ${file.name}. Guárdalo en el celular y elígelo otra vez.`;
-      }
-    }
+    const { files, error } = await addFiles(this.files, added);
+    // Mientras se leían pudo abrir otro asunto.
+    if (this.selected?.id !== topic) return;
+    this.files = files;
+    this.actionError = error;
   }
 
-  /** Android puede retirar el permiso de lectura antes de enviar: se lee al elegirlo. */
-  private async copyFile(file: File): Promise<File | null> {
-    try {
-      return new File([await file.arrayBuffer()], file.name, { type: file.type });
-    } catch {
-      return null;
-    }
+  openPhoneCode(): void {
+    const id = this.selected?.id;
+    if (!id) return;
+    this.actionError = '';
+    this.phoneCodeRequest?.unsubscribe();
+    const page = `${location.origin}/#/foto-chat/`;
+    this.phoneCodeRequest = this.chat.createPhoneCode(id, page, this.authorName.trim()).pipe(
+      switchMap(code => {
+        this.phoneCode = code.image;
+        return timer(code.expires_in * 1000);
+      }),
+    ).subscribe({
+      next: () => this.closePhoneCode(),
+      error: error => (this.actionError = this.describe(error)),
+    });
+  }
+
+  closePhoneCode(): void {
+    this.phoneCodeRequest?.unsubscribe();
+    this.phoneCode = null;
   }
 
   removeFile(position: number): void {
@@ -263,6 +262,7 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   }
 
   openNew(): void {
+    this.closePhoneCode();
     this.messagesPolling?.unsubscribe();
     this.selected = null;
     this.messages = [];
@@ -284,6 +284,7 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     this.composingNew = false;
     this.mobileThread = true;
     if (!changed) return;
+    this.closePhoneCode();
 
     this.selected = conversation;
     this.messages = [];
@@ -425,10 +426,9 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   /** Uno por uno; lo que ya subió sale de la lista aunque falle el siguiente. */
   private upload(conversationId: number, text = ''): Observable<SupportConversation> {
     return concat(...this.files.map((file, index) => defer(() => {
-      const id = this.fileIds.get(file) ?? this.newClientId();
-      this.fileIds.set(file, id);
       const draft = {
-        text: index === 0 ? text : '', client_id: id, author_name: this.authorName.trim(),
+        text: index === 0 ? text : '', client_id: fileClientId(file),
+        author_name: this.authorName.trim(),
       };
       return this.chat
         .sendFile(conversationId, file, draft, percent => (this.uploadPercent = percent))
@@ -439,15 +439,10 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     }))).pipe(takeLast(1), finalize(() => (this.uploadPercent = null)));
   }
 
-  private newClientId(): string {
-    const bytes = crypto.getRandomValues(new Uint8Array(16));
-    return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-  }
-
   /** Reintentar el mismo texto conserva el identificador: el servidor no lo duplica. */
   private draftFor(text: string): SupportDraft {
     if (this.draft?.text !== text) {
-      this.draft = { text, client_id: this.newClientId(), author_name: '' };
+      this.draft = { text, client_id: newClientId(), author_name: '' };
     }
     this.draft = { ...this.draft, author_name: this.authorName.trim() };
     return this.draft;
@@ -577,6 +572,10 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     if (page.messages.length) {
       const stick = this.isAtBottom() || page.messages.some(message => this.isMine(message));
       this.messages = [...this.messages, ...page.messages];
+      // Ya llegó la foto que se mandó con el celular.
+      if (page.messages.some(message => message.attachment && this.isMine(message))) {
+        this.closePhoneCode();
+      }
       if (stick) this.scrollToBottom();
     }
     this.applyConversation(page.conversation);

@@ -1,9 +1,10 @@
 import { Injectable } from '@angular/core';
-import { HttpClient, HttpEventType, HttpParams, HttpResponse } from '@angular/common/http';
+import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
-import { filter, map, tap } from 'rxjs/operators';
+import { map } from 'rxjs/operators';
 
 import { environment } from '../../environments/environment';
+import { uploadFile } from './support-chat-files';
 
 export type SupportSide = 'BRANCH' | 'SUPPORT';
 export type SupportState = 'NEW' | 'IN_PROGRESS' | 'PENDING_CLOSE' | 'CLOSED';
@@ -94,6 +95,12 @@ export interface SupportDraft {
   author_name: string;
 }
 
+export interface SupportPhoneCode {
+  /** Imagen del QR. */
+  image: string;
+  expires_in: number;
+}
+
 export interface SupportTicketLink {
   ticket_id: number;
   conversation_id: number;
@@ -167,26 +174,18 @@ export class SupportChatService {
   sendFile(
     conversationId: number, file: File, draft: SupportDraft, onProgress: (percent: number) => void,
   ): Observable<SupportConversation> {
-    const form = new FormData();
-    form.set('file', file);
-    form.set('text', draft.text);
-    form.set('client_id', draft.client_id);
-    form.set('author_name', draft.author_name);
-    return this.http
-      .post<{ conversation: SupportConversation }>(
-        `${this.conversationUrl(conversationId)}/files`, form,
-        { observe: 'events', reportProgress: true },
-      )
-      .pipe(
-        tap(event => {
-          if (event.type === HttpEventType.UploadProgress && event.total) {
-            onProgress(Math.round(100 * event.loaded / event.total));
-          }
-        }),
-        filter((event): event is HttpResponse<{ conversation: SupportConversation }> =>
-          event.type === HttpEventType.Response),
-        map(response => response.body!.conversation),
-      );
+    return uploadFile<{ conversation: SupportConversation }>(
+      this.http, `${this.conversationUrl(conversationId)}/files`, file, { ...draft }, onProgress,
+    ).pipe(map(body => body!.conversation));
+  }
+
+  /** ``page``: dirección que abrirá el celular; el servidor le agrega el código. */
+  createPhoneCode(
+    conversationId: number, page: string, authorName: string,
+  ): Observable<SupportPhoneCode> {
+    return this.http.post<SupportPhoneCode>(
+      `${this.conversationUrl(conversationId)}/phone-code`, { page, author_name: authorName },
+    );
   }
 
   getFile(messageId: number): Observable<Blob> {

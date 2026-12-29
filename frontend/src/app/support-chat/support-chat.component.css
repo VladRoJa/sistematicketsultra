@@ -405,6 +405,20 @@ textarea:focus-visible {
   background: var(--ultra-surface);
 }
 
+.phone-code {
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 16px;
+}
+
+.phone-code__text {
+  display: flex;
+  flex: 1 1 220px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
 .waiting {
   margin: 0 20px 12px;
   padding: 10px 14px;
