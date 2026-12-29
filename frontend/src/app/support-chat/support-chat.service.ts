@@ -1,7 +1,7 @@
 import { Injectable } from '@angular/core';
-import { HttpClient, HttpParams } from '@angular/common/http';
+import { HttpClient, HttpEventType, HttpParams, HttpResponse } from '@angular/common/http';
 import { Observable } from 'rxjs';
-import { map } from 'rxjs/operators';
+import { filter, map, tap } from 'rxjs/operators';
 
 import { environment } from '../../environments/environment';
 
@@ -44,6 +44,12 @@ export interface SupportConversation {
   unconfirmed_side: SupportSide | null;
 }
 
+export interface SupportAttachment {
+  kind: 'IMAGE' | 'VIDEO';
+  size_bytes: number;
+  deleted: boolean;
+}
+
 export interface SupportMessage {
   id: number;
   kind: 'USER' | 'SYSTEM';
@@ -51,6 +57,7 @@ export interface SupportMessage {
   author: string | null;
   body: string;
   created_at: string;
+  attachment: SupportAttachment | null;
 }
 
 export interface SupportMessagePage {
@@ -155,6 +162,35 @@ export class SupportChatService {
 
   sendMessage(conversationId: number, draft: SupportDraft): Observable<SupportConversation> {
     return this.post(`${this.conversationUrl(conversationId)}/messages`, draft);
+  }
+
+  sendFile(
+    conversationId: number, file: File, draft: SupportDraft, onProgress: (percent: number) => void,
+  ): Observable<SupportConversation> {
+    const form = new FormData();
+    form.set('file', file);
+    form.set('text', draft.text);
+    form.set('client_id', draft.client_id);
+    form.set('author_name', draft.author_name);
+    return this.http
+      .post<{ conversation: SupportConversation }>(
+        `${this.conversationUrl(conversationId)}/files`, form,
+        { observe: 'events', reportProgress: true },
+      )
+      .pipe(
+        tap(event => {
+          if (event.type === HttpEventType.UploadProgress && event.total) {
+            onProgress(Math.round(100 * event.loaded / event.total));
+          }
+        }),
+        filter((event): event is HttpResponse<{ conversation: SupportConversation }> =>
+          event.type === HttpEventType.Response),
+        map(response => response.body!.conversation),
+      );
+  }
+
+  getFile(messageId: number): Observable<Blob> {
+    return this.http.get(`${this.apiUrl}/files/${messageId}`, { responseType: 'blob' });
   }
 
   take(conversationId: number): Observable<SupportConversation> {
