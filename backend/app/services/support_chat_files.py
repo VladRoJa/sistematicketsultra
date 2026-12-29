@@ -60,7 +60,9 @@ def _write_image(stream, target: Path) -> None:
     """Endereza, reduce y vuelve a guardar: también quita la ubicación del celular."""
     try:
         with Image.open(stream, formats=("JPEG", "PNG", "WEBP")) as image:
-            limit = MAX_JPEG_PIXELS if image.format == "JPEG" else MAX_PIXELS
+            # MPO: el JPEG con datos extra que guardan muchos celulares.
+            is_jpeg = image.format in ("JPEG", "MPO")
+            limit = MAX_JPEG_PIXELS if is_jpeg else MAX_PIXELS
             if image.width * image.height > limit:
                 raise SupportChatError("La foto es demasiado grande.")
             image.draft("RGB", (MAX_IMAGE_SIDE, MAX_IMAGE_SIDE))

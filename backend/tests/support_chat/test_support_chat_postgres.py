@@ -917,6 +917,15 @@ def test_photo_is_reduced_without_location_and_only_for_its_branch(flask_app, ca
     assert _upload(flask_app, 2, cid, _photo())[0] == 404
 
 
+def test_large_phone_photo_with_extra_data_is_accepted(flask_app, call, media):
+    cid = _open(call)["id"]
+    output = io.BytesIO()
+    Image.new("RGB", (8000, 6000), "red").save(
+        output, "MPO", save_all=True, append_images=[Image.new("RGB", (400, 300))],
+    )
+    assert _upload(flask_app, 1, cid, output.getvalue())[0] == 201
+
+
 def test_video_with_text_from_support_counts_as_reply(flask_app, call, media):
     cid = _open(call)["id"]
     video = b"\0\0\0\x18ftypisom" + b"x" * 100
