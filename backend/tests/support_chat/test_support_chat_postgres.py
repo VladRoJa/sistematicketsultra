@@ -985,7 +985,7 @@ def scan(call, monkeypatch):
     )
 
     def _scan(user_id, conversation_id, **extra):
-        page = "https://suite.test/#/foto-chat/"
+        page = "https://suite.test/foto-chat/"
         status, data = call(user_id, "POST", f"/conversations/{conversation_id}/phone-code", {
             "page": page, **extra,
         })
