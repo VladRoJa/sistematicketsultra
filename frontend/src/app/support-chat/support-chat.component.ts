@@ -202,8 +202,9 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     return !message.attachment || (message.body !== 'Foto' && message.body !== 'Video');
   }
 
-  addFiles(added: File[]): void {
+  async addFiles(added: File[]): Promise<void> {
     this.actionError = '';
+    const topic = this.selected?.id;
     for (const file of added) {
       const isVideo = file.type.startsWith('video/');
       const limit = isVideo ? MAX_VIDEO_MB : MAX_IMAGE_MB;
@@ -215,8 +216,21 @@ export class SupportChatComponent implements OnInit, OnDestroy {
       } else if (this.files.length >= MAX_FILES) {
         this.actionError = `Puedes mandar hasta ${MAX_FILES} archivos a la vez.`;
       } else {
-        this.files = [...this.files, file];
+        const copy = await this.copyFile(file);
+        // Mientras se leía pudo abrir otro asunto.
+        if (this.selected?.id !== topic) return;
+        if (copy) this.files = [...this.files, copy];
+        else this.actionError = `No se pudo leer ${file.name}. Guárdalo en el celular y elígelo otra vez.`;
       }
+    }
+  }
+
+  /** Android puede retirar el permiso de lectura antes de enviar: se lee al elegirlo. */
+  private async copyFile(file: File): Promise<File | null> {
+    try {
+      return new File([await file.arrayBuffer()], file.name, { type: file.type });
+    } catch {
+      return null;
     }
   }
 
@@ -611,6 +625,9 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   private describe(error: unknown): string {
     if (error instanceof HttpErrorResponse && error.status >= 400 && error.status < 500) {
       return error.error?.mensaje || GENERIC_ERROR;
+    }
+    if (error instanceof HttpErrorResponse && error.status >= 500) {
+      return error.error?.mensaje || `El servidor no pudo completarlo (error ${error.status}).`;
     }
     return GENERIC_ERROR;
   }
