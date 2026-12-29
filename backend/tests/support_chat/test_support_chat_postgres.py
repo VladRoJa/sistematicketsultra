@@ -5,12 +5,14 @@ termine en ``_test``: la prueba borra y vuelve a crear su contenido.
 """
 from datetime import datetime, timedelta, timezone
 import importlib.util
+import io
 import os
 from pathlib import Path
 import threading
 import uuid
 
 import pytest
+from PIL import Image
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from flask import Flask
@@ -32,13 +34,13 @@ from app.models.catalogos import CatalogoClasificacion  # noqa: E402
 from app.models.departamento_model import Departamento  # noqa: E402
 from app.models.sucursal_model import Sucursal  # noqa: E402
 from app.models.support_chat import (  # noqa: E402
-    SupportConversationORM, SupportMessageORM, SupportPushDeviceORM, SupportReadMarkORM,
+    SupportAttachmentORM, SupportConversationORM, SupportMessageORM, SupportPushDeviceORM, SupportReadMarkORM,
 )
 from app.models.ticket_model import Ticket  # noqa: E402
 from app.models.user_model import UserORM  # noqa: E402
 from app.routes.support_chat_routes import support_chat_bp  # noqa: E402
 from app.routes.ticket_routes import ticket_bp  # noqa: E402
-from app.services import support_chat_push  # noqa: E402
+from app.services import support_chat_files, support_chat_push  # noqa: E402
 from app.services.support_chat_service import (  # noqa: E402
     adopt_tickets_closed_outside, close_expired_conversations,
 )
@@ -54,6 +56,7 @@ MIGRATIONS = (
     "supchatread28_add_support_read_marks.py",
     "supchatpush28_add_support_push_devices.py",
     "supchatstate28_support_chat_ticket_on_close.py",
+    "supchatfile28_add_support_attachments.py",
 )
 CENTRO, NORTE, PLAYAS = 1, 2, 3
 SISTEMAS = 7
@@ -92,7 +95,7 @@ def flask_app():
             connection.execute(text("CREATE SCHEMA public"))
         chat = {
             "support_messages", "support_conversations", "support_read_marks",
-            "support_push_devices",
+            "support_push_devices", "support_attachments",
         }
         needed = {
             "tickets", "users", "sucursales", "departamentos", "catalogo_clasificacion",
@@ -220,13 +223,14 @@ def test_migration_matches_models_and_goes_back():
             )
             for table in (
                 "support_conversations", "support_messages", "support_read_marks",
-                "support_push_devices",
+                "support_push_devices", "support_attachments",
             )
         }
 
     migrated = shape()
     tables = [model.__table__ for model in (
         SupportConversationORM, SupportMessageORM, SupportReadMarkORM, SupportPushDeviceORM,
+        SupportAttachmentORM,
     )]
     with db.engine.begin() as connection:
         _run(connection, "downgrade")
@@ -336,7 +340,7 @@ def test_migration_moves_state_from_existing_tickets(call):
             db.session.commit()
         expected[conversation["id"]] = name
     db.session.remove()
-    migration = _load_migration(MIGRATIONS[-1])
+    migration = _load_migration("supchatstate28_support_chat_ticket_on_close.py")
     with db.engine.begin() as connection:
         migration.op = Operations(MigrationContext.configure(connection))
         migration.downgrade()
@@ -853,6 +857,111 @@ def test_push_stops_when_the_account_loses_access(call, phones):
     db.session.commit()
     _open(call)
     assert phones.tick() == []
+
+
+@pytest.fixture
+def media(flask_app, monkeypatch, tmp_path):
+    monkeypatch.setitem(flask_app.config, "SUPPORT_CHAT_MEDIA_DIR", str(tmp_path / "chat"))
+    return tmp_path / "chat"
+
+
+def _photo(size=(3000, 1500), format_="JPEG", **options):
+    output = io.BytesIO()
+    Image.new("RGB", size, "red").save(output, format_, **options)
+    return output.getvalue()
+
+
+def _upload(flask_app, user_id, conversation_id, content, client_id=None, **form):
+    token = create_access_token(identity=str(user_id))
+    response = flask_app.test_client().post(
+        f"/api/support-chat/conversations/{conversation_id}/files",
+        data={"file": (io.BytesIO(content), "x.bin"), "client_id": client_id or _cid(), **form},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    db.session.remove()
+    return response.status_code, response.get_json()
+
+
+def _download(flask_app, user_id, message_id):
+    token = create_access_token(identity=str(user_id))
+    response = flask_app.test_client().get(
+        f"/api/support-chat/files/{message_id}", headers={"Authorization": f"Bearer {token}"},
+    )
+    db.session.remove()
+    return response
+
+
+def _last(call, user_id, conversation_id):
+    return call(user_id, "GET", f"/conversations/{conversation_id}/messages")[1]["messages"][-1]
+
+
+def test_photo_is_reduced_without_location_and_only_for_its_branch(flask_app, call, media):
+    cid = _open(call)["id"]
+    exif = Image.Exif()
+    exif[0x0112] = 6  # Tomada de lado.
+    exif[0x010F] = "Celular"
+    client_id = _cid()
+    for _ in range(2):
+        status, _data = _upload(flask_app, 1, cid, _photo(exif=exif), client_id)
+        assert status == 201
+    assert len(list(media.iterdir())) == 1
+    message = _last(call, 5, cid)
+    assert (message["body"], message["attachment"]["kind"], message["attachment"]["deleted"]) == (
+        "Foto", "IMAGE", False,
+    )
+    response = _download(flask_app, 5, message["id"])
+    assert (response.status_code, response.mimetype) == (200, "image/jpeg")
+    with Image.open(io.BytesIO(response.data)) as image:
+        assert (image.size, dict(image.getexif())) == ((960, 1920), {})
+    assert _download(flask_app, 2, message["id"]).status_code == 404
+    assert _upload(flask_app, 2, cid, _photo())[0] == 404
+
+
+def test_video_with_text_from_support_counts_as_reply(flask_app, call, media):
+    cid = _open(call)["id"]
+    video = b"\0\0\0\x18ftypisom" + b"x" * 100
+    status, data = _upload(flask_app, 5, cid, video, text="Así se reinicia")
+    assert (status, data["conversation"]["state"]) == (201, "IN_PROGRESS")
+    message = _last(call, 1, cid)
+    assert (message["body"], message["attachment"]["kind"]) == ("Así se reinicia", "VIDEO")
+    response = _download(flask_app, 1, message["id"])
+    assert (response.data, response.mimetype) == (video, "video/mp4")
+
+
+def test_wrong_files_leave_nothing_behind(flask_app, call, media, monkeypatch):
+    cid = _open(call)["id"]
+    for content in (
+        b"", b"<html><script>", b"\0\0\0\x18ftypheic" + b"x" * 50, _photo()[:3000],
+    ):
+        assert _upload(flask_app, 1, cid, content)[0] == 400
+    monkeypatch.setattr(support_chat_files, "MAX_IMAGE_BYTES", 100)
+    assert _upload(flask_app, 1, cid, _photo())[0] == 400
+    monkeypatch.undo()
+    # Recepción sin nombre: el mensaje se rechaza después de guardar el archivo.
+    monkeypatch.setitem(flask_app.config, "SUPPORT_CHAT_MEDIA_DIR", str(media))
+    assert _upload(flask_app, 4, cid, _photo())[0] == 400
+    assert not media.exists() or list(media.iterdir()) == []
+
+
+def test_files_are_deleted_a_week_after_closing(flask_app, call, media):
+    cid = _open(call)["id"]
+    _upload(flask_app, 1, cid, _photo())
+    base = f"/conversations/{cid}/close"
+    later = datetime.now(timezone.utc) + timedelta(days=30)
+    assert support_chat_files.delete_old_files(now=later) == 0
+    call(5, "POST", base, NOTE)
+    call(1, "POST", f"{base}/confirm", {})
+    closed = db.session.get(SupportConversationORM, cid).closed_at
+    assert support_chat_files.delete_old_files(now=closed + timedelta(days=6)) == 0
+    assert support_chat_files.delete_old_files(now=closed + timedelta(days=7)) == 1
+    assert list(media.iterdir()) == []
+    (message,) = [
+        row for row in call(1, "GET", f"/conversations/{cid}/messages")[1]["messages"]
+        if row["attachment"]
+    ]
+    assert message["attachment"]["deleted"]
+    assert _download(flask_app, 1, message["id"]).status_code == 404
+    assert _upload(flask_app, 1, cid, _photo())[0] == 409
 
 
 def test_wrong_branch_list_stops_startup():

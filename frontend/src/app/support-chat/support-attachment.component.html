@@ -1,0 +1,20 @@
+<p *ngIf="attachment.deleted; else file" class="note">
+  {{ attachment.kind === 'IMAGE' ? 'La foto se borró' : 'El video se borró' }} 7 días después del cierre.
+</p>
+
+<ng-template #file>
+  <ng-container *ngIf="url as address; else pending">
+    <a *ngIf="attachment.kind === 'IMAGE'; else video" [href]="address" target="_blank" rel="noopener"
+      aria-label="Abrir foto completa"><img [src]="address" alt="Foto del mensaje" /></a>
+    <ng-template #video>
+      <video [src]="address" controls playsinline></video>
+      <a class="download" [href]="address" [download]="'video-' + messageId">Descargar video</a>
+    </ng-template>
+  </ng-container>
+  <ng-template #pending>
+    <p *ngIf="loading" class="note" [class.note--image]="attachment.kind === 'IMAGE'">Cargando…</p>
+    <button *ngIf="!loading" type="button" (click)="load()">
+      {{ failed ? 'No cargó. Intentar otra vez' : 'Ver video (' + megabytes + ')' }}
+    </button>
+  </ng-template>
+</ng-template>

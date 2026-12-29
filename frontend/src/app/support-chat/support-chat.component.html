@@ -69,14 +69,16 @@
       <label class="field">
         Cuéntale a Sistemas
         <textarea name="newText" rows="5" maxlength="4000" [(ngModel)]="newText"
-          placeholder="Ejemplo: no abre el sistema de cobro"></textarea>
+          placeholder="Ejemplo: no abre el sistema de cobro" (paste)="onPaste($event)"></textarea>
       </label>
+      <app-support-file-picker [files]="files" [isPhone]="push.isPhone" [disabled]="busy"
+        (picked)="addFiles($event)" (removed)="removeFile($event)"></app-support-file-picker>
       <p class="muted">Sistemas recibe el aviso al momento. No tienes que elegir categoría.</p>
       <p *ngIf="nameMissing" class="error">Escribe tu nombre en «Quién escribe» para poder enviar.</p>
       <p *ngIf="actionError" class="error" role="alert">{{ actionError }}</p>
       <div class="actions">
         <button type="submit" class="button button--primary"
-          [disabled]="busy || nameMissing || !newText.trim()">Enviar a Sistemas</button>
+          [disabled]="busy || nameMissing || !newText.trim()">{{ uploadPercent === null ? 'Enviar a Sistemas' : 'Subiendo ' + uploadPercent + '%' }}</button>
         <button type="button" class="button" (click)="backToList()">Cancelar</button>
       </div>
     </form>
@@ -127,7 +129,9 @@
           <span *ngIf="message.kind === 'USER'" class="message__meta">
             <strong>{{ message.author }}</strong> {{ message.created_at | date: 'd/MM HH:mm' }}
           </span>
-          <span class="message__body">{{ message.body }}</span>
+          <app-support-attachment *ngIf="message.attachment as attachment" [messageId]="message.id"
+            [attachment]="attachment"></app-support-attachment>
+          <span *ngIf="hasText(message)" class="message__body">{{ message.body }}</span>
         </article>
       </div>
 
@@ -198,11 +202,15 @@
       </p>
 
       <form *ngIf="!isClosed && !resolutionOpen" class="composer" (ngSubmit)="send()">
+        <app-support-file-picker class="composer__files" [files]="files" [isPhone]="push.isPhone" [disabled]="busy"
+          (picked)="addFiles($event)" (removed)="removeFile($event)"></app-support-file-picker>
         <textarea name="messageText" rows="1" maxlength="4000" aria-label="Mensaje"
           placeholder="Escribe un mensaje" [(ngModel)]="messageText"
-          (keydown.enter)="onComposerEnter($event)"></textarea>
+          (keydown.enter)="onComposerEnter($event)" (paste)="onPaste($event)"></textarea>
         <button type="submit" class="button button--primary"
-          [disabled]="busy || nameMissing || !messageText.trim()">Enviar</button>
+          [disabled]="busy || nameMissing || !(messageText.trim() || files.length)">
+          {{ uploadPercent === null ? 'Enviar' : uploadPercent + '%' }}
+        </button>
       </form>
     </ng-container>
   </section>

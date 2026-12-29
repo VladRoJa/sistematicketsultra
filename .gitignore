@@ -32,6 +32,8 @@ backend/data/socios_activos/
 
 # Local/private ticket attachment storage
 backend/runtime/ticket-attachments/
+backend/runtime/support-chat/
+/private/support-chat/
 
 
 # Let's Encrypt / Certbot runtime files

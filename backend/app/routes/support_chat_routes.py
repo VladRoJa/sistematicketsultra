@@ -2,12 +2,13 @@ from __future__ import annotations
 
 from functools import wraps
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, send_file
 from flask_jwt_extended import get_jwt_identity, jwt_required
 
 from app.extensions import db
 from app.models.sucursal_model import Sucursal
 from app.models.user_model import UserORM
+from app.services import support_chat_files as files
 from app.services import support_chat_push as push
 from app.services import support_chat_service as service
 from app.utils.scope_utils import normalize_role
@@ -141,6 +142,27 @@ def create_message(user, access, conversation_id):
     return _conversation_response(
         service.post_message(user, access, conversation_id, _payload()), 201,
     )
+
+
+@support_chat_bp.post("/conversations/<int:conversation_id>/files")
+@_with_access
+def create_file_message(user, access, conversation_id):
+    upload = request.files.get("file")
+    if upload is None:
+        raise service.SupportChatError("Falta el archivo.")
+    return _conversation_response(
+        files.post_file(user, access, conversation_id, request.form.to_dict(), upload.stream), 201,
+    )
+
+
+@support_chat_bp.get("/files/<int:message_id>")
+@_with_access
+def get_file(_user, access, message_id):
+    path, mime_type = files.get_file(access, message_id)
+    response = send_file(path, mimetype=mime_type, conditional=True)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 @support_chat_bp.post("/conversations/<int:conversation_id>/take")

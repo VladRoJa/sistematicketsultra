@@ -187,6 +187,9 @@ class Config:
     # Llave privada de los avisos al celular (python -m app.utils.web_push).
     # Vacía = sin avisos. Cambiarla obliga a activar de nuevo cada equipo.
     SUPPORT_CHAT_PUSH_PRIVATE_KEY = os.getenv("SUPPORT_CHAT_PUSH_PRIVATE_KEY", "").strip()
+    SUPPORT_CHAT_MEDIA_DIR = os.getenv("SUPPORT_CHAT_MEDIA_DIR") or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runtime", "support-chat",
+    )
     SUPPORT_CHAT_PUSH_CONTACT = "https://suiteultragym.com"
 
     # Base de datos

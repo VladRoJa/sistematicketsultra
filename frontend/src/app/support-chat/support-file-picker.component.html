@@ -1,0 +1,17 @@
+<ul *ngIf="files.length" aria-label="Archivos por enviar">
+  <li *ngFor="let file of files; let position = index">
+    <span>{{ file.name }}</span>
+    <button type="button" class="remove" [disabled]="disabled" (click)="removed.emit(position)"
+      [attr.aria-label]="'Quitar ' + file.name">Quitar</button>
+  </li>
+</ul>
+
+<!-- En varios Android la galería no ofrece la cámara: por eso son dos botones. -->
+<button *ngIf="isPhone" type="button" [disabled]="disabled" (click)="camera.click()">Tomar foto</button>
+<button type="button" [disabled]="disabled" (click)="gallery.click()">
+  {{ isPhone ? 'Foto o video' : 'Adjuntar foto o video' }}
+</button>
+
+<input #camera type="file" accept="image/*" capture="environment" hidden (change)="onPick($event)" />
+<input #gallery type="file" accept="image/jpeg,image/png,image/webp,video/*" multiple hidden
+  (change)="onPick($event)" />

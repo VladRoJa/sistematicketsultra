@@ -49,6 +49,11 @@ class SupportMessageKind:
     SYSTEM = "SYSTEM"
 
 
+class SupportAttachmentKind:
+    IMAGE = "IMAGE"
+    VIDEO = "VIDEO"
+
+
 class SupportConversationORM(db.Model):
     __tablename__ = "support_conversations"
 
@@ -190,6 +195,7 @@ class SupportMessageORM(db.Model):
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=_utc_now)
 
     conversation = db.relationship("SupportConversationORM", back_populates="messages")
+    attachment = db.relationship("SupportAttachmentORM", uselist=False)
 
     __table_args__ = (
         db.UniqueConstraint(
@@ -203,6 +209,26 @@ class SupportMessageORM(db.Model):
         ),
         db.CheckConstraint("length(trim(body)) > 0", name="ck_support_messages_body"),
         db.Index("ix_support_messages_conversation_id_id", "conversation_id", "id"),
+    )
+
+
+class SupportAttachmentORM(db.Model):
+    """Foto o video de un mensaje. La fila se queda cuando el archivo se borra."""
+    __tablename__ = "support_attachments"
+
+    message_id = db.Column(
+        db.BigInteger, db.ForeignKey("support_messages.id", ondelete="RESTRICT"),
+        primary_key=True, autoincrement=False,
+    )
+    kind = db.Column(db.String(5), nullable=False)
+    storage_key = db.Column(db.String(60), nullable=False)
+    mime_type = db.Column(db.String(30), nullable=False)
+    size_bytes = db.Column(db.BigInteger, nullable=False)
+    deleted_at = db.Column(db.DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        db.UniqueConstraint("storage_key", name="uq_support_attachments_storage_key"),
+        db.CheckConstraint("kind IN ('IMAGE', 'VIDEO')", name="ck_support_attachments_kind"),
     )
 
 

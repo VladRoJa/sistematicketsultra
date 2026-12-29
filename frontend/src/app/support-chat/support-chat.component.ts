@@ -3,13 +3,15 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { Component, ElementRef, OnDestroy, OnInit, ViewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
-import { EMPTY, Observable, Subject, Subscription, timer } from 'rxjs';
-import { catchError, exhaustMap, filter, finalize, takeUntil } from 'rxjs/operators';
+import { EMPTY, Observable, Subject, Subscription, concat, defer, of, timer } from 'rxjs';
+import { catchError, exhaustMap, filter, finalize, switchMap, takeLast, takeUntil, tap } from 'rxjs/operators';
 
 import { AuthActivityService } from '../core/auth/auth-activity.service';
+import { SupportAttachmentComponent } from './support-attachment.component';
 import { SupportCategoryPickerComponent } from './support-category-picker.component';
 import { SupportChatAlertsService } from './support-chat-alerts.service';
 import { SupportChatPushService } from './support-chat-push.service';
+import { SupportFilePickerComponent } from './support-file-picker.component';
 import {
   SupportChatAccess,
   SupportChatService,
@@ -26,6 +28,9 @@ import {
 
 const MESSAGES_REFRESH_MS = 5000;
 const LIST_REFRESH_MS = 15000;
+const MAX_FILES = 5;
+const MAX_IMAGE_MB = 20;
+const MAX_VIDEO_MB = 50;
 const NAME_STORAGE_PREFIX = 'suite.supportChat.name.';
 const GENERIC_ERROR = 'No se pudo completar. Revisa tu conexión e inténtalo de nuevo.';
 
@@ -42,7 +47,10 @@ const STATE_ORDER: Record<SupportState, number> = {
 @Component({
   selector: 'app-support-chat',
   standalone: true,
-  imports: [CommonModule, FormsModule, SupportCategoryPickerComponent],
+  imports: [
+    CommonModule, FormsModule, SupportAttachmentComponent, SupportCategoryPickerComponent,
+    SupportFilePickerComponent,
+  ],
   templateUrl: './support-chat.component.html',
   styleUrls: ['./support-chat.component.css'],
 })
@@ -74,6 +82,8 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   authorName = '';
   newText = '';
   messageText = '';
+  files: File[] = [];
+  uploadPercent: number | null = null;
   /** null: Sistemas todavía no dice si fue un soporte. */
   wasSupport: boolean | null = null;
   notSupportReason: SupportNotSupportReason | null = null;
@@ -83,6 +93,8 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   private readonly destroyed = new Subject<void>();
   private messagesPolling?: Subscription;
   private draft: SupportDraft | null = null;
+  /** Reintentar un archivo conserva su identificador: el servidor no lo duplica. */
+  private readonly fileIds = new WeakMap<File, string>();
   /** Asunto que pidió abrir un aviso. */
   private requestedId: number | null = null;
 
@@ -185,6 +197,41 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     return item.id;
   }
 
+  /** «Foto» o «Video» lo pone el servidor cuando no escribieron nada. */
+  hasText(message: SupportMessage): boolean {
+    return !message.attachment || (message.body !== 'Foto' && message.body !== 'Video');
+  }
+
+  addFiles(added: File[]): void {
+    this.actionError = '';
+    for (const file of added) {
+      const isVideo = file.type.startsWith('video/');
+      const limit = isVideo ? MAX_VIDEO_MB : MAX_IMAGE_MB;
+      if (!isVideo && !file.type.startsWith('image/')) {
+        this.actionError = 'Solo se pueden mandar fotos o videos.';
+      } else if (file.size > limit * 1024 ** 2) {
+        this.actionError = `${isVideo ? 'El video' : 'La foto'} pesa más de ${limit} MB.`
+          + (isVideo ? ' Manda uno más corto.' : '');
+      } else if (this.files.length >= MAX_FILES) {
+        this.actionError = `Puedes mandar hasta ${MAX_FILES} archivos a la vez.`;
+      } else {
+        this.files = [...this.files, file];
+      }
+    }
+  }
+
+  removeFile(position: number): void {
+    this.files = this.files.filter((_file, index) => index !== position);
+  }
+
+  /** Pegar una captura de pantalla. */
+  onPaste(event: ClipboardEvent): void {
+    const pasted = Array.from(event.clipboardData?.files ?? []);
+    if (!pasted.length) return;
+    event.preventDefault();
+    this.addFiles(pasted);
+  }
+
   isMine(message: SupportMessage): boolean {
     return message.kind === 'USER' && message.side === this.access?.side;
   }
@@ -205,6 +252,7 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     this.messagesPolling?.unsubscribe();
     this.selected = null;
     this.messages = [];
+    this.files = [];
     this.actionError = '';
     this.resolutionOpen = false;
     this.composingNew = true;
@@ -226,6 +274,7 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     this.selected = conversation;
     this.messages = [];
     this.messageText = '';
+    this.files = [];
     this.draft = null;
     this.actionError = '';
     this.closeResolution();
@@ -236,7 +285,10 @@ export class SupportChatComponent implements OnInit, OnDestroy {
   createConversation(): void {
     const text = this.newText.trim();
     if (!text || this.nameMissing) return;
-    this.run(this.chat.createConversation(this.draftFor(text)), conversation => {
+    const request = this.chat.createConversation(this.draftFor(text)).pipe(
+      switchMap(conversation => this.files.length ? this.upload(conversation.id) : of(conversation)),
+    );
+    this.run(request, conversation => {
       this.newText = '';
       this.filter = 'open';
       this.refreshList().subscribe();
@@ -246,7 +298,11 @@ export class SupportChatComponent implements OnInit, OnDestroy {
 
   send(): void {
     const text = this.messageText.trim();
-    if (!text || !this.selected || this.nameMissing) return;
+    if (!this.selected || this.nameMissing || (!text && !this.files.length)) return;
+    if (this.files.length) {
+      this.run(this.upload(this.selected.id, text));
+      return;
+    }
     this.run(this.chat.sendMessage(this.selected.id, this.draftFor(text)), () => {
       this.messageText = '';
     });
@@ -352,12 +408,32 @@ export class SupportChatComponent implements OnInit, OnDestroy {
     return NAME_STORAGE_PREFIX + (this.access?.username ?? '');
   }
 
+  /** Uno por uno; lo que ya subió sale de la lista aunque falle el siguiente. */
+  private upload(conversationId: number, text = ''): Observable<SupportConversation> {
+    return concat(...this.files.map((file, index) => defer(() => {
+      const id = this.fileIds.get(file) ?? this.newClientId();
+      this.fileIds.set(file, id);
+      const draft = {
+        text: index === 0 ? text : '', client_id: id, author_name: this.authorName.trim(),
+      };
+      return this.chat
+        .sendFile(conversationId, file, draft, percent => (this.uploadPercent = percent))
+        .pipe(tap(() => {
+          this.files = this.files.filter(item => item !== file);
+          if (draft.text) this.messageText = '';
+        }));
+    }))).pipe(takeLast(1), finalize(() => (this.uploadPercent = null)));
+  }
+
+  private newClientId(): string {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+
   /** Reintentar el mismo texto conserva el identificador: el servidor no lo duplica. */
   private draftFor(text: string): SupportDraft {
     if (this.draft?.text !== text) {
-      const bytes = crypto.getRandomValues(new Uint8Array(16));
-      const id = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
-      this.draft = { text, client_id: id, author_name: '' };
+      this.draft = { text, client_id: this.newClientId(), author_name: '' };
     }
     this.draft = { ...this.draft, author_name: this.authorName.trim() };
     return this.draft;

@@ -30,6 +30,7 @@ services:
       APP_ENV: "prod"
       ROUTINE_CONTROL_ARTIFACT_DIR: "/app/runtime/routine-control/artifacts"
       TICKET_ATTACHMENT_DIR: "/app/runtime/ticket-attachments"
+      SUPPORT_CHAT_MEDIA_DIR: "/app/runtime/support-chat"
       E4_UPLOAD_DIR: "/app/runtime/inventario-e4"
 
       DISPLAY: ":99"
@@ -50,6 +51,7 @@ services:
     volumes:
       - /home/adminrdp/sistematicketsultra/uploads:/uploads
       - /home/adminrdp/sistematicketsultra/private/ticket-attachments:/app/runtime/ticket-attachments
+      - /home/adminrdp/sistematicketsultra/private/support-chat:/app/runtime/support-chat
       - /home/adminrdp/sistematicketsultra/private/inventario-e4:/app/runtime/inventario-e4
       - ./backend/.playwright:/app/.playwright
       - ${CONTACT_CENTER_PAYMENT_REFERENCE_HOST_DIR:-/home/adminrdp/sistematicketsultra/private/contact-center-payment-reference}:/app/runtime/payment-reference
@@ -221,12 +223,15 @@ services:
       - .env.docker
     environment:
       APP_ENV: "prod"
+      SUPPORT_CHAT_MEDIA_DIR: "/app/runtime/support-chat"
     command: python -m app.services.support_chat_worker
     restart: unless-stopped
     init: true
     stop_grace_period: 30s
     networks:
       - backend-net
+    volumes:
+      - /home/adminrdp/sistematicketsultra/private/support-chat:/app/runtime/support-chat
     profiles:
       - maintenance
 

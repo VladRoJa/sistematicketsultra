@@ -5,6 +5,7 @@ import logging
 import time
 
 from app import create_app, db
+from app.services.support_chat_files import delete_old_files
 from app.services.support_chat_push import (
     get_push_key,
     send_new_message_alerts,
@@ -60,6 +61,9 @@ def run_loop() -> None:
                     closed = _attempt(close_expired_conversations)
                     if closed:
                         LOGGER.info("Soportes cerrados sin confirmación: %s", closed)
+                    deleted = _attempt(delete_old_files)
+                    if deleted:
+                        LOGGER.info("Fotos y videos vencidos borrados: %s", deleted)
                     next_close = time.monotonic() + CLOSE_EVERY_SECONDS
             time.sleep(POLL_SECONDS)
 

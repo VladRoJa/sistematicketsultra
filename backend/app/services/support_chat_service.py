@@ -21,6 +21,7 @@ from app.extensions import db
 from app.models.catalogos import CatalogoClasificacion
 from app.models.sucursal_model import Sucursal
 from app.models.support_chat import (
+    SupportAttachmentKind,
     SupportClassificationStatus,
     SupportCloseResult,
     SupportConversationORM,
@@ -182,6 +183,7 @@ def serialize_conversation(conversation: SupportConversationORM) -> dict:
 
 
 def serialize_message(message: SupportMessageORM) -> dict:
+    attachment = message.attachment
     return {
         "id": message.id,
         "kind": message.kind,
@@ -189,6 +191,11 @@ def serialize_message(message: SupportMessageORM) -> dict:
         "author": message.author_label,
         "body": message.body,
         "created_at": _iso(message.created_at),
+        "attachment": attachment and {
+            "kind": attachment.kind,
+            "size_bytes": attachment.size_bytes,
+            "deleted": attachment.deleted_at is not None,
+        },
     }
 
 
@@ -219,6 +226,10 @@ def _get_conversation(access: SupportChatAccess, conversation_id: int, *, lock: 
 def _require_open(conversation) -> None:
     if conversation.state == SupportState.CLOSED:
         raise SupportChatConflictError("Este soporte ya está cerrado. Abre un asunto nuevo.")
+
+
+def require_open_conversation(access: SupportChatAccess, conversation_id: int) -> None:
+    _require_open(_get_conversation(access, conversation_id, lock=False))
 
 
 def _require_no_close_in_progress(conversation) -> None:
@@ -404,6 +415,7 @@ def list_messages(access: SupportChatAccess, conversation_id: int, *, after_id: 
     conversation = _get_conversation(access, conversation_id, lock=False)
     rows = (
         SupportMessageORM.query
+        .options(joinedload(SupportMessageORM.attachment))
         .filter(
             SupportMessageORM.conversation_id == conversation.id,
             SupportMessageORM.id > after_id,
@@ -671,8 +683,14 @@ def create_conversation(user, access: SupportChatAccess, payload: dict) -> Suppo
     return conversation
 
 
-def post_message(user, access: SupportChatAccess, conversation_id: int, payload: dict):
-    body = _text(payload.get("text"), field="El mensaje", limit=MAX_TEXT_LENGTH)
+def post_message(
+    user, access: SupportChatAccess, conversation_id: int, payload: dict, *, attachment=None,
+):
+    text = payload.get("text")
+    if attachment is not None and not text:
+        body = "Foto" if attachment.kind == SupportAttachmentKind.IMAGE else "Video"
+    else:
+        body = _text(text, field="El mensaje", limit=MAX_TEXT_LENGTH)
     client_id = _client_id(payload.get("client_id"))
     conversation = _get_conversation(access, conversation_id, lock=True)
     # Un reintento se reconoce aunque el soporte se haya cerrado mientras tanto.
@@ -690,7 +708,7 @@ def post_message(user, access: SupportChatAccess, conversation_id: int, payload:
     db.session.add(SupportMessageORM(
         conversation_id=conversation.id, kind=SupportMessageKind.USER,
         side=access.side, author_user_id=user.id, author_label=label,
-        body=body, client_id=client_id, created_at=now,
+        body=body, client_id=client_id, created_at=now, attachment=attachment,
     ))
     conversation.last_activity_at = now
     db.session.flush()
@@ -707,7 +725,8 @@ def post_message(user, access: SupportChatAccess, conversation_id: int, payload:
         _start_work(conversation, user, now)
         _mark_first_reply(conversation, now)
     elif (
-        conversation.suggested_classification_id is None
+        text
+        and conversation.suggested_classification_id is None
         and conversation.classification_status == SupportClassificationStatus.PENDING
     ):
         # «Hola, ayuda» no dice nada; el siguiente mensaje quizá sí.
