@@ -11,6 +11,9 @@
 <button type="button" [disabled]="disabled" (click)="gallery.click()">
   {{ isPhone ? 'Foto o video' : 'Adjuntar foto o video' }}
 </button>
+<button *ngIf="offerPhone && !isPhone" type="button" [disabled]="disabled" (click)="phoneRequested.emit()">
+  Usar mi celular
+</button>
 
 <input #camera type="file" accept="image/*" capture="environment" hidden (change)="onPick($event)" />
 <input #gallery type="file" accept="image/jpeg,image/png,image/webp,video/*" multiple hidden

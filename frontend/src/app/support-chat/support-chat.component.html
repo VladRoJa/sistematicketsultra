@@ -201,8 +201,18 @@
         Escribe tu nombre en «Quién escribe» para poder contestar.
       </p>
 
+      <div *ngIf="phoneCode && !isClosed" class="panel phone-code">
+        <img [src]="phoneCode" alt="Código QR para abrir en el celular" width="180" height="180" />
+        <div class="phone-code__text">
+          <strong>Escanéalo con la cámara de tu celular</strong>
+          <span class="muted">Se abre una página para mandar la foto, sin iniciar sesión. Sirve 10 minutos y solo para este asunto.</span>
+          <button type="button" class="button" (click)="closePhoneCode()">Cerrar código</button>
+        </div>
+      </div>
+
       <form *ngIf="!isClosed && !resolutionOpen" class="composer" (ngSubmit)="send()">
-        <app-support-file-picker class="composer__files" [files]="files" [isPhone]="push.isPhone" [disabled]="busy"
+        <app-support-file-picker class="composer__files" [offerPhone]="!nameMissing"
+          (phoneRequested)="openPhoneCode()" [files]="files" [isPhone]="push.isPhone" [disabled]="busy"
           (picked)="addFiles($event)" (removed)="removeFile($event)"></app-support-file-picker>
         <textarea name="messageText" rows="1" maxlength="4000" aria-label="Mensaje"
           placeholder="Escribe un mensaje" [(ngModel)]="messageText"
