@@ -132,8 +132,8 @@
   <router-outlet></router-outlet>
 </main>
 
-<app-system-daily-check-gate *ngIf="!esProveedorFunnel"></app-system-daily-check-gate>
-<app-campaign-v2-background-dock *ngIf="!esProveedorFunnel"></app-campaign-v2-background-dock>
+<app-system-daily-check-gate *ngIf="!perfilCerrado"></app-system-daily-check-gate>
+<app-campaign-v2-background-dock *ngIf="!perfilCerrado"></app-campaign-v2-background-dock>
 <app-support-chat-alert *ngIf="puedeVerSupportChat" [pushKey]="supportChatPushKey"></app-support-chat-alert>
 
 
@@ -141,7 +141,7 @@
      Suite Ultra UI v1 - Alerta flotante de tickets por validar
      ========================================================================== -->
 
-<div class="suite-floating-layer" *ngIf="!esProveedorFunnel">
+<div class="suite-floating-layer" *ngIf="!perfilCerrado">
   <section *ngIf="shouldShowCobranzaPilotEvent" class="cobranza-pilot-event" role="status"
            aria-live="polite" aria-label="Evento de cobranza">
     <mat-icon aria-hidden="true">notifications_active</mat-icon>

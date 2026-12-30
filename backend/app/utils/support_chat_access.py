@@ -14,8 +14,10 @@ from app.utils.sucursal_audience import TECHNICAL_SUCURSAL_IDS
 SUPPORT_ROLES = ROOT_ADMIN_ROLES | {"SISTEMAS"}
 # Estos roles existen en varios departamentos: solo cuentan los de Sistemas.
 SUPPORT_ROLES_IN_DEPARTMENT = {"TECNICO", "SOPORTE", "SOPORTE_SISTEMAS"}
-ROLE_RECEPTION = "RECEPCIONISTA"
-BRANCH_ROLES = {"GERENTE", ROLE_RECEPTION}
+# Cuenta de recepción que solo entra al chat; ver closed_profile_guard.
+ROLE_CHAT_RECEPTION = "RECEPCION_CHAT"
+RECEPTION_ROLES = {"RECEPCIONISTA", ROLE_CHAT_RECEPTION}
+BRANCH_ROLES = {"GERENTE"} | RECEPTION_ROLES
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,14 @@ class SupportChatAccess:
     @property
     def is_support(self) -> bool:
         return self.side == SupportSide.SUPPORT
+
+
+def is_reception(user) -> bool:
+    return normalize_role(getattr(user, "rol", None)) in RECEPTION_ROLES
+
+
+def is_chat_reception(user) -> bool:
+    return normalize_role(getattr(user, "rol", None)) == ROLE_CHAT_RECEPTION
 
 
 def enabled_branch_ids() -> frozenset[int]:

@@ -15,6 +15,11 @@ from flask import current_app
 from app.extensions import db
 from app.models.auth_refresh_session import AuthRefreshSessionORM
 from app.models.user_model import UserORM
+from app.utils.support_chat_access import is_chat_reception
+
+
+# Recepción solo entra al chat: su sesión sigue abierta aunque nadie la use.
+CHAT_RECEPTION_WINDOW = timedelta(days=7)
 
 
 class RefreshDenied(Exception):
@@ -54,29 +59,33 @@ def _new_secret():
     return secrets.token_urlsafe(48)  # 384 bits, 64 base64url chars
 
 
-def _idle_window():
+def _idle_window(user):
+    if is_chat_reception(user):
+        return CHAT_RECEPTION_WINDOW
     return timedelta(minutes=int(current_app.config["AUTH_REFRESH_IDLE_MINUTES"]))
 
 
-def _absolute_window():
+def absolute_window(user):
+    if is_chat_reception(user):
+        return CHAT_RECEPTION_WINDOW
     return timedelta(hours=int(current_app.config["AUTH_REFRESH_ABSOLUTE_HOURS"]))
 
 
-def issue_refresh(user_id):
+def issue_refresh(user):
     """Issue a session after password verification; store digest only."""
     now = utc_now()
     secret = _new_secret()
     session_id = uuid.uuid4().hex
-    expiry = now + _absolute_window()
+    expiry = now + absolute_window(user)
 
     db.session.add(
         AuthRefreshSessionORM(
             id=session_id,
-            user_id=int(user_id),
+            user_id=int(user.id),
             refresh_hash=_digest(secret),
             created_at=now,
             last_activity_at=now,
-            idle_expires_at=min(now + _idle_window(), expiry),
+            idle_expires_at=min(now + _idle_window(user), expiry),
             absolute_expires_at=expiry,
             rotation_count=0,
         )
@@ -124,7 +133,7 @@ def rotate_refresh(raw_cookie):
     row.refresh_hash = _digest(new_secret)
     row.last_activity_at = now
     row.idle_expires_at = min(
-        now + _idle_window(), _aware_utc(row.absolute_expires_at)
+        now + _idle_window(user), _aware_utc(row.absolute_expires_at)
     )
     row.rotation_count += 1
     db.session.commit()
@@ -147,6 +156,13 @@ def revoke_refresh(raw_cookie):
         row.revoked_at = utc_now()
         row.revoke_reason = "LOGOUT"
         db.session.commit()
+
+
+def revoke_user_sessions(user_id):
+    """Queue the revocation of every open session; the caller commits."""
+    AuthRefreshSessionORM.query.filter_by(user_id=user_id, revoked_at=None).update(
+        {"revoked_at": utc_now(), "revoke_reason": "PASSWORD_CHANGED"}
+    )
 
 
 def is_access_revoked(_jwt_header, jwt_payload):

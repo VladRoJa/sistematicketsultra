@@ -16,7 +16,7 @@ import { AuthService } from '../services/auth.service';
 import { ReauthModalComponent } from '../reauth-modal/reauth-modal.component';
 import { InactividadService } from '../services/inactividad.service';
 import { SessionService } from '../core/auth/session.service';
-import { FUNNEL_ORIGINAL_PATH, isFunnelProvider } from '../core/auth/funnel-provider-access';
+import { ClosedProfile, closedProfileOf } from '../core/auth/closed-profile';
 import { AuthActivityService } from '../core/auth/auth-activity.service';
 import { SessionRefreshService } from '../core/auth/session-refresh.service';
 import { CdkDragEnd, DragDropModule } from '@angular/cdk/drag-drop';
@@ -29,7 +29,7 @@ import { canAccessTrackRegionalOperational } from '../warehouse/track-intelligen
 import { canAccessContactCenter } from '../contact-center/contact-center-access.guard';
 import { withCampaignV2MenuItem } from '../marketing-campaign-v2/marketing-campaign-v2-menu';
 import { withPurchaseRequisitionMenuItem } from '../purchase-requisitions/purchase-requisition-menu';
-import { withSupportChatMenuItem } from '../support-chat/support-chat-menu';
+import { SUPPORT_CHAT_MENU_ITEM, withSupportChatMenuItem } from '../support-chat/support-chat-menu';
 import { SupportChatAlertComponent } from '../support-chat/support-chat-alert.component';
 import { SupportChatPushService } from '../support-chat/support-chat-push.service';
 import { SupportChatService } from '../support-chat/support-chat.service';
@@ -59,14 +59,14 @@ export class LayoutComponent implements OnInit, AfterViewInit, OnDestroy {
   @ViewChild('indicator', { static: true }) indicator!: ElementRef;
 
   esAdmin = false;
-  get esProveedorFunnel(): boolean {
-    return isFunnelProvider(this.session.getUser());
+  get perfilCerrado(): ClosedProfile | null {
+    return closedProfileOf(this.session.getUser());
   }
 
   irAlInicio(): void {
     this.navegarConCambio(
-      this.esProveedorFunnel ? FUNNEL_ORIGINAL_PATH : '/ver-tickets',
-      this.esProveedorFunnel ? 'Funnel Venta Nueva · Original' : 'Tickets',
+      this.perfilCerrado?.path ?? '/ver-tickets',
+      this.perfilCerrado?.label ?? 'Tickets',
     );
   }
   esSoloLectura = false;
@@ -131,7 +131,7 @@ get puedeVerAccionesFlotantesGlobales(): boolean {
     user?.username ?? ''
   ).trim().toUpperCase();
 
-  return !this.esProveedorFunnel && username !== 'ADMICORP';
+  return !this.perfilCerrado && username !== 'ADMICORP';
 }
 
 isMoreMenuActive(): boolean {
@@ -275,13 +275,13 @@ ngOnInit(): void {
   this.usuarioLabel = (u?.username || '').toString();
   this.iniciarTimerInactividad();
   this.inactividadService.registrarCallback(() => this.reiniciarTimerInactividad());
-  if (this.esProveedorFunnel) {
-    this.menuItems = [{
-      label: 'Funnel Venta Nueva · Original',
-      path: FUNNEL_ORIGINAL_PATH,
-      submenu: [],
-    }];
-    this.currentSubmenu = 'Funnel Venta Nueva · Original';
+  const perfilCerrado = this.perfilCerrado;
+  if (perfilCerrado) {
+    this.menuItems = [{ ...perfilCerrado, submenu: [] }];
+    this.currentSubmenu = perfilCerrado.label;
+    if (perfilCerrado.path === SUPPORT_CHAT_MENU_ITEM.path) {
+      this.habilitarSupportChatEnMenuSiAplica();
+    }
     return;
   }
   const menuControl = {

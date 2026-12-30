@@ -22,14 +22,20 @@ function load(file, mocks = {}) {
       inject: type => dependencies[type],
     };
     if (name === 'rxjs' || name === 'rxjs/operators') return require(name);
-    if (name.includes('funnel-provider-access')) return policy;
+    if (name.includes('funnel-provider-access')) return funnel;
+    if (name.includes('closed-profile')) return policy;
+    if (name.includes('support-chat-menu')) return chatMenu;
     if (name.includes('environment')) return { environment: { apiUrl: '/api' } };
     return new Proxy({}, { get: (_, key) => tokenTypes[key] ||= key });
   }
   new Function('require', 'module', 'exports', compiled)(fakeRequire, module, module.exports);
   return module.exports;
 }
-const policy = load('core/auth/funnel-provider-access.ts');
+const funnel = load('core/auth/funnel-provider-access.ts');
+const chatMenu = load('support-chat/support-chat-menu.ts');
+const policy = load('core/auth/closed-profile.ts');
+const reception = { rol: 'RECEPCION_CHAT', username: 'recepcion' };
+const chatPath = '/main/chat-sistemas';
 
 test('all non-Original URLs redirect for provider, including direct and hydrated JWT access', () => {
   dependencies = {
@@ -39,14 +45,14 @@ test('all non-Original URLs redirect for provider, including direct and hydrated
   };
   for (const url of ['/main/ver-tickets', '/inventario', '/pm/calendario', '/warehouse',
     '/warehouse/track', '/marketing-conversion/venta-total', '/marketing/campaigns', '/admin', '/test-select']) {
-    assert.deepEqual(policy.funnelProviderRouteGuard({}, { url }), { redirect: target });
+    assert.deepEqual(policy.closedProfileRouteGuard({}, { url }), { redirect: target });
   }
-  assert.equal(policy.funnelProviderRouteGuard({}, { url: target + '?month=2026-10' }), true);
-  assert.equal(policy.funnelProviderRouteGuard({}, { url: '/login' }), true);
+  assert.equal(policy.closedProfileRouteGuard({}, { url: target + '?month=2026-10' }), true);
+  assert.equal(policy.closedProfileRouteGuard({}, { url: '/login' }), true);
   dependencies.SessionService.getUser = () => null;
-  assert.deepEqual(policy.funnelProviderRouteGuard({}, { url: '/admin' }), { redirect: target });
+  assert.deepEqual(policy.closedProfileRouteGuard({}, { url: '/admin' }), { redirect: target });
   dependencies.SessionService.getUser = () => ({ rol: 'MARKETING' });
-  assert.equal(policy.funnelProviderRouteGuard({}, { url: '/main/ver-tickets' }), true);
+  assert.equal(policy.closedProfileRouteGuard({}, { url: '/main/ver-tickets' }), true);
 });
 
 test('provider layout creates only Original menu and never starts other module requests', () => {
@@ -90,4 +96,42 @@ test('login navigates directly to Original without delayed ticket navigation', (
   const login = new LoginComponent({ setSession() {} }, { navigate: url => navigations.push(url) });
   login.handleLoginSuccess({ token: 'jwt', user: provider });
   assert.deepEqual(navigations, [[target]]);
+});
+
+test('chat reception only reaches the chat and the public photo page', () => {
+  dependencies = {
+    SessionService: { getUser: () => reception, getToken: () => 'jwt' },
+    Router: { parseUrl: url => ({ redirect: url }) },
+  };
+  const go = url => policy.closedProfileRouteGuard({}, { url });
+  for (const url of ['/main/ver-tickets', '/inventario', '/warehouse', '/admin/usuarios', target]) {
+    assert.deepEqual(go(url), { redirect: chatPath });
+  }
+  for (const url of [chatPath, chatPath + '?asunto=3', '/login', '/foto-chat/abc']) {
+    assert.equal(go(url), true);
+  }
+  const { supportChatAccessGuard } = load('support-chat/support-chat-access.guard.ts');
+  dependencies.SupportChatService = { getAccess: () => { throw Error('must not redirect in a loop'); } };
+  assert.equal(supportChatAccessGuard(), true);
+});
+
+test('chat reception layout shows one menu item and asks only for chat access', () => {
+  const { LayoutComponent } = load('layout/layout.component.ts');
+  const unexpected = new Proxy({}, { get: (_, key) => () => { throw Error('Unexpected request: ' + key); } });
+  const chat = { getAccess: () => rxjs.of({ allowed: true, push_public_key: 'k' }) };
+  const layout = new LayoutComponent({}, unexpected, {}, {}, { getUser: () => reception },
+    { registrarCallback() {} }, { getUser: () => reception }, {}, {}, unexpected, unexpected, unexpected, chat);
+  layout.iniciarTimerInactividad = () => {};
+  layout.ngOnInit();
+  assert.deepEqual(layout.menuItems.map(item => item.path), [chatPath]);
+  assert.equal(layout.puedeVerSupportChat, true);
+  assert.equal(layout.validationSummaryIntervalId, null);
+});
+
+test('chat reception login goes straight to the chat', () => {
+  const { LoginComponent } = load('pantalla-login/pantalla-login.component.ts');
+  const navigations = [];
+  const login = new LoginComponent({ setSession() {} }, { navigate: url => navigations.push(url) });
+  login.handleLoginSuccess({ token: 'jwt', user: reception });
+  assert.deepEqual(navigations, [[chatPath]]);
 });
