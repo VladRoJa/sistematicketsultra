@@ -93,9 +93,6 @@
               </div>
               <small class="hint">PNG o JPEG, hasta 5 MB.</small>
               <p *ngIf="imageError" class="feedback feedback--error" role="alert">{{ imageError }}</p>
-              <label *ngIf="image" for="iventas-template-file-url">URL HTTPS de la imagen para el envío</label>
-              <input *ngIf="image" id="iventas-template-file-url" class="control" type="url"
-                formControlName="fileUrl" maxlength="2048" required>
             </div>
 
             <div class="field">

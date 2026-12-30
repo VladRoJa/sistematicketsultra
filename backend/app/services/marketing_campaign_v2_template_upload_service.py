@@ -4,7 +4,9 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import os
+from pathlib import Path
 import re
+from uuid import uuid4
 
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -21,6 +23,10 @@ from app.services.marketing_campaign_v2_dispatch_config_service import (
 
 
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
+IMAGE_EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg"}
+# The backend and Nginx mount the same host folder at /uploads.
+DEFAULT_IMAGE_DIR = "/uploads/iventas-templates"
+DEFAULT_IMAGE_BASE_URL = "https://suiteultragym.com/uploads/iventas-templates"
 CATEGORIES = {"MARKETING", "UTILITY"}
 QUEUED, RUNNING, FINISHED = "QUEUED", "RUNNING", "FINISHED"
 IN_REVIEW, APPROVED, REJECTED = "IN_REVIEW", "APPROVED", "REJECTED"
@@ -128,6 +134,28 @@ def _validate_catalog(data, field_count: int) -> dict:
             "file_url": file_url}
 
 
+def _image_filename(image: bytes, image_type: str) -> str:
+    # The URL is part of the template fingerprint: equal content must keep the same URL.
+    return f"{sha256(image).hexdigest()}.{IMAGE_EXTENSIONS[image_type]}"
+
+
+def _image_url(filename: str) -> str:
+    base_url = os.getenv("IVENTAS_TEMPLATE_IMAGE_BASE_URL") or DEFAULT_IMAGE_BASE_URL
+    return validate_template_file_url(f"{base_url.rstrip('/')}/{filename}")
+
+
+def _publish_image(image: bytes, filename: str) -> None:
+    directory = Path(os.getenv("IVENTAS_TEMPLATE_IMAGE_DIR") or DEFAULT_IMAGE_DIR)
+    # A missing parent means the shared volume is not mounted, so the URL would not work.
+    directory.mkdir(exist_ok=True)
+    temporary = directory / f".{uuid4().hex}.tmp"
+    try:
+        temporary.write_bytes(image)
+        temporary.replace(directory / filename)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def create_upload(data: dict, image_file, *, actor_id: int, session=None) -> Upload:
     active = session if session is not None else db.session
     template = validate_template(data)
@@ -151,13 +179,19 @@ def create_upload(data: dict, image_file, *, actor_id: int, session=None) -> Upl
             raise TemplateUploadError("Adjunta una imagen PNG o JPEG.")
 
     if catalog := template.get("catalog"):
-        if bool(image) != bool(catalog["file_url"]):
-            raise TemplateUploadError("Para usar una plantilla con imagen, adjunta el archivo e indica su URL HTTPS de envío.")
+        if catalog["file_url"] and not image:
+            raise TemplateUploadError("Adjunta el archivo de la imagen para usar su URL de envío.")
+        generated_filename = None
+        if image and not catalog["file_url"]:
+            generated_filename = _image_filename(image, image_type)
+            catalog["file_url"] = _image_url(generated_filename)
         material = {key: template[key] for key in ("name", "message", "category", "fields", "buttons")}
         material.update(variables=catalog["variables"], file_url=catalog["file_url"],
                         image_sha256=sha256(image).hexdigest() if image else None)
         catalog["fingerprint"] = sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
         _check_catalog_name(active, template)
+        if generated_filename:
+            _publish_image(image, generated_filename)
 
     branches = [{**targets[branch_id], "status": QUEUED} for branch_id in dict.fromkeys(selected)]
     row = Upload(requested_by_user_id=actor_id, status=QUEUED, template=template, branches=branches,
