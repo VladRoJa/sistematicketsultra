@@ -63,13 +63,16 @@ afectado mediante el control operativo existente con autorización explícita.
 
 - `MARKETING_CONTRACT_PAUSE_MODE=OFF|ENFORCE`, independiente del rollout de churn.
   Usa el mismo rango `CONTRACT_PAUSE_HISTORY_START` y actor técnico
-  `WAREHOUSE_AUTOMATION_USER_ID`. Captura de la fecha local y antigüedad máxima 120 min.
+  `WAREHOUSE_AUTOMATION_USER_ID`. Captura de la fecha local y antigüedad máxima 120 min
+  en cobranza y retención.
+- Reactivación manual (EXPIRED_MEMBERS y Excel/CSV) acepta la captura válida más
+  reciente de hoy o de ayer. Excluye las pausas al validar y guardar, y conserva a los demás.
 - Cobranza recurrente refresca una vez, con su sesión GASCA abierta, antes de
   preparar sucursales (también en la ruta general). El IDSocio es obligatorio aunque la plantilla no lo solicite.
 - Retención refresca antes del plan y revalida en el freeze y worker.
 - El builder EXPIRED_MEMBERS y el importador Excel/CSV de REACTIVATION/Winback
   leen la última captura; no hacen HTTP en el request. Si no hay una captura
-  reciente, bloquean. Los jobs dedicados de churn y conversión automática de
+  válida de hoy o de ayer, bloquean con un mensaje explícito. Los jobs dedicados de churn y conversión automática de
   pases conservan sus controles específicos.
 - La admisión común V2 verifica los teléfonos exactos del child y las
   identidades congeladas, incluso si el envío fue preparado antes de habilitar

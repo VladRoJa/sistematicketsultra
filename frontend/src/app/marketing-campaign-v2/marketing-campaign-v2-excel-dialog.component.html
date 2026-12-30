@@ -2,6 +2,7 @@
 <mat-dialog-content class="excel-import">
   <p class="explanation">Carga un Excel o CSV con columnas <strong>sucursal</strong> y <strong>telefono</strong>.
     El sistema valida canales, plantilla y teléfonos, y excluye la lista negra vigente.
+    En reactivación incluye <strong>id_socio</strong> para descartar los contratos en pausa.
     <strong>Guardar la campaña no envía mensajes.</strong></p>
   <p class="error" *ngIf="error" role="alert">{{ error }}</p>
 
@@ -44,8 +45,12 @@
       <dt>Campaña</dt><dd>{{ p.name }}</dd>
       <dt>Plantilla</dt><dd>{{ p.template_name }} (ID {{ p.template_id }})</dd>
       <dt>Filas del archivo</dt><dd>{{ p.rows_read }}</dd>
-      <dt>Teléfonos elegibles tras lista negra</dt><dd>{{ p.unique_recipient_count }}</dd>
+      <dt>Teléfonos elegibles</dt><dd>{{ p.unique_recipient_count }}</dd>
       <dt>Excluidos por lista negra</dt><dd>{{ p.blacklist_excluded_count }}</dd>
+      <ng-container *ngIf="p.contract_pause_exclusions">
+        <dt>Excluidos por contrato en pausa</dt><dd>{{ pausedCount }}</dd>
+        <dt>Excluidos por id_socio faltante o inválido</dt><dd>{{ unknownMemberCount }}</dd>
+      </ng-container>
       <dt>SHA-256 del archivo</dt><dd class="fingerprint">{{ p.sha256 }}</dd>
     </dl>
     <h4>Destinatarios por sucursal</h4>

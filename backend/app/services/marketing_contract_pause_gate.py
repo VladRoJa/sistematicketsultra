@@ -59,16 +59,23 @@ class PauseEvidence:
         }
 
 
-def load_pause_evidence(*, settings: PauseSettings, now: datetime, max_age_minutes: int,
-                        actor_id: int, session) -> PauseEvidence:
+def _latest_capture(*, session, days):
+    return session.query(Capture).filter(Capture.date_to.in_(days)).order_by(
+        Capture.date_to.desc(), Capture.captured_at.desc(), Capture.id.desc()).first()
+
+
+def load_pause_evidence(*, settings: PauseSettings, now: datetime, max_age_minutes: int | None,
+                        actor_id: int, session, allow_previous_day: bool = False) -> PauseEvidence:
+    """Without max_age_minutes, validity depends only on the accepted report dates."""
     day = now.astimezone(TZ).date()
-    snapshot = session.query(Capture).filter(Capture.date_to == day).order_by(
-        Capture.captured_at.desc(), Capture.id.desc()).first()
+    days = (day, day - timedelta(days=1)) if allow_previous_day else (day,)
+    snapshot = _latest_capture(session=session, days=days)
     if snapshot is None:
         raise ContractPauseBlocked("CONTRACT_PAUSE_CAPTURE_MISSING")
     at = snapshot.captured_at
-    if (at is None or at.utcoffset() is None or at.astimezone(TZ).date() != day
-            or not timedelta(0) <= now - at <= timedelta(minutes=max_age_minutes)
+    if (at is None or at.utcoffset() is None or snapshot.date_to not in days
+            or at.astimezone(TZ).date() != snapshot.date_to or at > now
+            or (max_age_minutes is not None and now - at > timedelta(minutes=max_age_minutes))
             or snapshot.date_from != settings.history_start or snapshot.actor_id != actor_id):
         raise ContractPauseBlocked("CONTRACT_PAUSE_CAPTURE_STALE_OR_SCOPE_CHANGED")
     ids = snapshot.member_ids
