@@ -72,6 +72,27 @@ def test_exact_child_and_source_identity_required(monkeypatch):
         _claim(monkeypatch,member=None,evidence_ids=(None,))
 
 
+@pytest.mark.parametrize("name,purpose,previous_day", [
+    ("REACTIVACION DOMIS","REACTIVATION",True),
+    ("COBRANZA RECURRENTE RECHAZADOS - 2026-12-15","ACTIVE_MEMBERS",False),
+    ("PREVENCION DESERCION - 2026-12-15","REACTIVATION",False),
+])
+def test_only_manual_reactivation_accepts_previous_day(monkeypatch,name,purpose,previous_day):
+    monkeypatch.setenv(shared.MODE_ENV,"ENFORCE")
+    monkeypatch.setenv("CONTRACT_PAUSE_HISTORY_START","2025-01-01")
+    monkeypatch.setenv("WAREHOUSE_AUTOMATION_USER_ID","47")
+    calls=[]
+    monkeypatch.setattr(shared,"load_pause_evidence",lambda **kw:calls.append(kw) or EVIDENCE)
+    row=NS(phone_mx10="6861000001",member_id="44",evidence_rows=[NS(member_id="44")])
+    session=Mock()
+    session.query.return_value.filter.return_value.all.return_value=[row]
+    shared.verify_protected_child(
+        campaign=NS(id=1,name=name,purpose=purpose,source="EXCEL_IMPORT",audience_definition_json={}),
+        child=NS(template_name="synthetic"),phones=("6861000001",),session=session,now=NOW)
+    assert calls[0]["allow_previous_day"] is previous_day
+    assert calls[0]["max_age_minutes"] == (None if previous_day else 120)
+
+
 def test_unrelated_and_off_do_not_query(monkeypatch):
     assert not _claim(monkeypatch,name="ENCUESTA",purpose="ACTIVE_MEMBERS",
                       member="42",evidence_ids=("42",)).query.called

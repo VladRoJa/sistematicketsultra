@@ -79,6 +79,14 @@ export class MarketingCampaignV2ExcelDialogComponent implements OnInit {
       .sort((a, b) => a.name.localeCompare(b.name));
   }
 
+  get pausedCount(): number {
+    return this.pauseExclusionCount('CONTRACT_PAUSED_REPORTED');
+  }
+
+  get unknownMemberCount(): number {
+    return this.pauseExclusionCount('CONTRACT_PAUSE_IDENTITY_UNKNOWN');
+  }
+
   onFileChange(event: Event): void {
     const input = event.target as HTMLInputElement;
     this.selectedFile = input.files?.[0] ?? null;
@@ -147,6 +155,12 @@ export class MarketingCampaignV2ExcelDialogComponent implements OnInit {
         this.error = this.errorText(error, 'No se pudo congelar la campaña.');
       },
     });
+  }
+
+  private pauseExclusionCount(reason: string): number {
+    return (this.preview?.contract_pause_exclusions ?? [])
+      .filter(row => row.reason === reason)
+      .reduce((total, row) => total + row.count, 0);
   }
 
   private errorText(error: HttpErrorResponse, fallback: string): string {

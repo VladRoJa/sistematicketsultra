@@ -125,7 +125,8 @@ def test_reactivation_pause_filter_preview_and_freeze(session, monkeypatch):
     from app.services import marketing_contract_pause_shared as shared
     from app.services.marketing_contract_pause_gate import PauseEvidence
     evidence = PauseEvidence(9, "a"*64, "b"*64, frozenset({"42"}))
-    monkeypatch.setattr(shared,"current_marketing_pause",lambda **kw:evidence)
+    calls = []
+    monkeypatch.setattr(shared,"current_marketing_pause",lambda **kw:calls.append(kw) or evidence)
     raw = ("sucursal,telefono,id_socio\n"
            "AZAHARES CUL,6861000001,42\n"
            "AZAHARES CUL,6861000002,43\n"
@@ -141,6 +142,7 @@ def test_reactivation_pause_filter_preview_and_freeze(session, monkeypatch):
     )
     assert result["recipient_count"] == 1
     assert session.query(MarketingCampaignV2RecipientORM).one().member_id == "43"
+    assert len(calls) == 2 and all(call["allow_previous_day"] is True for call in calls)
 
 
 def test_xlsx_parses_active_members_and_preserves_expiration(session):

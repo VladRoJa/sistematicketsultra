@@ -7,6 +7,7 @@ export interface CampaignV2ExcelPreview {
   rows_read: number;
   unique_recipient_count: number;
   blacklist_excluded_count: number;
+  contract_pause_exclusions?: { branch: string; reason: string; count: number }[];
   branch_counts: Record<string, number>;
   preview_fingerprint_version: string;
   preview_fingerprint: string;

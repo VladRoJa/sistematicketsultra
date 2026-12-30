@@ -1265,3 +1265,26 @@ def test_p26_9_regional_stats_capture_forwards_only_authorized_branches(
     provider.assert_not_called()
     fake_db.session.add.assert_not_called()
     fake_db.session.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["preview", "freeze"])
+def test_excel_reports_missing_pause_evidence_without_send(client, partial_access, operation):
+    browser, headers = client
+    data = {
+        "name": "Reactivacion sintetica", "purpose": "REACTIVATION", "template_id": "2",
+        "file": (BytesIO(b"synthetic"), "synthetic.csv"),
+        **({"expected_preview_fingerprint": "b" * 64} if operation == "freeze" else {}),
+    }
+    with auth(partial_access), patch.object(
+        routes, "marketing_branch_keys_by_sucursal_ids", return_value={11: "BRANCH A"},
+    ), patch.object(
+        routes, f"{operation}_excel_campaign",
+        side_effect=routes.ContractPauseBlocked("CONTRACT_PAUSE_CAPTURE_MISSING"),
+    ), patch.object(routes, "IVentasBroadcastProvider") as provider, patch.object(routes, "db"):
+        response = browser.post(
+            f"/api/marketing/campaigns-v2/excel/{operation}",
+            data=data, content_type="multipart/form-data", headers=headers,
+        )
+    assert response.status_code == 409
+    assert "de hoy o de ayer" in response.json["message"]
+    provider.assert_not_called()

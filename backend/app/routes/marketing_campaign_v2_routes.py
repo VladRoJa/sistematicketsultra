@@ -156,6 +156,8 @@ from app.services.marketing_campaign_v2_preparation_service import (
     review_previous_contacts,
     apply_previous_contacts,
 )
+from app.services.marketing_contract_pause_gate import ContractPauseBlocked
+from app.services.marketing_contract_pause_shared import pause_block_message
 from app.services.marketing_campaign_v2_preflight_service import (
     CampaignV2PreflightPlan,
     build_campaign_v2_preflight,
@@ -461,6 +463,8 @@ def campaign_v2_excel_preview_endpoint():
         return _error(str(exc), 403)
     except (ExcelCampaignImportValidationError, MarketingCampaignV2RouteValidationError) as exc:
         return _error(str(exc), 400)
+    except ContractPauseBlocked as exc:
+        return _error(pause_block_message(exc), 409)
     except Exception:
         current_app.logger.exception("Campaign V2 Excel preview failed")
         return _error("Falló la validación del Excel de campaña.", 500)
@@ -494,6 +498,8 @@ def campaign_v2_excel_freeze_endpoint():
         return _error(str(exc), 400)
     except ExcelCampaignImportConflictError as exc:
         return _error(str(exc), 409)
+    except ContractPauseBlocked as exc:
+        return _error(pause_block_message(exc), 409)
     except Exception:
         current_app.logger.exception("Campaign V2 Excel freeze failed")
         return _error("No fue posible congelar el Excel de campaña.", 500)
@@ -549,6 +555,8 @@ def campaign_v2_preview_endpoint():
         return _error(str(exc), 403)
     except (MarketingCampaignV2RouteValidationError, MarketingCampaignV2CreationValidationError) as exc:
         return _error(str(exc), 400)
+    except ContractPauseBlocked as exc:
+        return _error(pause_block_message(exc), 409)
     except Exception:
         return _error("Falló el Preview de Campaign V2.", 500)
 
@@ -610,6 +618,8 @@ def campaign_v2_preview_detail_endpoint():
         return _error(str(exc), 403)
     except (MarketingCampaignV2RouteValidationError, audience.MarketingCampaignV2AudienceValidationError) as exc:
         return _error(str(exc), 400)
+    except ContractPauseBlocked as exc:
+        return _error(pause_block_message(exc), 409)
     except RuntimeError:
         return _error("El detalle ya no coincide con el Preview de Campaign V2.", 409)
     except Exception:
@@ -674,6 +684,8 @@ def freeze_campaign_v2_endpoint():
         return _error(str(exc), 400)
     except (MarketingCampaignV2PreviewMismatchError, MarketingCampaignV2EmptyAudienceError) as exc:
         return _error(str(exc), 409)
+    except ContractPauseBlocked as exc:
+        return _error(pause_block_message(exc), 409)
     except MarketingCampaignV2PersistenceError:
         return _error("No fue posible congelar Campaign V2.", 500)
     except Exception:

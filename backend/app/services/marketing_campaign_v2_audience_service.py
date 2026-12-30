@@ -706,7 +706,7 @@ def _build_campaign_v2_audience_plan(
 
     if normalized_source == SOURCE_EXPIRED_MEMBERS:
         from app.services.marketing_contract_pause_shared import current_marketing_pause, filter_rows
-        pause_evidence = current_marketing_pause(session=active_session)
+        pause_evidence = current_marketing_pause(session=active_session, allow_previous_day=True)
         if pause_evidence is not None:
             valid_rows, pause_exclusions = filter_rows(
                 valid_rows, evidence=pause_evidence, member_id=lambda r:r.member_id,

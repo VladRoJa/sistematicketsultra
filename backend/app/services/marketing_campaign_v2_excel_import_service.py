@@ -220,7 +220,7 @@ def _compile(
     )
     sendable = [r for r in recipients if r["phone"] not in blocked]
     from app.services.marketing_contract_pause_shared import reactivation_scope, current_marketing_pause, filter_rows
-    pause_evidence = (current_marketing_pause(session=session)
+    pause_evidence = (current_marketing_pause(session=session, allow_previous_day=True)
         if reactivation_scope(name=campaign_name, purpose=normalized_purpose) else None)
     pause_exclusions = []
     if pause_evidence is not None:

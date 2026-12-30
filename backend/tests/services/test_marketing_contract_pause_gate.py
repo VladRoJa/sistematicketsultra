@@ -3,6 +3,8 @@ from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
 import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
 from app.services import marketing_contract_pause_gate as gate
 from app.services.marketing_contract_pause_preview import identity_digest, pause_decision
@@ -86,6 +88,47 @@ def test_incomplete_or_stale_snapshot_blocks(field, value, reason):
     setattr(snapshot, field, value)
     with pytest.raises(gate.ContractPauseBlocked, match=reason):
         load(session)
+
+
+def test_previous_day_is_accepted_only_when_requested():
+    session, snapshot, upload, audit = evidence_fixture()
+    yesterday = DAY - timedelta(days=1)
+    snapshot.date_to = upload.date_to = yesterday
+    audit.details["date_to"] = yesterday.isoformat()
+    snapshot.captured_at = NOW - timedelta(days=1)
+
+    def load_manual():
+        return gate.load_pause_evidence(settings=SETTINGS, now=NOW, max_age_minutes=None,
+            actor_id=47, session=session, allow_previous_day=True)
+
+    assert load_manual().capture_id == 19
+    with pytest.raises(gate.ContractPauseBlocked, match="STALE_OR_SCOPE_CHANGED"):
+        load(session)
+    snapshot.date_to = DAY - timedelta(days=2)
+    snapshot.captured_at = NOW - timedelta(days=2)
+    with pytest.raises(gate.ContractPauseBlocked, match="STALE_OR_SCOPE_CHANGED"):
+        load_manual()
+
+
+def test_latest_capture_prefers_today_and_ignores_older_days():
+    engine = create_engine("sqlite://")
+    gate.Capture.__table__.create(engine)
+    with Session(engine) as session:
+        def add(ident, day, hour):
+            session.add(gate.Capture(
+                id=ident, warehouse_upload_id=ident, actor_id=47, date_from=START, date_to=day,
+                captured_at=datetime(day.year, day.month, day.day, hour, tzinfo=timezone.utc),
+                raw_sha256=RAW, identity_sha256=RAW, row_count=1, member_count=1, member_ids=["1"]))
+            session.commit()
+        days = (DAY, DAY - timedelta(days=1))
+        add(1, DAY - timedelta(days=2), 20)
+        assert gate._latest_capture(session=session, days=days) is None
+        add(2, DAY - timedelta(days=1), 16)
+        add(3, DAY - timedelta(days=1), 20)
+        assert gate._latest_capture(session=session, days=days).id == 3
+        add(4, DAY, 9)
+        assert gate._latest_capture(session=session, days=days).id == 4
+    engine.dispose()
 
 
 def test_raw_and_audit_provenance_required():

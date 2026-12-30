@@ -31,13 +31,25 @@ def _actor():
     return actor
 
 
-def current_marketing_pause(*, session, now=None):
+def pause_block_message(exc):
+    """Operator text for a request blocked by missing or invalid pause evidence."""
+    code = str(exc)
+    if code in {"CONTRACT_PAUSE_CAPTURE_MISSING", "CONTRACT_PAUSE_CAPTURE_STALE_OR_SCOPE_CHANGED"}:
+        return ("No hay un listado válido de contratos en pausa de hoy o de ayer. "
+                "Pide a Sistemas que lo actualice y vuelve a validar.")
+    return f"No se pudo comprobar el listado de contratos en pausa. Avisa a Sistemas ({code})."
+
+
+def current_marketing_pause(*, session, now=None, allow_previous_day=False):
+    """Manual reactivation accepts yesterday's report; automated jobs keep the strict window."""
     at = now or datetime.now(timezone.utc)
     settings = marketing_pause_settings(at.astimezone(TZ).date())
     if settings is None:
         return None
-    return load_pause_evidence(settings=settings, now=at, max_age_minutes=MAX_AGE_MINUTES,
-                               actor_id=_actor(), session=session)
+    return load_pause_evidence(settings=settings, now=at,
+                               max_age_minutes=None if allow_previous_day else MAX_AGE_MINUTES,
+                               actor_id=_actor(), session=session,
+                               allow_previous_day=allow_previous_day)
 
 
 def refresh_marketing_pause(*, day, session, page=None, reportes_url=None):
@@ -126,16 +138,16 @@ def verify_protected_child(*, campaign, child, phones, session, now):
     name = str(getattr(campaign, "name", "") or "")
     if job in {"reports.churn_mensual_iventas", "reports.pass_conversion_iventas"}:
         return
-    protected = (
+    automated = (
         job == "cobranza_recurrente_rechazados"
         or name.startswith("COBRANZA RECURRENTE RECHAZADOS - ")
         or is_retention_campaign(campaign, child)
-        or reactivation_scope(name=name, purpose=getattr(campaign, "purpose", None),
-                              source=getattr(campaign, "source", None))
     )
-    if not protected:
+    if not automated and not reactivation_scope(
+            name=name, purpose=getattr(campaign, "purpose", None),
+            source=getattr(campaign, "source", None)):
         return
-    evidence = current_marketing_pause(session=session, now=now)
+    evidence = current_marketing_pause(session=session, now=now, allow_previous_day=not automated)
     if evidence is None:
         return
     rows = session.query(Recipient).filter(
