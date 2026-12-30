@@ -10,7 +10,7 @@ No se definió un conjunto de sucursales para iVentas en este cambio: esa aproba
 
 ## Frontera de autorización
 
-`register_funnel_provider_guard()` se registra en `create_app()` antes de los demás controles de negocio. Para un JWT válido consulta el usuario persistido; no confía en el rol o sucursales del JWT para ampliar permisos. Un cambio del rol efectivo a proveedor restringe incluso tokens anteriores con claims administrativos.
+`register_closed_profile_guard()` se registra en `create_app()` antes de los demás controles de negocio. Para un JWT válido consulta el usuario persistido; no confía en el rol o sucursales del JWT para ampliar permisos. Un cambio del rol efectivo a proveedor restringe incluso tokens anteriores con claims administrativos.
 
 Lista permitida por método y endpoint:
 
