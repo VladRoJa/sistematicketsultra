@@ -8,7 +8,8 @@ from app import create_app
 from app.config import Config
 from app.models.user_model import UserORM
 from app.routes import marketing_sales_funnel_routes as funnel
-from app.services.funnel_provider_access import AUTH_OPERATIONS, FUNNEL_OPERATION, PROVEEDOR_FUNNEL_ORIGINAL
+from app.services.closed_profile_guard import AUTH_OPERATIONS
+from app.services.funnel_provider_access import FUNNEL_OPERATION, PROVEEDOR_FUNNEL_ORIGINAL
 from app.services.marketing_access import MarketingAuthorizationError, resolve_marketing_access
 
 

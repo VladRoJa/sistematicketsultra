@@ -1,8 +1,10 @@
 # app/routes/usuarios_routes.py
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, current_app, request, jsonify
 from werkzeug.security import generate_password_hash
 from app.extensions import db
 from app.models.user_model import UserORM
+from app.services.auth_refresh_service import revoke_user_sessions
+from app.utils.support_chat_access import is_chat_reception
 import re
 import os
 from flask_jwt_extended import jwt_required, get_jwt_identity
@@ -158,6 +160,9 @@ def editar_usuario(user_id):
             }), 400
 
         u.password = generate_password_hash(password)
+        if is_chat_reception(u) and current_app.config.get("AUTH_REFRESH_ENABLED"):
+            # Su sesión dura días: la contraseña nueva debe cerrar las abiertas.
+            revoke_user_sessions(u.id)
 
     if 'rol' in data:
         u.rol = data['rol']

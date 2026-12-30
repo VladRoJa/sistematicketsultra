@@ -68,9 +68,11 @@ test('trusted user interaction advances 45-minute idle clock without mousemove w
   Date.now = () => now;
   try {
     const { Class } = loadClass(
-      'core/auth/auth-activity.service.ts', 'AuthActivityService', {}
+      'core/auth/auth-activity.service.ts', 'AuthActivityService',
+      { './closed-profile': { CHAT_RECEPTION_ROLE: 'RECEPCION_CHAT' } }
     );
-    const activity = new Class();
+    let role = 'GERENTE';
+    const activity = new Class({ getRol: () => role });
     activity.initializeIfAbsent();
     assert.equal(activity.millisecondsUntilIdle(), 45 * 60_000);
     now += 500;
@@ -90,6 +92,12 @@ test('trusted user interaction advances 45-minute idle clock without mousemove w
     assert.equal(activity.millisecondsUntilIdle(), 0);
     activity.initializeIfAbsent();
     assert.equal(activity.millisecondsUntilIdle(), 0, 'reload never resets a stale clock');
+    role = 'RECEPCION_CHAT';
+    assert.equal(activity.isRecent(), true, 'reception keeps renewing without interaction');
+    assert.equal(activity.millisecondsUntilIdle(), 45 * 60_000);
+    activity.lock();
+    assert.equal(activity.isRecent(), false);
+    role = 'GERENTE';
     activity.clear();
     assert.equal(store.size, 0);
   } finally {

@@ -1,7 +1,7 @@
 // src/app/app.routes.ts
 
 import { Routes } from '@angular/router';
-import { funnelProviderRouteGuard } from './core/auth/funnel-provider-access';
+import { closedProfileRouteGuard } from './core/auth/closed-profile';
 import { LoginComponent } from './pantalla-login/pantalla-login.component';
 import { MainComponent } from './main/main.component';
 import { PantallaVerTicketsComponent } from './pantalla-ver-tickets/pantalla-ver-tickets.component';
@@ -343,6 +343,6 @@ const applicationRoutes: Routes = [
 
 export const routes: Routes = [{
   path: '',
-  canActivateChild: [funnelProviderRouteGuard],
+  canActivateChild: [closedProfileRouteGuard],
   children: applicationRoutes,
 }];

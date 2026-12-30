@@ -12,8 +12,7 @@ from app.services import support_chat_files as files
 from app.services import support_chat_phone as phone
 from app.services import support_chat_push as push
 from app.services import support_chat_service as service
-from app.utils.scope_utils import normalize_role
-from app.utils.support_chat_access import ROLE_RECEPTION, get_support_chat_access
+from app.utils.support_chat_access import get_support_chat_access, is_reception
 
 
 support_chat_bp = Blueprint("support_chat", __name__)
@@ -74,7 +73,7 @@ def get_access():
         "side": access.side,
         "branch_name": branch_name,
         "username": user.username,
-        "name_required": normalize_role(user.rol) == ROLE_RECEPTION,
+        "name_required": is_reception(user),
     }), 200
 
 

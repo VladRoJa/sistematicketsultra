@@ -35,11 +35,10 @@ from app.models.support_chat import (
 from app.models.ticket_model import Ticket
 from app.services.support_chat_hours import AUTO_CLOSE_AFTER, add_open_time
 from app.services.support_chat_suggestion import suggest_classification
-from app.utils.scope_utils import normalize_role
 from app.utils.support_chat_access import (
-    ROLE_RECEPTION,
     SupportChatAccess,
     get_support_department_id,
+    is_reception,
 )
 
 
@@ -130,11 +129,11 @@ def author_label(user, access: SupportChatAccess, branch_name: str, declared_nam
         if not isinstance(declared_name, str) or len(declared_name.strip()) > MAX_NAME_LENGTH:
             raise SupportChatError(f"El nombre admite hasta {MAX_NAME_LENGTH} caracteres.")
         name = _single_line(declared_name)
-    is_reception = normalize_role(user.rol) == ROLE_RECEPTION
-    if is_reception and not name:
+    from_reception = is_reception(user)
+    if from_reception and not name:
         # La cuenta es compartida: sin nombre no se sabría quién reportó.
         raise SupportChatError("Escribe tu nombre para reportar.")
-    area = "Recepción" if is_reception else "Gerencia"
+    area = "Recepción" if from_reception else "Gerencia"
     return f"{name or user.username} · {area} {branch_name}"
 
 

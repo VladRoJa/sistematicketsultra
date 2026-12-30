@@ -147,6 +147,8 @@ def seed(flask_app):
         (7, "TECMANT", "TECNICO", 1000, 1),
         (8, "ADMIN", "ADMINISTRADOR", 1000, SISTEMAS),
         (9, "LECTOR", "LECTOR_GLOBAL", 1000, 2),
+        (10, "CHATCENTRO", "RECEPCION_CHAT", CENTRO, 2),
+        (11, "CHATPLAYAS", "RECEPCION_CHAT", PLAYAS, 2),
     ):
         db.session.add(UserORM(
             id=user_id, username=username, password="x", rol=role,
@@ -249,8 +251,9 @@ def test_access_by_role_branch_and_pilot(flask_app, call):
         assert status == 200
         return data.get("side") if data["allowed"] else None
 
-    assert [side(n) for n in range(1, 10)] == [
+    assert [side(n) for n in range(1, 12)] == [
         "BRANCH", "BRANCH", None, "BRANCH", "SUPPORT", "SUPPORT", None, "SUPPORT", None,
+        "BRANCH", None,
     ]
     assert call(3, "GET", "/conversations")[0] == 403
 

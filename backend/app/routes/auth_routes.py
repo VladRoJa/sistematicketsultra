@@ -14,7 +14,7 @@ from app.config import Config
 import json
 from app. utils.error_handler import manejar_error
 from app.services.auth_refresh_service import (
-    RefreshDenied, issue_refresh, rotate_refresh, revoke_refresh,
+    RefreshDenied, absolute_window, issue_refresh, rotate_refresh, revoke_refresh,
 )
 
 
@@ -40,11 +40,11 @@ def _origin_allowed():
     )
 
 
-def _set_refresh_cookie(response, value):
+def _set_refresh_cookie(response, value, user):
     response.set_cookie(
         current_app.config.get("AUTH_REFRESH_COOKIE_NAME", "suite_refresh"),
         value,
-        max_age=int(current_app.config.get("AUTH_REFRESH_ABSOLUTE_HOURS", 12)) * 3600,
+        max_age=int(absolute_window(user).total_seconds()),
         httponly=True,
         secure=True,
         samesite="Strict",
@@ -110,7 +110,7 @@ def login():
                     # legacy JWT-only contract, never a refresh session.
                     if not _origin_allowed():
                         return jsonify({"error": "INVALID_ORIGIN"}), 403
-                    refresh_cookie, session_id = issue_refresh(user.id)
+                    refresh_cookie, session_id = issue_refresh(user)
 
                 token = create_access_token(
                     identity=str(user.id),
@@ -125,7 +125,7 @@ def login():
                 })
                 response.headers["Cache-Control"] = "no-store"
                 if refresh_cookie:
-                    _set_refresh_cookie(response, refresh_cookie)
+                    _set_refresh_cookie(response, refresh_cookie, user)
                 return response, 200
             else:
                 logger.warning(f"Intento de login fallido: contraseña incorrecta para usuario '{username}'.")
@@ -166,7 +166,7 @@ def refresh_session():
         "token": access_token,
         "user": _user_response(user),
     })
-    return _set_refresh_cookie(response, rotated_cookie), 200
+    return _set_refresh_cookie(response, rotated_cookie, user), 200
 
 
 @auth_bp.route("/logout", methods=["POST"])
