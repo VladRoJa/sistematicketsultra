@@ -39,7 +39,6 @@ export class MarketingCampaignV2TemplateUploadDialogComponent implements OnInit 
     message: new FormControl('', { nonNullable: true, validators: Validators.required }),
     category: new FormControl<IventasTemplateCategory>('MARKETING', { nonNullable: true }),
     purpose: new FormControl<CampaignV2Purpose>('UNCLASSIFIED', { nonNullable: true }),
-    fileUrl: new FormControl('', { nonNullable: true }),
     branchIds: new FormControl<number[]>([], { nonNullable: true, validators: Validators.required }),
   });
   readonly statusLabels: Record<IventasTemplateUploadStatus, string> = {
@@ -84,9 +83,9 @@ export class MarketingCampaignV2TemplateUploadDialogComponent implements OnInit 
   }
 
   get canSubmit(): boolean {
-    const { name, message, fileUrl } = this.form.getRawValue();
+    const { name, message } = this.form.getRawValue();
     return Boolean(this.data?.enabled && !this.saving && this.form.valid && name.trim() && message.trim()
-      && !this.imageError && (!this.image || /^https:\/\//i.test(fileUrl.trim()))
+      && !this.imageError
       && this.fields.every(field => field.source.value) && this.buttons.every(button => button.value.trim()));
   }
 
@@ -183,7 +182,6 @@ export class MarketingCampaignV2TemplateUploadDialogComponent implements OnInit 
   removeImage(input: HTMLInputElement): void {
     this.image = null;
     this.imageError = '';
-    this.form.controls.fileUrl.reset();
     input.value = '';
   }
 
@@ -214,7 +212,6 @@ export class MarketingCampaignV2TemplateUploadDialogComponent implements OnInit 
       catalog: {
         purpose: request.purpose,
         sources: this.fields.map(field => field.source.value),
-        file_url: this.image ? request.fileUrl.trim() : '',
       },
     }));
     if (this.image) {

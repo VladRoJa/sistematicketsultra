@@ -1560,6 +1560,10 @@ def manage_campaign_v2_template_uploads():
     except TemplateUploadError as exc:
         db.session.rollback()
         return _error(str(exc), 400)
+    except OSError:
+        db.session.rollback()
+        current_app.logger.exception("No se pudo publicar la imagen de una plantilla iVentas.")
+        return _error("No se pudo publicar la imagen. La carga no se registró.", 500)
 
 
 @marketing_campaign_v2_bp.get("/campaigns-v2/dispatch/catalog-branches")

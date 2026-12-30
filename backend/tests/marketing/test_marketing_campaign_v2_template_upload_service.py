@@ -1,6 +1,7 @@
 import json
 import os
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -131,6 +132,14 @@ def test_http_protects_upload_and_only_queues_for_admin(session, monkeypatch):
     assert response.status_code == 201
     assert response.get_json()["status"] == service.QUEUED
 
+    def unavailable(*_args, **_kwargs):
+        raise OSError("/uploads no disponible")
+
+    monkeypatch.setattr(routes, "create_upload", unavailable)
+    response = client.post(url, data={"template": json.dumps(_request())}, headers=auth)
+    assert response.status_code == 500
+    assert "/uploads" not in response.get_data(as_text=True)
+
 
 def test_worker_processes_two_separate_account_logins(session, monkeypatch):
     from sqlalchemy.orm import scoped_session, sessionmaker
@@ -217,15 +226,66 @@ def test_changed_channel_cannot_publish_catalog_entry(session, monkeypatch):
     assert service.upload_history(session=session)[0]["branches"][0]["status"] == "VERIFY"
 
 
-def test_catalog_requires_source_for_each_field_and_send_url_for_an_image(session):
+def test_catalog_requires_source_for_each_field_and_file_for_a_send_url(session):
     with pytest.raises(service.TemplateUploadError, match="cada campo"):
         service.create_upload(_request(
             catalog={"purpose": "ACTIVE_MEMBERS", "sources": []},
         ), None, actor_id=47, session=session)
-    with pytest.raises(service.TemplateUploadError, match="URL HTTPS"):
+    with pytest.raises(service.TemplateUploadError, match="Adjunta el archivo"):
+        service.create_upload(_request(
+            catalog={"purpose": "ACTIVE_MEMBERS", "sources": ["first_name"],
+                     "file_url": "https://example.test/image.png"},
+        ), None, actor_id=47, session=session)
+
+
+@pytest.mark.parametrize(("image", "extension"), [
+    (b"\x89PNG\r\n\x1a\nsynthetic", "png"), (b"\xff\xd8\xffsynthetic", "jpg"),
+])
+def test_image_gets_stable_public_url_that_reaches_the_catalog(session, monkeypatch, tmp_path, image, extension):
+    directory = tmp_path / "iventas-templates"
+    monkeypatch.setenv("IVENTAS_TEMPLATE_IMAGE_DIR", str(directory))
+    monkeypatch.delenv("IVENTAS_TEMPLATE_IMAGE_BASE_URL", raising=False)
+    monkeypatch.setattr(service, "resolve_dispatch_channel_binding",
+                        lambda sucursal_id, **_: SimpleNamespace(provider_channel_id=f"channel-{sucursal_id}"))
+    catalog = {"purpose": "ACTIVE_MEMBERS", "sources": ["first_name"]}
+    # The same template can be queued later for another branch.
+    first, second = (
+        service.create_upload(_request(branch_ids=[branch], catalog=catalog), BytesIO(image), actor_id=47, session=session)
+        for branch in (1, 2)
+    )
+    filename = f"{sha256(image).hexdigest()}.{extension}"
+    url = f"https://suiteultragym.com/uploads/iventas-templates/{filename}"
+    assert first.template["catalog"] == second.template["catalog"]
+    assert first.template["catalog"]["file_url"] == url
+    assert [path.name for path in directory.iterdir()] == [filename]
+    assert (directory / filename).read_bytes() == image
+
+    upload_id = first.id
+    service.claim_next_branch(session)
+    service.finish_branch(session, upload_id, 1, service.IN_REVIEW)
+    service.claim_due_review(session)
+    service.finish_review(session, upload_id, 1, service.APPROVED, "Aprobada por iVentas")
+    assert session.query(MarketingCampaignV2TemplateORM).one().metadata_json == {"file_url": url}
+    assert (directory / filename).exists()
+
+
+def test_explicit_image_url_is_preserved(session, monkeypatch, tmp_path):
+    monkeypatch.setenv("IVENTAS_TEMPLATE_IMAGE_DIR", str(tmp_path / "images"))
+    url = "https://example.test/image.png"
+    upload = service.create_upload(_request(
+        catalog={"purpose": "ACTIVE_MEMBERS", "sources": ["first_name"], "file_url": url},
+    ), BytesIO(b"\x89PNG\r\n\x1a\nsynthetic"), actor_id=47, session=session)
+    assert upload.template["catalog"]["file_url"] == url
+    assert not (tmp_path / "images").exists()
+
+
+def test_missing_shared_volume_does_not_queue_upload(session, monkeypatch, tmp_path):
+    monkeypatch.setenv("IVENTAS_TEMPLATE_IMAGE_DIR", str(tmp_path / "missing" / "images"))
+    with pytest.raises(OSError):
         service.create_upload(_request(
             catalog={"purpose": "ACTIVE_MEMBERS", "sources": ["first_name"]},
         ), BytesIO(b"\x89PNG\r\n\x1a\nsynthetic"), actor_id=47, session=session)
+    assert not service.upload_history(session=session)
 
 
 def test_same_name_cannot_queue_different_content(session):

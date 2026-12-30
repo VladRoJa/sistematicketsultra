@@ -140,7 +140,7 @@ def run(base, screenshots=None):
         expect(execute).to_be_disabled()
         file_input.set_input_files({"name": "piloto.png", "mimeType": "image/png", "buffer": PNG})
         expect(dialog.get_by_text("piloto.png", exact=True)).to_be_visible()
-        dialog.get_by_label("URL HTTPS de la imagen para el envío").fill("https://example.test/piloto.png")
+        expect(dialog.get_by_label("URL HTTPS de la imagen para el envío")).to_have_count(0)
         dialog.get_by_role("button", name="Agregar botón").click()
         expect(execute).to_be_disabled()
         dialog.get_by_label("Texto del botón 1").fill("Ver más")
@@ -155,8 +155,7 @@ def run(base, screenshots=None):
             "name": "piloto_ux", "category": "UTILITY", "branch_ids": [1, 2],
             "message": "Aviso: Hola Ana, recibimos tu solicitud.",
             "fields": [{"start": 12, "end": 15}], "buttons": ["Ver más"],
-            "catalog": {"purpose": "ACTIVE_MEMBERS", "sources": ["first_name"],
-                        "file_url": "https://example.test/piloto.png"},
+            "catalog": {"purpose": "ACTIVE_MEMBERS", "sources": ["first_name"]},
         }], requests
         uploads[0]["status"] = "FINISHED"
         uploads[0]["branches"][0]["status"] = "APPROVED"
@@ -172,7 +171,7 @@ def run(base, screenshots=None):
         dialog.get_by_role("button", name="Ver detalle").click()
         expect(dialog.get_by_role("button", name="Prueba de envío", exact=True)).to_be_visible()
         expect(dialog.get_by_label("Nombre exacto iVentas")).not_to_be_editable()
-        print("TEMPLATE_UPLOAD_BROWSER_PASS: variable source, media URL, approval history and catalog detail")
+        print("TEMPLATE_UPLOAD_BROWSER_PASS: variable source, image without manual URL, approval history and catalog detail")
         context.close()
         browser.close()
 
