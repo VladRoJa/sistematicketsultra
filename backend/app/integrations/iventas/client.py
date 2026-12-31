@@ -27,6 +27,9 @@ import requests
 DEFAULT_BASE_URL = "https://rest.iventas.mx"
 CONTACTS_PATH = "/v1/integrations/contacts"
 
+VIEW_LEADS = "leads"
+VIEW_ALL = "all"
+
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 10.0
 DEFAULT_READ_TIMEOUT_SECONDS = 30.0
 
@@ -124,6 +127,9 @@ class IventasPage:
 
     provider_branch_code: str | None
     provider_branch_label: str | None
+
+    # None solo si el proveedor no envía el campo.
+    provider_view: str | None = None
 
 
 class IventasClient:
@@ -354,6 +360,17 @@ class IventasClient:
                 "Falta objeto 'pagination'."
             )
 
+        provider_view = payload.get("view")
+
+        if provider_view not in (
+            None,
+            VIEW_LEADS,
+            VIEW_ALL,
+        ):
+            raise IventasPayloadError(
+                "'view' tiene un valor no soportado."
+            )
+
         has_more = bool(
             pagination.get("hasMore")
         )
@@ -416,6 +433,7 @@ class IventasClient:
             provider_branch_label=(
                 provider_branch_label
             ),
+            provider_view=provider_view,
         )
 
     def fetch_page(

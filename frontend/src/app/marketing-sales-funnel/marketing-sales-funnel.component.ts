@@ -703,7 +703,7 @@ export class MarketingSalesFunnelComponent implements OnInit {
       {
         label: 'Leads CRM',
         value: this.formatInteger(summary.leads_meta),
-        supportingText: 'Primer mensaje con origen publicitario identificado',
+        supportingText: 'Leads del mes registrados por iVentas',
         metric: summary.leads_meta === null ? null : 'leads_meta',
         icon: 'phone_in_talk',
         cssClass: 'summary-kpi--blue',

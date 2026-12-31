@@ -408,6 +408,7 @@ def apply_iventas_raw_page_parse_metadata(
     raw_page.contacts_count = (
         parsed_contacts_count
     )
+    raw_page.provider_view = page.provider_view
 
     session_value.commit()
 
