@@ -17,7 +17,10 @@ export interface MarketingSalesFunnelMetrics {
 
   iventas_contacts: number | null;
   leads_iventas: number | null;
+  /** Leads del Funnel; el nombre se conserva por contrato HTTP. */
   leads_meta: number | null;
+  /** Subconjunto de leads_meta con origen publicitario. */
+  leads_ads: number | null;
 
   visits_total: number;
   visits_iventas: number | null;

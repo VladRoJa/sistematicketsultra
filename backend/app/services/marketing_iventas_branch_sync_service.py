@@ -30,6 +30,7 @@ from typing import Any
 
 from app.extensions import db
 from app.integrations.iventas import IventasClient
+from app.integrations.iventas.client import VIEW_LEADS
 from app.models import (
     MarketingIventasRawPageORM,
     MarketingIventasSyncRunORM,
@@ -346,6 +347,17 @@ def sync_iventas_branch_pages(
             )
             for contact in page.contacts
         )
+
+        # Con view="leads" el contrato garantiza leadAt. Sin él, el
+        # lead no tendría fecha y se perdería silenciosamente.
+        if page.provider_view == VIEW_LEADS and any(
+            contact.lead_at_utc is None
+            for contact in normalized_contacts
+        ):
+            raise MarketingIventasBranchSyncError(
+                "iVentas respondió view=leads con "
+                "contactos sin leadAt."
+            )
 
         # ----------------------------------------------------
         # 6. COMMIT CONTACTS + TAGS

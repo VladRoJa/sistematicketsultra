@@ -138,7 +138,7 @@ export class MarketingSalesFunnelOriginalStoryComponent {
     return this.createNode(
       'Leads CRM',
       summary.leads_meta,
-      'Contactos que iniciaron conversación desde publicidad',
+      'Leads del mes registrados por iVentas',
       'leads_meta',
       'person',
       'orange',

@@ -31,7 +31,9 @@ from app.services.marketing_iventas_dashboard_data_service import (
 )
 from app.services.marketing_inputs_service import parse_month
 from app.services.marketing_iventas_leads_service import (
+    MarketingIventasFunnelLeadCounts,
     build_iventas_ads_origin_expression,
+    read_iventas_funnel_lead_counts_by_branch,
 )
 from app.services.marketing_phone import normalize_member_phone, normalize_phone
 
@@ -147,7 +149,9 @@ class MarketingSalesFunnelBuildResult:
 class _BranchStats:
     iventas_contacts: int = 0
     leads_iventas: int = 0
+    # leads_meta conserva su nombre por contrato HTTP: son los leads del Funnel.
     leads_meta: int = 0
+    leads_ads: int = 0
 
     visits_total: int = 0
     visits_iventas: int = 0
@@ -996,6 +1000,7 @@ def _serialize_stats(stats: _BranchStats) -> dict[str, Any]:
         "iventas_contacts": stats.iventas_contacts,
         "leads_iventas": stats.leads_iventas,
         "leads_meta": stats.leads_meta,
+        "leads_ads": stats.leads_ads,
         "visits_total": stats.visits_total,
         "visits_iventas": stats.visits_iventas,
         "visits_iventas_meta": stats.visits_iventas_meta,
@@ -1034,7 +1039,7 @@ def _serialize_stats(stats: _BranchStats) -> dict[str, Any]:
         ),
         "meta_lead_to_visit_rate": _safe_ratio(
             stats.visits_iventas_meta,
-            stats.leads_meta,
+            stats.leads_ads,
         ),
         "meta_visit_to_sale_rate": _safe_ratio(
             stats.sales_iventas_meta,
@@ -1042,7 +1047,7 @@ def _serialize_stats(stats: _BranchStats) -> dict[str, Any]:
         ),
         "meta_lead_to_sale_rate": _safe_ratio(
             stats.sales_iventas_meta,
-            stats.leads_meta,
+            stats.leads_ads,
         ),
         "total_visit_to_sale_rate": _safe_ratio(
             stats.sales_total,
@@ -1066,6 +1071,7 @@ def _merge_stats(target: _BranchStats, source: _BranchStats) -> None:
         "iventas_contacts",
         "leads_iventas",
         "leads_meta",
+        "leads_ads",
         "visits_total",
         "visits_iventas",
         "visits_iventas_meta",
@@ -1116,6 +1122,20 @@ def _merge_stats(target: _BranchStats, source: _BranchStats) -> None:
         target.btl_origin_revenue[key] += value
 
 
+def _apply_iventas_lead_counts(
+    stats_by_branch: dict[int, _BranchStats],
+    counts_by_branch: dict[int, MarketingIventasFunnelLeadCounts],
+) -> None:
+    for branch_id, counts in counts_by_branch.items():
+        stats = stats_by_branch.get(branch_id)
+        if stats is None:
+            continue
+        stats.iventas_contacts = counts.iventas_contacts
+        stats.leads_iventas = counts.conversations
+        stats.leads_meta = counts.leads
+        stats.leads_ads = counts.ads_leads
+
+
 def build_marketing_sales_funnel_with_loaded_data(
     *,
     month: str,
@@ -1143,35 +1163,22 @@ def build_marketing_sales_funnel_with_loaded_data(
         canonical_iventas.available
         and canonical_iventas.branch_metrics is not None
     ):
-        canonical_by_branch = {
-            int(row.sucursal_id): row
-            for row in canonical_iventas.branch_metrics
-        }
-
-        for branch_id in branch_ids:
-            canonical_row = canonical_by_branch.get(branch_id)
-
-            if canonical_row is None:
-                stats_by_branch[branch_id].iventas_contacts = 0
-                stats_by_branch[branch_id].leads_iventas = 0
-                stats_by_branch[branch_id].leads_meta = 0
-                continue
-
-            stats_by_branch[branch_id].iventas_contacts = int(
-                canonical_row.iventas_contacts
-            )
-            stats_by_branch[branch_id].leads_iventas = int(
-                canonical_row.iventas_contacts_with_first_message
-            )
-            stats_by_branch[branch_id].leads_meta = int(
-                canonical_row.meta_observed_leads
-            )
+        _apply_iventas_lead_counts(
+            stats_by_branch,
+            read_iventas_funnel_lead_counts_by_branch(
+                sync_run_id=int(canonical_iventas.sync_run_id),
+                date_from=month_start,
+                date_to=_month_end(month_start),
+                session=db.session,
+            ),
+        )
     else:
         # Fallback solo si no existe snapshot mensual canónico.
         for branch_id, (contacts, leads_meta) in month_counts.items():
             stats_by_branch[branch_id].iventas_contacts = contacts
             stats_by_branch[branch_id].leads_iventas = contacts
             stats_by_branch[branch_id].leads_meta = leads_meta
+            stats_by_branch[branch_id].leads_ads = leads_meta
 
     limitations: list[str] = []
     if not iventas_run_ids:

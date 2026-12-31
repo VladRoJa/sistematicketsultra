@@ -25,9 +25,8 @@ from app.services.marketing_inputs_service import (
     parse_month,
 )
 from app.services.marketing_iventas_leads_service import (
-    MarketingIventasLeadMetricsByBranchMonth,
     build_iventas_ads_origin_expression,
-    list_iventas_lead_metrics_by_branch_month_for_run,
+    read_iventas_funnel_lead_counts_by_branch,
 )
 from app.services.marketing_meta_dashboard_service import (
     MetaDashboardInvestmentData,
@@ -64,6 +63,7 @@ from app.services.marketing_sales_funnel_service import (
     _BranchStats,
     _IventasEvidence,
     _accumulate_visit_stats,
+    _apply_iventas_lead_counts,
     _build_response,
     _classify_sale_category,
     _classify_survey,
@@ -88,6 +88,7 @@ CRM_DEPENDENT_PAYLOAD_FIELDS = frozenset(
         "iventas_contacts",
         "leads_iventas",
         "leads_meta",
+        "leads_ads",
         "visits_iventas",
         "visits_iventas_meta",
         "visits_iventas_other",
@@ -432,18 +433,6 @@ def _select_exact_kpi_snapshot(cutoff_date: date) -> KpiDesempenoSnapshotORM | N
     )
 
 
-def _selected_iventas_branch_metrics(
-    *,
-    run: MarketingIventasSyncRunORM,
-    month_start: date,
-) -> tuple[MarketingIventasLeadMetricsByBranchMonth, ...]:
-    return list_iventas_lead_metrics_by_branch_month_for_run(
-        sync_run_id=int(run.id),
-        period_key=str(run.period_key),
-        session=db.session,
-    )
-
-
 def _load_iventas_data_for_cutoff(
     *,
     month_start: date,
@@ -703,27 +692,13 @@ def build_marketing_sales_funnel_at_cutoff(
     if crm_history_available:
         iventas_run = _select_exact_iventas_run(month_start, selected_cutoff)
         meta_run = _select_exact_meta_run(month_start, selected_cutoff)
-        branch_metrics = _selected_iventas_branch_metrics(
-            run=iventas_run,
-            month_start=month_start,
+        lead_counts = read_iventas_funnel_lead_counts_by_branch(
+            sync_run_id=int(iventas_run.id),
+            date_from=month_start,
+            date_to=selected_cutoff,
+            session=db.session,
         )
-        metrics_by_branch = {
-            int(row.sucursal_id): row
-            for row in branch_metrics
-        }
-        for branch_id in branch_ids:
-            row = metrics_by_branch.get(branch_id)
-            if row is None:
-                continue
-            stats_by_branch[branch_id].iventas_contacts = int(
-                row.iventas_contacts
-            )
-            stats_by_branch[branch_id].leads_iventas = int(
-                row.iventas_contacts_with_first_message
-            )
-            stats_by_branch[branch_id].leads_meta = int(
-                row.meta_observed_leads
-            )
+        _apply_iventas_lead_counts(stats_by_branch, lead_counts)
 
         evidence, iventas_run_ids = _load_iventas_data_for_cutoff(
             month_start=month_start,

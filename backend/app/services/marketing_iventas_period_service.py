@@ -2,7 +2,12 @@
 
 from calendar import monthrange
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
+
+
+# iVentas clasifica un lead unas 48 h después de su primer mensaje, así que
+# los últimos días de un mes se completan durante los primeros del siguiente.
+IVENTAS_PREVIOUS_MONTH_REREAD_DAYS = 3
 
 
 @dataclass(frozen=True)
@@ -101,4 +106,19 @@ def resolve_iventas_month_period(
         period_key=period_key,
         date_from=date_from,
         date_to=date_to,
+    )
+
+
+def resolve_iventas_previous_month_reread(
+    *,
+    today: date,
+) -> MarketingIventasMonthPeriod | None:
+    """Mes anterior completo si hoy toca releerlo; None en otro caso."""
+
+    if today.day > IVENTAS_PREVIOUS_MONTH_REREAD_DAYS:
+        return None
+
+    return resolve_iventas_month_period(
+        month_date=today.replace(day=1) - timedelta(days=1),
+        today=today,
     )

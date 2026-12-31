@@ -2241,6 +2241,12 @@ class MarketingIventasRawPageORM(db.Model):
         nullable=False,
     )
 
+    # "leads" | "all"; NULL en páginas previas a este contrato.
+    provider_view = db.Column(
+        db.String(20),
+        nullable=True,
+    )
+
     received_at = db.Column(
         db.DateTime(timezone=True),
         nullable=False,
@@ -2373,6 +2379,22 @@ class MarketingIventasContactORM(db.Model):
         nullable=True,
     )
 
+    # leadAt del proveedor; solo existe cuando view="leads".
+    lead_at_utc = db.Column(
+        db.DateTime(timezone=True),
+        nullable=True,
+    )
+
+    lead_at_local = db.Column(
+        db.DateTime(timezone=False),
+        nullable=True,
+    )
+
+    lead_date_local = db.Column(
+        db.Date,
+        nullable=True,
+    )
+
     channel_id = db.Column(
         db.String(255),
         nullable=True,
@@ -2486,6 +2508,11 @@ class MarketingIventasContactORM(db.Model):
         db.Index(
             "ix_marketing_iventas_contacts_first_message_date_local",
             "first_message_date_local",
+        ),
+        db.Index(
+            "ix_marketing_iventas_contacts_run_lead_date",
+            "sync_run_id",
+            "lead_date_local",
         ),
         db.Index(
             "ix_marketing_iventas_contacts_run_ads_first_message",

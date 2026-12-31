@@ -67,18 +67,18 @@ def test_dependent_meta_rates_reconcile_after_reclassification():
     payload = {
         "summary": {
             "visits_iventas_meta": 15,
-            "leads_meta": 50,
+            "leads_ads": 50,
             "sales_iventas_meta": 6,
         },
         "branches": [
             {
                 "visits_iventas_meta": 0,
-                "leads_meta": 12,
+                "leads_ads": 12,
                 "sales_iventas_meta": 0,
             },
             {
                 "visits_iventas_meta": 4,
-                "leads_meta": 8,
+                "leads_ads": 8,
                 "sales_iventas_meta": 2,
             },
         ],

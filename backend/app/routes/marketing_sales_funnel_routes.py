@@ -117,7 +117,7 @@ def _refresh_dependent_visit_rates(result: dict[str, object]) -> None:
         )
     for stats in containers:
         meta_visits = stats.get("visits_iventas_meta")
-        meta_leads = stats.get("leads_meta")
+        meta_leads = stats.get("leads_ads")
         meta_sales = stats.get("sales_iventas_meta")
         stats["meta_lead_to_visit_rate"] = (
             meta_visits / meta_leads

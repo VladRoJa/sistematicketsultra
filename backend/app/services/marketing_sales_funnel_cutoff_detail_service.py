@@ -6,6 +6,8 @@ from decimal import Decimal
 from io import BytesIO
 from typing import Any
 
+from sqlalchemy import func
+
 from app.models import MarketingIventasContactORM
 from app.models.warehouse import (
     VentasNuevosSociosDetalleSnapshotORM,
@@ -16,6 +18,8 @@ from app.services.marketing_dashboard_service import load_visible_marketing_bran
 from app.services.marketing_inputs_service import parse_month
 from app.services.marketing_iventas_leads_service import (
     build_iventas_ads_lead_condition,
+    build_iventas_conversation_condition,
+    build_iventas_funnel_lead_condition,
 )
 from app.services.marketing_sales_funnel_cutoff_service import (
     _select_exact_iventas_run,
@@ -45,6 +49,8 @@ from app.services.marketing_sales_funnel_detail_service import (
     _sale_matches_metric,
     _venta_total_transaction_lookup,
     _visit_matches_metric,
+    lead_contact_date,
+    lead_origin_key,
 )
 from app.services.marketing_sales_funnel_drilldown_service import (
     EXPORT_COLUMNS_BY_KIND,
@@ -54,7 +60,6 @@ from app.services.marketing_sales_funnel_drilldown_service import (
     _sort_rows,
 )
 from app.services.marketing_sales_funnel_service import (
-    ORIGIN_IVENTAS_META,
     ORIGIN_LABELS,
     _classify_sale_category,
     _classify_survey,
@@ -298,54 +303,15 @@ def _lead_rows(
     if iventas_run_id is None:
         return []
 
-    query = MarketingIventasContactORM.query.filter(
-        MarketingIventasContactORM.sync_run_id == iventas_run_id,
-        MarketingIventasContactORM.sucursal_id.in_(branch_ids),
+    rows = _lead_contact_rows(
+        month_start=month_start,
+        cutoff_date=cutoff_date,
+        branch_ids=branch_ids,
+        branch_names=branch_names,
+        branch_id_filter=branch_id_filter,
+        iventas_run_id=iventas_run_id,
+        meta_only=meta_only,
     )
-    if meta_only:
-        query = query.filter(build_iventas_ads_lead_condition())
-    else:
-        query = query.filter(
-            MarketingIventasContactORM.first_message_at_utc.isnot(None)
-        )
-
-    contacts = (
-        query.order_by(
-            MarketingIventasContactORM.first_message_at_local.asc(),
-            MarketingIventasContactORM.id.asc(),
-        )
-        .all()
-    )
-
-    rows: list[dict[str, Any]] = []
-    for contact in contacts:
-        branch_id = int(contact.sucursal_id)
-        if branch_id_filter is not None and branch_id != branch_id_filter:
-            continue
-
-        contact_date = contact.first_message_date_local
-        if contact_date is None:
-            continue
-        if contact_date < month_start or contact_date > cutoff_date:
-            continue
-
-        rows.append(
-            {
-                "branch_id": branch_id,
-                "branch": branch_names.get(branch_id, ""),
-                "date": contact_date.isoformat(),
-                "name": str(contact.name or "").strip() or None,
-                "phone": str(contact.phone_mx10 or "").strip() or None,
-                "contact_id": str(contact.contact_id or "").strip() or None,
-                "channel": str(contact.channel_name or "").strip() or None,
-                "origin_key": ORIGIN_IVENTAS_META if meta_only else "IVENTAS",
-                "origin": (
-                    ORIGIN_LABELS[ORIGIN_IVENTAS_META]
-                    if meta_only
-                    else "iVentas"
-                ),
-            }
-        )
     if not meta_only:
         return rows
 
@@ -389,21 +355,35 @@ def _lead_contact_rows(
     branch_id_filter: int | None,
     iventas_run_id: int,
     meta_only: bool,
+    ads_cohort_only: bool = False,
 ) -> list[dict[str, Any]]:
+    """Leads visibles del corte.
+
+    ads_cohort_only conserva la cohorte publicitaria histórica (isFromAds +
+    firstMessageAt) que alimenta las audiencias de campaña.
+    """
     query = MarketingIventasContactORM.query.filter(
         MarketingIventasContactORM.sync_run_id == iventas_run_id,
         MarketingIventasContactORM.sucursal_id.in_(branch_ids),
     )
-    if meta_only:
+    if ads_cohort_only:
         query = query.filter(build_iventas_ads_lead_condition())
+    elif meta_only:
+        query = query.filter(build_iventas_funnel_lead_condition())
     else:
-        query = query.filter(
-            MarketingIventasContactORM.first_message_at_utc.isnot(None)
-        )
+        query = query.filter(build_iventas_conversation_condition())
 
+    sort_at = (
+        MarketingIventasContactORM.first_message_at_local
+        if ads_cohort_only
+        else func.coalesce(
+            MarketingIventasContactORM.lead_at_local,
+            MarketingIventasContactORM.first_message_at_local,
+        )
+    )
     contacts = (
         query.order_by(
-            MarketingIventasContactORM.first_message_at_local.asc(),
+            sort_at.asc(),
             MarketingIventasContactORM.id.asc(),
         )
         .all()
@@ -415,12 +395,17 @@ def _lead_contact_rows(
         if branch_id_filter is not None and branch_id != branch_id_filter:
             continue
 
-        contact_date = contact.first_message_date_local
+        contact_date = (
+            contact.first_message_date_local
+            if ads_cohort_only
+            else lead_contact_date(contact)
+        )
         if contact_date is None:
             continue
         if contact_date < month_start or contact_date > cutoff_date:
             continue
 
+        origin_key = lead_origin_key(contact) if meta_only else "IVENTAS"
         rows.append(
             {
                 "branch_id": branch_id,
@@ -430,9 +415,9 @@ def _lead_contact_rows(
                 "phone": str(contact.phone_mx10 or "").strip() or None,
                 "contact_id": str(contact.contact_id or "").strip() or None,
                 "channel": str(contact.channel_name or "").strip() or None,
-                "origin_key": ORIGIN_IVENTAS_META if meta_only else "IVENTAS",
+                "origin_key": origin_key,
                 "origin": (
-                    ORIGIN_LABELS[ORIGIN_IVENTAS_META]
+                    ORIGIN_LABELS[origin_key]
                     if meta_only
                     else "iVentas"
                 ),
@@ -448,6 +433,7 @@ def _resolve_leads_meta_cutoff_base(
     cutoff_date: Any,
     access: MarketingAccess,
     branch_id: Any,
+    ads_cohort_only: bool = False,
 ) -> dict[str, Any]:
     month_start = parse_month(month)
     branches, branch_ids, scope = load_visible_marketing_branches(access)
@@ -481,6 +467,7 @@ def _resolve_leads_meta_cutoff_base(
         branch_id_filter=branch_id_filter,
         iventas_run_id=int(iventas_run.id),
         meta_only=True,
+        ads_cohort_only=ads_cohort_only,
     )
 
     title = METRIC_TITLES["leads_meta"]
@@ -582,6 +569,7 @@ def build_marketing_funnel_portfolio_at_cutoff(
         cutoff_date=cutoff_date,
         access=access,
         branch_id=branch_id,
+        ads_cohort_only=True,
     )
     enriched_rows = _enrich_leads_meta_cutoff_rows(
         base=base,

@@ -251,6 +251,11 @@ class MarketingIventasNormalizedContact:
     is_from_ads: bool | None = None
     ads_source_id: str | None = None
 
+    # leadAt: fecha del lead según iVentas. Solo viene con view="leads".
+    lead_at_utc: datetime | None = None
+    lead_at_local: datetime | None = None
+    lead_date_local: date | None = None
+
 
 def normalize_iventas_contact(
     *,
@@ -265,6 +270,7 @@ def normalize_iventas_contact(
     - createdAt debe ser válido porque es NOT NULL en DB;
     - firstMessageAt y lastOutboundMessageAt son opcionales;
     - channel y agent conservan semántica del proveedor;
+    - leadAt es opcional y no se deriva de createdAt ni firstMessageAt;
     - isFromAds/adsSourceId preservan origen publicitario del proveedor;
     - tags se estructuran aparte y quedan como evidencia legacy/auditoría;
     - row_hash representa únicamente la fila del contacto,
@@ -319,6 +325,10 @@ def normalize_iventas_contact(
 
     first_message = parse_iventas_timestamp(
         contact.get("firstMessageAt")
+    )
+
+    lead = parse_iventas_timestamp(
+        contact.get("leadAt")
     )
 
     last_outbound = parse_iventas_timestamp(
@@ -417,6 +427,24 @@ def normalize_iventas_contact(
         else None
     )
 
+    lead_at_utc = (
+        lead.utc_aware
+        if lead is not None
+        else None
+    )
+
+    lead_at_local = (
+        lead.local_tijuana_naive
+        if lead is not None
+        else None
+    )
+
+    lead_date_local = (
+        lead.local_tijuana_date
+        if lead is not None
+        else None
+    )
+
     last_outbound_message_at_utc = (
         last_outbound.utc_aware
         if last_outbound is not None
@@ -456,6 +484,11 @@ def normalize_iventas_contact(
         "first_message_date_local": (
             first_message_date_local.isoformat()
             if first_message_date_local is not None
+            else None
+        ),
+        "lead_at_utc": (
+            lead_at_utc.isoformat()
+            if lead_at_utc is not None
             else None
         ),
         "channel_id": channel_id,
@@ -522,6 +555,9 @@ def normalize_iventas_contact(
         tags=tags,
         is_from_ads=is_from_ads,
         ads_source_id=ads_source_id,
+        lead_at_utc=lead_at_utc,
+        lead_at_local=lead_at_local,
+        lead_date_local=lead_date_local,
     )
 
 

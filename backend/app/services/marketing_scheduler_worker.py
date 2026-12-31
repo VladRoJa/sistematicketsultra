@@ -23,6 +23,7 @@ from app.services.marketing_iventas_costs_scheduler_service import (
 )
 from app.services.marketing_iventas_period_service import (
     resolve_iventas_month_period,
+    resolve_iventas_previous_month_reread,
 )
 from app.services.marketing_iventas_run_sync_service import (
     sync_iventas_full_run,
@@ -103,6 +104,7 @@ MarketingSlotKey = tuple[date, int, int]
 
 _COMPLETED_SLOTS: set[MarketingSlotKey] = set()
 _IVENTAS_COMPLETED_SLOTS: set[MarketingSlotKey] = set()
+_IVENTAS_PREVIOUS_MONTH_COMPLETED_SLOTS: set[MarketingSlotKey] = set()
 _META_COMPLETED_SLOTS: set[MarketingSlotKey] = set()
 
 _NEXT_RETRY_BY_SLOT: dict[
@@ -125,11 +127,13 @@ class MarketingSyncResult:
     business_date: date
     iventas_completed: bool
     meta_completed: bool
+    iventas_previous_month_completed: bool = True
 
     @property
     def completed(self) -> bool:
         return (
             self.iventas_completed
+            and self.iventas_previous_month_completed
             and self.meta_completed
         )
 
@@ -371,11 +375,59 @@ def _meta_period_key(
     )
 
 
+def _sync_iventas_previous_month(
+    business_date: date,
+) -> bool:
+    """Relee el mes anterior completo del día 1 al 3; True si no hay pendiente.
+
+    Sin scheduler_slot_at: ese slot pertenece al run del mes en curso.
+    Si falla, el snapshot canónico previo se conserva.
+    """
+
+    period = resolve_iventas_previous_month_reread(
+        today=business_date,
+    )
+    if period is None:
+        return True
+
+    try:
+        result = sync_iventas_full_run(
+            period_key=period.period_key,
+            date_from=period.date_from,
+            date_to=period.date_to,
+        )
+        LOGGER.info(
+            "iVentas mes anterior terminado. "
+            "period_key=%s run_id=%s status=%s canonical=%s "
+            "branches=%s/%s",
+            period.period_key,
+            result.sync_run_id,
+            result.status,
+            result.is_canonical,
+            result.branches_completed,
+            result.branches_requested,
+        )
+        return result.status == "COMPLETED" and result.is_canonical
+
+    except Exception:  # noqa: BLE001
+        db.session.rollback()
+        LOGGER.exception(
+            "iVentas falló al releer el mes anterior. "
+            "period_key=%s.",
+            period.period_key,
+        )
+        return False
+
+    finally:
+        db.session.remove()
+
+
 def execute_marketing_sync(
     *,
     business_date: date,
     run_iventas: bool = True,
     run_meta: bool = True,
+    run_iventas_previous_month: bool = True,
     scheduler_slot_at: datetime | None = None,
 ) -> MarketingSyncResult:
     if scheduler_slot_at is not None:
@@ -399,6 +451,13 @@ def execute_marketing_sync(
 
     iventas_completed = not run_iventas
     meta_completed = not run_meta
+
+    # Antes del mes en curso: el monitoreo toma el run más reciente como estado.
+    iventas_previous_month_completed = (
+        _sync_iventas_previous_month(business_date)
+        if run_iventas_previous_month
+        else True
+    )
 
     if run_iventas:
         try:
@@ -482,16 +541,21 @@ def execute_marketing_sync(
         business_date=business_date,
         iventas_completed=iventas_completed,
         meta_completed=meta_completed,
+        iventas_previous_month_completed=(
+            iventas_previous_month_completed
+        ),
     )
 
     LOGGER.info(
         "Corte Marketing terminado. "
         "business_date=%s "
         "iventas_completed=%s "
+        "iventas_previous_month_completed=%s "
         "meta_completed=%s "
         "completed=%s",
         business_date.isoformat(),
         result.iventas_completed,
+        result.iventas_previous_month_completed,
         result.meta_completed,
         result.completed,
     )
@@ -743,11 +807,20 @@ def run_scheduler_loop() -> None:
                     business_date=slot_key[0],
                     run_iventas=run_iventas,
                     run_meta=run_meta,
+                    run_iventas_previous_month=(
+                        slot_key
+                        not in _IVENTAS_PREVIOUS_MONTH_COMPLETED_SLOTS
+                    ),
                     scheduler_slot_at=slot_at,
                 )
 
                 if result.iventas_completed:
                     _IVENTAS_COMPLETED_SLOTS.add(
+                        slot_key
+                    )
+
+                if result.iventas_previous_month_completed:
+                    _IVENTAS_PREVIOUS_MONTH_COMPLETED_SLOTS.add(
                         slot_key
                     )
 

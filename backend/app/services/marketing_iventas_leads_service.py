@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
-from sqlalchemy import and_, case, false, func, select, true
+from sqlalchemy import and_, case, false, func, or_, select, true
 from sqlalchemy.exc import NoResultFound
 
 from app.extensions import db
@@ -205,6 +205,115 @@ def build_iventas_ads_lead_condition(
             legacy_meta_exists_expression=legacy_meta_exists_expression,
         ).is_(True),
     )
+
+
+def build_iventas_conversation_condition():
+    """Contacto con conversación: leadAt o, en legacy, firstMessageAt."""
+
+    return or_(
+        MarketingIventasContactORM.lead_at_utc.is_not(None),
+        MarketingIventasContactORM.first_message_at_utc.is_not(None),
+    )
+
+
+def build_iventas_funnel_lead_condition():
+    """Lead contable del Funnel.
+
+    - leadAt presente (view="leads"): iVentas ya lo clasificó como lead y
+      cuenta sin importar isFromAds;
+    - leadAt ausente (snapshots previos o view="all"): regla Ads histórica.
+    """
+
+    return or_(
+        MarketingIventasContactORM.lead_at_utc.is_not(None),
+        build_iventas_ads_lead_condition(),
+    )
+
+
+def build_iventas_lead_date_expression(legacy_date_column: Any):
+    """Fecha comercial del lead: leadAt o la fecha histórica indicada."""
+
+    return func.coalesce(
+        MarketingIventasContactORM.lead_date_local,
+        legacy_date_column,
+    )
+
+
+@dataclass(frozen=True)
+class MarketingIventasFunnelLeadCounts:
+    iventas_contacts: int
+    conversations: int
+    leads: int
+    # Subconjunto de leads con origen publicitario.
+    ads_leads: int
+
+
+def _build_funnel_lead_counts_statement(
+    *,
+    sync_run_id: int,
+    date_from: date,
+    date_to: date,
+):
+    lead_date = build_iventas_lead_date_expression(
+        MarketingIventasContactORM.created_date_local
+    )
+    contact_count = func.count(MarketingIventasContactORM.id)
+
+    return (
+        select(
+            MarketingIventasContactORM.sucursal_id.label("sucursal_id"),
+            contact_count.label("iventas_contacts"),
+            contact_count.filter(
+                build_iventas_conversation_condition()
+            ).label("conversations"),
+            contact_count.filter(
+                build_iventas_funnel_lead_condition()
+            ).label("leads"),
+            contact_count.filter(
+                build_iventas_conversation_condition(),
+                build_iventas_ads_origin_expression().is_(True),
+            ).label("ads_leads"),
+        )
+        .where(
+            MarketingIventasContactORM.sync_run_id == sync_run_id,
+            lead_date >= date_from,
+            lead_date <= date_to,
+        )
+        .group_by(MarketingIventasContactORM.sucursal_id)
+    )
+
+
+def read_iventas_funnel_lead_counts_by_branch(
+    *,
+    sync_run_id: int,
+    date_from: date,
+    date_to: date,
+    session: Any | None = None,
+) -> dict[int, MarketingIventasFunnelLeadCounts]:
+    """Cuenta los leads del Funnel por sucursal en un run exacto."""
+
+    rows = (
+        _session_or_default(session)
+        .execute(
+            _build_funnel_lead_counts_statement(
+                sync_run_id=sync_run_id,
+                date_from=date_from,
+                date_to=date_to,
+            )
+        )
+        .mappings()
+        .all()
+    )
+
+    return {
+        int(row["sucursal_id"]): MarketingIventasFunnelLeadCounts(
+            iventas_contacts=int(row["iventas_contacts"]),
+            conversations=int(row["conversations"]),
+            leads=int(row["leads"]),
+            ads_leads=int(row["ads_leads"]),
+        )
+        for row in rows
+    }
 
 
 def _build_lead_metrics_statement(

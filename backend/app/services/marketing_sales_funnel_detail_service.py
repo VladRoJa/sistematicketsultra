@@ -6,7 +6,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
-from sqlalchemy import and_, case, func
+from sqlalchemy import and_, case, func, or_
 
 from app.models import MarketingIventasContactORM
 from app.models.warehouse import (
@@ -18,7 +18,7 @@ from app.services.marketing_access import MarketingAccess
 from app.services.marketing_dashboard_service import load_visible_marketing_branches
 from app.services.marketing_inputs_service import parse_month
 from app.services.marketing_iventas_leads_service import (
-    build_iventas_ads_lead_condition,
+    build_iventas_funnel_lead_condition,
 )
 from app.services.marketing_phone import normalize_member_phone, normalize_phone
 from app.services.marketing_sales_funnel_service import (
@@ -102,7 +102,7 @@ METRIC_TITLES = {
     "visits_iventas": "Visitas con match iVentas",
     "visits_iventas_meta": "Visitas con match iVentas / Meta",
     "visits_not_iventas": "Visitas sin match iVentas",
-    "leads_meta": "Leads Meta",
+    "leads_meta": "Leads CRM",
 }
 
 
@@ -980,6 +980,21 @@ def _load_month_lead_followup_sources(
     return visits, sales, global_branch_names
 
 
+def lead_contact_date(contact: MarketingIventasContactORM) -> date | None:
+    """Fecha visible del lead: leadAt o, en snapshots previos, firstMessageAt."""
+
+    if contact.lead_date_local is not None:
+        return contact.lead_date_local
+    return contact.first_message_date_local
+
+
+def lead_origin_key(contact: MarketingIventasContactORM) -> str:
+    # Sin leadAt, el filtro histórico ya garantiza origen publicitario.
+    if contact.lead_at_utc is not None and contact.is_from_ads is not True:
+        return ORIGIN_IVENTAS_OTHER
+    return ORIGIN_IVENTAS_META
+
+
 def _leads_meta_detail(
     *,
     month_start: date,
@@ -1005,10 +1020,18 @@ def _leads_meta_detail(
         MarketingIventasContactORM.query.filter(
             MarketingIventasContactORM.sync_run_id.in_(current_run_ids),
             MarketingIventasContactORM.sucursal_id.in_(branch_ids),
-            build_iventas_ads_lead_condition(),
-            MarketingIventasContactORM.phone_mx10.isnot(None),
+            build_iventas_funnel_lead_condition(),
+            or_(
+                MarketingIventasContactORM.lead_at_utc.isnot(None),
+                MarketingIventasContactORM.phone_mx10.isnot(None),
+            ),
         )
-        .order_by(MarketingIventasContactORM.first_message_at_local.asc())
+        .order_by(
+            func.coalesce(
+                MarketingIventasContactORM.lead_at_local,
+                MarketingIventasContactORM.first_message_at_local,
+            ).asc()
+        )
         .all()
     )
 
@@ -1031,16 +1054,16 @@ def _leads_meta_detail(
                 "branch_id": branch_id,
                 "branch": branch_names.get(branch_id, ""),
                 "date": (
-                    contact.first_message_date_local.isoformat()
-                    if contact.first_message_date_local is not None
+                    lead_contact_date(contact).isoformat()
+                    if lead_contact_date(contact) is not None
                     else None
                 ),
                 "name": str(contact.name or "").strip() or None,
                 "phone": str(contact.phone_mx10 or "").strip() or None,
                 "contact_id": str(contact.contact_id or "").strip() or None,
                 "channel": str(contact.channel_name or "").strip() or None,
-                "origin_key": ORIGIN_IVENTAS_META,
-                "origin": ORIGIN_LABELS[ORIGIN_IVENTAS_META],
+                "origin_key": lead_origin_key(contact),
+                "origin": ORIGIN_LABELS[lead_origin_key(contact)],
             }
         )
 

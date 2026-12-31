@@ -12,6 +12,10 @@ from app.models import MarketingIventasContactORM
 from app.services.marketing_access import MarketingAccess
 from app.services.marketing_dashboard_service import load_visible_marketing_branches
 from app.services.marketing_inputs_service import parse_month
+from app.services.marketing_iventas_leads_service import (
+    build_iventas_conversation_condition,
+    build_iventas_lead_date_expression,
+)
 from app.services.marketing_sales_funnel_detail_service import (
     MarketingSalesFunnelDetailValidationError,
     _normalize_optional_int,
@@ -28,7 +32,7 @@ LEAD_SORT_FIELDS = frozenset(
 )
 LEAD_EXPORT_COLUMNS = (
     ("branch", "Sucursal KPI"),
-    ("date", "Fecha creación"),
+    ("date", "Fecha del lead"),
     ("name", "Nombre"),
     ("phone", "Teléfono"),
     ("channel", "Canal"),
@@ -57,13 +61,15 @@ def _monthly_iventas_lead_query(
     if not run_ids or not branch_ids:
         return None
 
+    lead_date = build_iventas_lead_date_expression(
+        MarketingIventasContactORM.created_date_local
+    )
     return MarketingIventasContactORM.query.filter(
         MarketingIventasContactORM.sync_run_id.in_(run_ids),
         MarketingIventasContactORM.sucursal_id.in_(branch_ids),
-        MarketingIventasContactORM.created_date_local.isnot(None),
-        MarketingIventasContactORM.created_date_local >= month_start,
-        MarketingIventasContactORM.created_date_local <= month_end,
-        MarketingIventasContactORM.first_message_at_utc.isnot(None),
+        lead_date >= month_start,
+        lead_date <= month_end,
+        build_iventas_conversation_condition(),
     )
 
 
@@ -72,11 +78,10 @@ def count_monthly_iventas_leads(
     month_start: date,
     branch_ids: tuple[int, ...],
 ) -> int:
-    """Cuenta leads iVentas nacidos en el mes con evidencia de conversación.
+    """Cuenta leads iVentas del mes con evidencia de conversación.
 
-    La definición sigue la población canónica de iVentas: contactos del run
-    mensual cuya created_date_local cae dentro del periodo y que tienen
-    first_message_at_utc. No se deduplica por teléfono porque cada contacto
+    La fecha es leadAt; en snapshots previos a ese campo se conservan
+    created_date_local y la exigencia de first_message_at_utc. No se deduplica por teléfono porque cada contacto
     iVentas es una fila lógica de la fuente.
     """
     query = _monthly_iventas_lead_query(
@@ -122,7 +127,9 @@ def _monthly_iventas_lead_rows(
         return []
 
     contacts = query.order_by(
-        MarketingIventasContactORM.created_date_local.asc(),
+        build_iventas_lead_date_expression(
+            MarketingIventasContactORM.created_date_local
+        ).asc(),
         MarketingIventasContactORM.id.asc(),
     ).all()
 
@@ -132,13 +139,14 @@ def _monthly_iventas_lead_rows(
         if branch_id_filter is not None and branch_id != branch_id_filter:
             continue
 
+        contact_date = contact.lead_date_local or contact.created_date_local
         rows.append(
             {
                 "branch_id": branch_id,
                 "branch": branch_names.get(branch_id, ""),
                 "date": (
-                    contact.created_date_local.isoformat()
-                    if contact.created_date_local is not None
+                    contact_date.isoformat()
+                    if contact_date is not None
                     else None
                 ),
                 "name": str(contact.name or "").strip() or None,

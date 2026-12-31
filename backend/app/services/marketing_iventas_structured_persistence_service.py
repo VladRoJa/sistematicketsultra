@@ -312,6 +312,9 @@ def _build_contact_row(
         first_message_date_local=(
             normalized.first_message_date_local
         ),
+        lead_at_utc=normalized.lead_at_utc,
+        lead_at_local=normalized.lead_at_local,
+        lead_date_local=normalized.lead_date_local,
         channel_id=normalized.channel_id,
         channel_name=normalized.channel_name,
         channel_phone=normalized.channel_phone,

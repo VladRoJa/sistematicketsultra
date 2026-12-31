@@ -6,6 +6,8 @@ from datetime import date, datetime, timedelta
 from io import BytesIO
 from typing import Any, Callable, Mapping, Sequence
 from zoneinfo import ZoneInfo
+from xml.etree import ElementTree as ET
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import xlsxwriter
 from xlsxwriter.utility import xl_col_to_name
@@ -13,6 +15,33 @@ from xlsxwriter.utility import xl_col_to_name
 from app.services.marketing_sales_funnel_original_sheet_service import (
     write_original_operational_sheet,
 )
+
+
+def _ensure_stop_validation_styles(workbook: bytes, sheet_path: str = "xl/worksheets/sheet1.xml",
+                                   target_cells: Sequence[str] = ("F4", "K4")) -> bytes:
+    """Write explicit stop styles for validations XlsxWriter leaves as the default."""
+    namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    ET.register_namespace("", namespace)
+
+    source = BytesIO(workbook)
+    output = BytesIO()
+    with ZipFile(source, "r") as input_archive, ZipFile(
+        output, "w", compression=ZIP_DEFLATED
+    ) as output_archive:
+        for info in input_archive.infolist():
+            content = input_archive.read(info.filename)
+            if info.filename == sheet_path:
+                root = ET.fromstring(content)
+                for validation in root.findall(
+                    f".//{{{namespace}}}dataValidation"
+                ):
+                    sqref = validation.get("sqref", "")
+                    if any(cell == sqref or cell in sqref.split() for cell in target_cells):
+                        validation.set("errorStyle", "stop")
+                content = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+            output_archive.writestr(info, content)
+
+    return output.getvalue()
 
 FIRST_MONTH = date(2026, 7, 1)
 METRICS = (
@@ -739,4 +768,4 @@ def create_workbook(
     panel.activate()
 
     book.close()
-    return stream.getvalue()
+    return _ensure_stop_validation_styles(stream.getvalue())

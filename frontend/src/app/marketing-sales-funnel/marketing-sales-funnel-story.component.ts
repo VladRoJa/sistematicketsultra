@@ -137,7 +137,7 @@ export class MarketingSalesFunnelStoryComponent {
     return this.createNode(
       'Leads CRM',
       summary.leads_meta,
-      'Primer mensaje con origen publicitario identificado',
+      'Leads del mes registrados por iVentas',
       'leads_meta',
       'person',
       'orange',
@@ -173,7 +173,7 @@ export class MarketingSalesFunnelStoryComponent {
         icon: 'smartphone',
         tone: 'orange',
         share: this.formatPercent(
-          this.safeRatio(summary.visits_iventas_meta, summary.leads_meta),
+          this.safeRatio(summary.visits_iventas_meta, summary.leads_ads),
         ),
         bought: this.formatInteger(summary.visits_iventas_bought),
         boughtMetric: summary.visits_iventas_bought === null
@@ -377,7 +377,7 @@ export class MarketingSalesFunnelStoryComponent {
       {
         label: 'Lead CRM → Visita CRM',
         value: this.formatPercent(
-          this.safeRatio(summary.visits_iventas_meta, summary.leads_meta),
+          this.safeRatio(summary.visits_iventas_meta, summary.leads_ads),
         ),
       },
       {
